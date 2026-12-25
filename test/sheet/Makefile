@@ -44,6 +44,9 @@ native: build
 	.build/debug/Sheet --save-check >build/save.log || { cat build/save.log; exit 1; }
 	cat build/save.log
 	@grep -q '^worksheet replay PASS' build/save.log || { echo 'sheet: missing native save replay'; exit 1; }
+	.build/debug/Sheet --toolbar-check >build/toolbar.log || { cat build/toolbar.log; exit 1; }
+	cat build/toolbar.log
+	@grep -qx 'worksheet toolbar PASS' build/toolbar.log || { echo 'sheet: missing native toolbar replay'; exit 1; }
 
 test: capture native
 	rm -f build/fuzz/Worksheet.json

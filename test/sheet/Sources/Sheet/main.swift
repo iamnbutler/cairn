@@ -19,7 +19,15 @@ if CommandLine.arguments.contains("--save-check") {
     exit(SaveCheck.run(app: app, size: size))
 }
 func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
-    CairnApp.Config(title: "Worksheet", size: size, makeWorld: { _ in world }) { LeanCore(app) }
+    let toolbar = NativeToolbar(identifier: "Worksheet.Commands", items: [
+        .command(.init(claim: 4), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 10)]),
+        .command(.init(claim: 5), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 10, key: 1)]),
+        .space, .flexibleSpace, .space,
+        .command(.init(claim: 7), symbol: "square.and.arrow.down", priority: .high),
+        .command(.init(claim: 8), symbol: "arrow.clockwise", priority: .low)
+    ])
+    return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
+                           makeWorld: { _ in world }) { LeanCore(app) }
 }
 
 if CommandLine.arguments.contains("--toolbar-check") {

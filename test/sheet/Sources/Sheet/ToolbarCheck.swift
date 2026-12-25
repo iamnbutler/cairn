@@ -39,8 +39,286 @@ enum ToolbarCheck {
         }
         guard let first = engine.wait(through: 0)?.frame else { throw SaveCheck.Failure("startup") }
         let window = config.makeWindow(view: view, surfaces: surfaces, first: first)
-        view.applyLatestFrame()
         try require(!window.isVisible && !window.isKeyWindow, "window shown")
-        try require(window.toolbar != nil, "no NSToolbar attached to worksheet window")
+        guard let toolbar = window.toolbar else { throw SaveCheck.Failure("no NSToolbar attached to worksheet window") }
+        try require(!toolbar.autosavesConfiguration && toolbar.allowsUserCustomization, "toolbar configuration")
+        try require(window.title == "Bakery sales", "missing document title")
+        var frame = first
+        func settle(_ events: [Event] = []) throws {
+            guard let p = engine.wait(through: engine.send(events)) else { throw SaveCheck.Failure("frame timeout") }
+            view.applyLatestFrame()
+            frame = p.frame
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+        }
+        try settle([.reply(id: 0, .failed(.notFound, "new"))])
+        guard let main = surfaces.bar?.main else { throw SaveCheck.Failure("menu bar") }
+        let old = NSApp.mainMenu
+        NSApp.mainMenu = main
+        defer { NSApp.mainMenu = old }
+        func item(_ claim: UInt32) throws -> NSToolbarItem {
+            guard let item = toolbar.items.first(where: { $0.itemIdentifier.rawValue == "^\(claim)" }) else {
+                throw SaveCheck.Failure("missing toolbar item ^\(claim)")
+            }
+            return item
+        }
+        func button(_ claim: UInt32) throws -> NSButton {
+            guard let button = try item(claim).view as? NSButton else { throw SaveCheck.Failure("missing button") }
+            return button
+        }
+        func press(_ claim: UInt32) throws {
+            let b = try button(claim)
+            try require(b.isEnabled, "disabled ^\(claim)")
+            b.performClick(nil)
+        }
+        func menu(_ id: String) throws {
+            guard let (m, index) = surfaces.bar?.find(id), m.items[index].isEnabled else {
+                throw SaveCheck.Failure("menu item \(id)")
+            }
+            m.performActionForItem(at: index)
+        }
+        func key(_ char: String, enabled: Bool = true) throws {
+            let mask: NSEvent.ModifierFlags = char == "Z" ? [.command, .shift] : .command
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mask,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: char, charactersIgnoringModifiers: char,
+                isARepeat: false, keyCode: char.lowercased() == "z" ? 6 : char == "s" ? 1 : 15)!
+            let handled = main.performKeyEquivalent(with: event)
+            if !handled { view.keyDown(with: event) }
+            try require(!enabled || handled, "menu did not handle ⌘\(char)")
+        }
+        func once(_ action: () throws -> Void) throws {
+            let seq = engine.lastSeq
+            try action()
+            try require(engine.lastSeq == seq + 1 && surfaces.bar?.lastSeq == seq + 1, "expected one menuSelect")
+            try settle()
+            try require(window.firstResponder === view, "lost focus")
+        }
+        func value() -> String? { frame.ax.first { $0.control == ControlRef(claim: 2, key: 18) }?.value }
+        func shown(_ text: String) -> Bool { frame.ax.contains { $0.label == text } }
+        func request(_ id: UInt32) throws -> Request {
+            guard frame.effects.count == 2, frame.effects[0] == .focus(.init(claim: 3)),
+                  case .request(id, let request) = frame.effects[1] else {
+                throw SaveCheck.Failure("expected only request \(id), got \(frame.effects)")
+            }
+            return request
+        }
+        func enabled(_ claim: UInt32, _ label: String, _ expected: Bool) throws {
+            let slot = try item(claim)
+            let b = try button(claim)
+            guard let (m, index) = surfaces.bar?.find(b.accessibilityIdentifier()) else {
+                throw SaveCheck.Failure("missing menu for \(label)")
+            }
+            m.update()
+            let entry = m.items[index]
+            toolbar.validateVisibleItems()
+            try require(b.image != nil && !slot.isHidden && slot.label == label && slot.toolTip == label &&
+                        slot.paletteLabel == label && b.accessibilityLabel() == label &&
+                        b.isEnabled == expected && slot.isEnabled == expected &&
+                        entry.title == label && entry.isEnabled == expected &&
+                        slot.menuFormRepresentation?.title == label && slot.menuFormRepresentation?.isEnabled == expected,
+                        "toolbar/menu validation for \(label)")
+        }
+        try require(main.items.compactMap { $0.submenu?.title }.dropFirst().prefix(4) ==
+                    ["File", "Edit", "View", "Window"], "menu order")
+        guard let edit = main.items[2].submenu else { throw SaveCheck.Failure("no Edit") }
+        try require(edit.items.prefix(7).map(\.title) == ["Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All"],
+                    "Edit responder commands")
+        try require(surfaces.bar?.barCount == 2 && shown("New worksheet"), "bootstrap")
+        try enabled(4, "Undo", false)
+        try enabled(5, "Redo", false)
+        try enabled(7, "Save", true)
+        try enabled(8, "Reopen", false)
+        let emptyHistory = engine.lastSeq
+        try key("z", enabled: false)
+        try key("Z", enabled: false)
+        try require(engine.lastSeq == emptyHistory, "disabled Edit shortcut fell through")
+        let undo = try button(4)
+        let save = try button(7)
+        try settle([.paste("511")])
+        try capture(window, frame, "edited")
+        try once { try press(4) }
+        try require(value() == "328", "toolbar undo")
+        try once { try menu("^5") }
+        try require(value() == "511", "menu redo")
+        try once { try key("z") }
+        try require(value() == "328", "key undo")
+        try once { try key("Z") }
+        try require(value() == "511", "key redo")
+
+        // Draft Undo and Redo use the same slots as worksheet history.
+        try settle([.insertText("67")])
+        try require(try button(4) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")
+        try enabled(7, "Save", false)
+        try once { try press(4) }
+        try require(frame.textInput?.text == "511" && value() == "511", "draft undo")
+        try once { try key("Z") }
+        try require(frame.textInput?.text == "67" && value() == "511", "draft redo")
+        try once { try menu("^10") }
+        try require(value() == "511" && frame.textInput?.text == "511", "menu targeted wrong history")
+        try once { try menu("^10#1") }
+        try require(value() == "511" && frame.textInput?.text == "67", "draft menu redo")
+        try settle([.key(.escape, Mods())])
+        try require(undo.accessibilityIdentifier() == "^4", "sheet history restored")
+        print("toolbar · click, Edit and ⌘Z/⇧⌘Z dispatched once, draft took priority")
+
+        // Deliver ⌘S, then press the still-enabled native button before applying
+        // its resulting frame. The runtime must reject this stale menuSelect.
+        let seq = engine.lastSeq
+        try key("s")
+        guard let pending = engine.wait(through: seq + 1)?.frame else { throw SaveCheck.Failure("⌘S") }
+        frame = pending
+        guard case .writeFile(DemoFile.name, let snapshot) = try request(1) else {
+            throw SaveCheck.Failure("expected write")
+        }
+        try require(engine.lastSeq == seq + 1 && surfaces.bar?.lastSeq == seq + 1 && shown("Saving…"),
+                    "one ⌘S")
+        try once { try press(7) }
+        try require(frame.ax == pending.ax && frame.effects.isEmpty && shown("Saving…"), "stale Save")
+        try enabled(7, "Save", false)
+        try enabled(8, "Reopen", false)
+        let blocked = engine.lastSeq
+        save.performClick(nil)
+        try key("s", enabled: false)
+        try key("r", enabled: false)
+        try require(engine.lastSeq == blocked, "disabled shortcut fell through")
+        try capture(window, frame, "saving")
+        try once { try press(4) }
+        try require(value() == "328" && shown("Saving…"), "pending undo")
+        try settle([.reply(id: 1, .done)])
+        try require(value() == "328" && shown("Unsaved changes"), "late write")
+        try once { try press(5) }
+        try once { try menu("^7") }
+        try require(try request(2) == .writeFile(path: DemoFile.name, data: snapshot), "File Save")
+        try settle([.reply(id: 2, .failed(.denied, "held"))])
+        try enabled(7, "Retry", true)
+        try require(try button(7) === save, "rebuilt Save")
+        try capture(window, frame, "retry")
+        try once { try press(7) }
+        try require(try request(3) == .writeFile(path: DemoFile.name, data: snapshot), "toolbar Retry")
+        try settle([.reply(id: 3, .done)])
+        try enabled(7, "Save", false)
+        try enabled(8, "Reopen", true)
+        try capture(window, frame, "saved")
+        print("toolbar · ⌘S, stale and disabled Save, held Undo, File Save and toolbar Retry")
+
+        try once { try key("r") }
+        try require(try request(4) == .readFile(path: DemoFile.name), "⌘R")
+        try settle([.paste("79"), .reply(id: 4, .bytes([1, 0]))])
+        try enabled(8, "Recheck", true)
+        try capture(window, frame, "recheck")
+        try once { try press(8) }
+        try require(try request(5) == .readFile(path: DemoFile.name), "toolbar Recheck")
+        try settle([.reply(id: 5, .bytes(snapshot))])
+        try require(value() == "79", "recheck replaced live edits")
+        try enabled(7, "Save", true)
+        try once { try press(7) }
+        guard case .writeFile(DemoFile.name, let latest) = try request(6) else {
+            throw SaveCheck.Failure("toolbar Save")
+        }
+        try require(latest != snapshot, "missing new revision")
+        try settle([.reply(id: 6, .done)])
+        try once { try menu("^8") }
+        try require(try request(7) == .readFile(path: DemoFile.name), "File Reopen")
+        try settle([.reply(id: 7, .bytes(snapshot))])
+        try require(value() == "511" && shown("Safe to close"), "File Reopen did not replace cells")
+        print("toolbar · ⌘R, toolbar Recheck, toolbar Save and File Reopen")
+
+        let defaults = toolbar.itemIdentifiers
+        toolbar.removeItem(at: 1)
+        try settle([.paste("42")])
+        try require(toolbar.itemIdentifiers == defaults.filter { $0.rawValue != "^5" }, "restored removed item")
+        toolbar.insertItem(withItemIdentifier: .init("^5"), at: 0)
+        try settle()
+        let customized = toolbar.itemIdentifiers
+        try require(customized.first?.rawValue == "^5", "lost customized order")
+        // Disappear for a frame, then reapply the linked app's actual menu.
+        surfaces.apply(Frame(surfaces: frame.surfaces.filter { $0.kind != .menuBar }))
+        try require(surfaces.bar == nil && main.items[1].submenu === edit &&
+                    edit.items.first?.keyEquivalent == "z" && edit.items.first?.action?.description == "undo:",
+                    "stale File or Edit")
+        try require(try item(4).isHidden && !undo.isEnabled, "stale toolbar")
+        try settle()
+        try require(toolbar.itemIdentifiers == customized && !undo.isHidden && undo.isEnabled,
+                    "lost customization on reattach")
+        try once { try press(4) }
+        try require(value() == "511", "restored toolbar Undo")
+        try once { try press(5) }
+        try require(value() == "42", "customized Redo")
+        guard let viewMenu = main.items[3].submenu else { throw SaveCheck.Failure("no View") }
+        viewMenu.update()
+        try require(viewMenu.items[0].action == #selector(NSWindow.toggleToolbarShown(_:)) &&
+                    viewMenu.items[0].isEnabled && viewMenu.items[1].isEnabled &&
+                    viewMenu.items[1].action == #selector(NSWindow.runToolbarCustomizationPalette(_:)),
+                    "View toolbar commands")
+        viewMenu.performActionForItem(at: 0)
+        try settle()
+        try require(!toolbar.isVisible && window.firstResponder === view, "toolbar did not stay hidden")
+        viewMenu.update()
+        viewMenu.performActionForItem(at: 0)
+        toolbar.itemIdentifiers = defaults
+        try settle()
+        try require(toolbar.isVisible && toolbar.itemIdentifiers == defaults, "restore toolbar")
+        toolbar.displayMode = .labelOnly
+        try settle()
+        func labelButton(_ node: NSView) -> NSView? {
+            if node.accessibilityRole() == .button && node.accessibilityLabel() == "Undo" { return node }
+            for child in node.subviews {
+                if let hit = labelButton(child) { return hit }
+            }
+            return nil
+        }
+        try capture(window, frame, "labels")
+        guard let root = view.superview, let label = labelButton(root), label.isAccessibilityEnabled() else {
+            throw SaveCheck.Failure("no accessible label-only Undo")
+        }
+        // The viewer can answer false even when it sent the action. Check
+        // the actual event count and resulting value instead.
+        try once { _ = label.accessibilityPerformPress() }
+        try require(value() == "511", "label-only undo")
+        try once { try key("Z") }
+        toolbar.displayMode = .iconAndLabel
+        // Deliberately omit the live minimum-size delegate to force overflow.
+        window.setContentSize(NSSize(width: 230, height: CGFloat(size.h)))
+        try settle()
+        let clippedUndo = try item(4)
+        guard !clippedUndo.isVisible, !clippedUndo.isHidden, let overflow = clippedUndo.menuFormRepresentation,
+              overflow.isEnabled && overflow.title == "Undo" else { throw SaveCheck.Failure("overflow") }
+        let clipped = NSMenu()
+        clipped.addItem(overflow)
+        try once { clipped.performActionForItem(at: 0) }
+        clipped.removeAllItems()
+        window.setContentSize(NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
+        try settle()
+        try require(value() == "511" && clippedUndo.isVisible, "overflow undo and resize")
+        try require(view.shadowDivergences.isEmpty, "text input diverged")
+        print("toolbar · customized, hidden, restored, label-only AX press and overflow Undo")
+        try require(!window.isVisible && !window.isKeyWindow, "window shown by test")
+    }
+
+    /// The never-shown window cache includes titlebar controls but omits
+    /// CAMetalLayer. Save the two sources alongside the same-frame composite.
+    static func capture(_ window: NSWindow, _ frame: Frame, _ name: String) throws {
+        guard let root = window.contentView?.superview else { throw SaveCheck.Failure("missing frame view") }
+        let out = DemoFile.package.appendingPathComponent("build/toolbar-check")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        func save(_ bitmap: NSBitmapImageRep, _ suffix: String) throws {
+            guard let data = bitmap.representation(using: .png, properties: [:]) else {
+                throw SaveCheck.Failure("encoding \(suffix)")
+            }
+            try data.write(to: out.appendingPathComponent("\(name)-\(suffix).png"))
+        }
+        let image = try Renderer().image(frame, scale: Float(window.backingScaleFactor))
+        try image.writePNG(to: out.appendingPathComponent("\(name)-content.png"))
+        root.layoutSubtreeIfNeeded()
+        guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else {
+            throw SaveCheck.Failure("missing window bitmap")
+        }
+        root.cacheDisplay(in: root.bounds, to: bitmap)
+        guard let cached = bitmap.cgImage, cached.width == image.width, cached.height > image.height,
+              let strip = cached.cropping(to: CGRect(x: 0, y: 0, width: cached.width, height: cached.height - image.height)),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw SaveCheck.Failure("titlebar") }
+        try save(NSBitmapImageRep(cgImage: strip), "titlebar")
+        context.cgContext.draw(image.cgImage(), in: window.contentLayoutRect)
+        try save(bitmap, "combined")
     }
 }
