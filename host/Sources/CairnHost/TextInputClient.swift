@@ -26,9 +26,9 @@ extension HostView: @preconcurrency NSTextInputClient {
     // MARK: Edits: sent to Lean, and applied to the textShadow at once
 
     private func sendText(_ event: Event, replacing range: Range<Int>?) -> UInt64 {
-        // AppKit can still be querying the old field after a click,
-        // Paste or Undo, even without an optimistic text prediction.
-        if range != nil, textShadow.predicted || textShadow.tainted {
+        // A queued native menu can change the editing target before
+        // the shadow adopts its frame, without tainting the shadow.
+        if range != nil {
             return engine.sendReplacement(event, basedOn: textShadow.state,
                                           through: shown?.throughSeq ?? 0, time: inputTime())
         }

@@ -380,9 +380,11 @@ See [host.md](host.md) for how each piece works.
   - line breaks (LF, CR, VT, FF, U+0085, U+2028, U+2029) become spaces, as `Field.clean` makes
     them.
 
-  A native explicit range based on an outstanding prediction or an unapplied
-  edit-capable input (including click, Paste or Undo) retains its field until
-  the engine drains that event. It steps separately against the preceding
+  Every native insert or mark with an explicit replacement range retains
+  the field used to interpret that range until the engine drains the event.
+  A queued menu command can change the editing target before the shadow adopts
+  its frame. In particular, Undo from a toolbar-free menu can leave the shadow
+  untainted. Each explicit replacement steps separately against the preceding
   publication. The host checks control, secure mode, exact UTF-8 bytes and absence
   of an intervening restart. Canonically equivalent strings can have different
   scalar indices. A mismatch consumes the sequence without applying the range,

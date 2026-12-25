@@ -46,6 +46,10 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
                     let len = s.unicodeScalars.count
                     marked = len == 0 ? nil : lo..<(lo + len)
                     sel = (lo + Int(a))..<(lo + Int(a + n))
+                case .menuSelect(50, .init(claim: 7)):
+                    text = Array("1234".unicodeScalars)
+                    sel = 4..<4
+                    marked = nil
                 case .pointerDown where switchOnClick:
                     clicked = true
                     text = Array("ABCD".unicodeScalars)
@@ -302,6 +306,53 @@ extension HostViewTextInputTests {
 }
 
 extension HostViewTextInputTests {
+    @Test func replacementAfterToolbarFreeMenu() throws {
+        _ = NSApplication.shared
+        for marked in [false, true] {
+            for changesText in [false, true] {
+                let core = EchoFieldCore(), v = make(core), e = v.engine
+                let board = NSPasteboard(name: .init("cairn.menu." + UUID().uuidString))
+                v.pasteboard = board
+                defer { v.shutDown(); _ = e.waitUntilStopped(); board.releaseGlobally() }
+                let surfaces = SurfaceHost(engine: e, mode: .detached) { TestRenderer() }
+                let config = CairnApp.Config(title: "Menu", size: Size(w: 200, h: 100)) { core }
+                let window = config.makeWindow(view: v, surfaces: surfaces, first: v.shown?.frame)
+                window.ignoresMouseEvents = true
+                #expect(window.toolbar == nil && !window.isVisible && !window.isKeyWindow)
+                e.send([.insertText("559934", replacing: .init(start: 0, end: 3))])
+                settle(v)
+                let ref = ControlRef(claim: changesText ? 7 : 8)
+                surfaces.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(menu: [
+                    .init(kind: .submenu, label: "Edit"),
+                    .init(kind: .item, label: changesText ? "Undo" : "Show Info", control: ref, parent: 0)
+                ]))]))
+                let (menu, index) = try #require(surfaces.bar?.find(ref.label))
+                let gate = try #require(e.reserve(.pointerExit, copy: nil, blocked: true))
+                menu.performActionForItem(at: index)
+                #expect(surfaces.bar?.lastSeq == gate + 1)
+                #expect(!v.textShadow.tainted && !v.textShadow.predicted && v.textShadow.state?.text == "559934")
+                let range = NSRange(location: 3, length: 1)
+                if marked {
+                    v.setMarkedText("7", selectedRange: .init(location: 1, length: 0), replacementRange: range)
+                } else {
+                    v.insertText("7", replacementRange: range)
+                }
+                e.resolve(gate, .pointerExit)
+                settle(v)
+                #expect(core.events.contains(.menuSelect(place: 50, ref)))
+                let expected = changesText ? "1234" : "559734"
+                #expect(v.shown?.frame.textInput?.text == expected)
+                #expect(v.textShadow.state?.text == expected)
+                #expect(changesText == (core.events.last == .menuSelect(place: 50, ref)))
+                #expect(v.hasMarkedText() == (marked && !changesText))
+                #expect(v.shown?.throughSeq == e.lastSeq)
+                v.insertText("8", replacementRange: range)
+                settle(v)
+                #expect(v.textShadow.state?.text == (changesText ? "1238" : "559834"))
+            }
+        }
+    }
+
     @Test func explicitRangesRequireThePredictedField() {
         let mark = String(repeating: "界", count: 342)
         for published in [false, true] {

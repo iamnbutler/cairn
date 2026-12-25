@@ -24,9 +24,9 @@ public struct Published: Sendable {
 /// Consecutive bare hover moves keep the last position unless one ends a press.
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
-    // Only native explicit ranges with unacknowledged field changes
-    // need a snapshot. The string shares storage with the shadow until
-    // AppKit's next edit. No field comparisons under the admission lock.
+    // Every explicit native replacement carries its field. Even an
+    // untainted shadow can lag a queued menu command. The string shares
+    // storage until the next edit. No comparisons under the admission lock.
     private final class RangeBasis {
         let field: FieldState?
         let through: UInt64
