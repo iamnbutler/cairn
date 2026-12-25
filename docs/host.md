@@ -92,10 +92,9 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   requires the same thread. C initializes the runtime and modules, registers threads and
   owns the live Lean references. The thread has a 64 MB stack for structural recursion.
   Debug builds set `lean_set_exit_on_panic(true)`.
-- **Effects run once per step.** Each published frame follows exactly one `step`, or the
-  initial `start`. The Lean thread appends that frame's effects to a queue when it publishes,
-  and the main thread takes the queue (`takeEffects`). Repaints and re-reads of `latest` never
-  re-run effects.
+- **Effects.** On publication the Lean thread queues effects for the main thread
+  (`takeEffects`) and dispatches requests and subscriptions through World. A guarded live
+  `quit` stays out of the queue. Repainting or rereading `latest` never repeats effects.
 
 ### Engine lifetime
 
@@ -137,7 +136,7 @@ still apply.
 ### Closing the window
 
 An app's window is the app: closing it (the close button, ⌘W) quits it, whatever else is up (a
-panel, a status item). An app with no window quits only through its own `quit` effect. On
+panel, a status item). A windowless app can request quit from its own menu. On
 `willClose` the delegate, before AppKit tears the window down:
 
 1. stops the stats timer;
@@ -154,6 +153,52 @@ reference: Pairs 0.1.2 crashed in `objc_retain` when a frame hop that landed aft
 reached it through `onApply`. `make selftest` runs `Fixture --close-test`, which closes the real
 window with input, a timer and frame hops in flight and checks the app quits with no frame
 applied after the close.
+
+### Opting into guarded close
+
+By default, ordinary quit or close can exit before a file write even starts. To opt in,
+change only the app's frame export. For example, for a single `DocumentSave String` state
+the following policy waits for a pending write, declines when dirty and otherwise accepts.
+
+```lean
+def policy (d : DocumentSave String) : CloseDecision :=
+  if d.canClose then .accept else if d.pending then .wait else .decline
+
+@[export cairn_app_frame]
+def appFrame (s : Runtime.State (DocumentSave String)) : ByteArray :=
+  Runtime.guardedFrameBytes policy s
+```
+
+Use the same policy from the initial frame onward. `guardedFrameBytes` evaluates it on
+`s.app`, the state that produced the frame. A step includes every event and both appearance passes
+before this evaluation. The policy cannot initiate a save or discard. The app must establish
+that acceptance covers every document and all work it needs to protect. See the
+[save contract](trusted.md#document-saves) and the
+[test app](../lean/Cairn/DocumentSave/CloseTest.lean).
+
+1. AppKit asks `windowShouldClose` or `applicationShouldTerminate`. The host cancels
+   the native attempt. Engine also intercepts a live `Effect.quit` in the publishing
+   thread, before the UI can drain it. The first intent reserves a sequence number
+   under the input lock. Duplicates join it and retain its origin.
+2. The owner takes this barrier with the next batch. Even with no input it runs a step
+   (clock only, or empty with a held clock). No new event or request reaches the app.
+   A frame already in progress cannot cover a later barrier. Every publication covering
+   it consults that frame's [decision](frame.md#frame). Waiting keeps input and replies
+   flowing. Declining retires the attempt. For instance, if A finishes after edit B, the
+   example declines. Saving B explicitly still requires a fresh close.
+3. Only the publishing thread can commit. Under the same lock it requires a live attempt,
+   acceptance, coverage through the last admitted sequence, no pending restart and no
+   admitted wake. If input or a wake won, the next step evaluates the policy again.
+   Commit consumes the attempt, stops admission including World callbacks and restarts,
+   and disarms wakes. One main-queue completion closes the window or reissues termination.
+   Cancelling first avoids blocking that queue in AppKit's `terminateLater` loop.
+
+Stop, fault and restart invalidate pending attempts. Retry an attempt made before the
+first frame or during restart. A new native attempt after a terminal failure can exit
+as an unprotected fallback. A hung step or missing reply can leave the app open
+indefinitely. No timeout approves a close. The debug driver records `quit` effects
+and retains its explicit teardown command. Direct teardown, force quit, crash recovery
+and logout are outside this contract.
 
 ### Live resize
 

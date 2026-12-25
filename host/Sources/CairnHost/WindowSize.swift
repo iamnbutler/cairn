@@ -13,6 +13,9 @@ public final class WindowSizer: NSObject, NSWindowDelegate {
 
     override public init() {}
 
+    var shouldClose: (() -> Bool)?
+    public func windowShouldClose(_ sender: NSWindow) -> Bool { shouldClose?() ?? true }
+
     static func clamp(_ s: Size) -> NSSize { NSSize(width: CGFloat(max(0, s.w)), height: CGFloat(max(0, s.h))) }
 
     /// Takes the window record's minimum: sets `contentMinSize` and grows the window if its

@@ -71,8 +71,21 @@ corpus: lean
 # region: make-check
 # Everything a PR must pass. The per-app checks run on test/fixture, Cairn's own app; the
 # example apps are in their own repository, iamnbutler/cairn_examples.
-check: lint audit ledger kernel doctest test embed-check selftest fuzz-quick fuzz-scope size fuzz-trusted-quick fixture-ledger site-build registry-check new-check cairn-tool-test
+check: lint audit ledger kernel doctest test embed-check selftest fuzz-quick fuzz-scope size fuzz-trusted-quick fixture-ledger site-build registry-check new-check cairn-tool-test close-check
 # endregion: make-check
+
+# A separate app on the real host, with offscreen AppKit children. Link only
+# the test app object from CairnProofs, never put app symbols in the shared archive.
+.PHONY: close-check
+close-check: lean
+	cd host && swift build --target CairnHost
+	set -e; d=$$(cd host && swift build --show-bin-path); \
+		app=$$(cd lean && lake query -q Cairn.DocumentSave.CloseTest:c.o); \
+		swiftc -swift-version 6 -target $$(uname -m)-apple-macosx27.0 \
+			-I "$$d" -I test/embed -I $(CLEAN_SRC)/include -import-objc-header test/close/exports.h \
+			test/close/main.swift "$$d/CLean.o" "$$d/CairnFrame.o" "$$d/CairnHost.o" "$$d/CairnRender.o" \
+			-Xlinker "$$app" $(LIB) -lc++ -o build/close-test
+	python3 test/close/check.py build/close-test
 
 # region: make-fixture
 # test/fixture: Cairn's own app (test/fixture/README.md), a package of its own that requires this

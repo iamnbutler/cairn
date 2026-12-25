@@ -510,7 +510,14 @@ public struct Surface: Equatable, Sendable {
     }
 }
 
+/// A guarded frame's answer for this state. Only Engine can commit a live attempt.
+public enum CloseDecision: UInt16, Sendable {
+    case wait = 1, decline, accept
+}
+
 public struct Frame: Equatable, Sendable {
+    /// Absent on legacy (v13) frames.
+    public var closeDecision: CloseDecision?
     /// Every surface of the app, in the app's order.
     public var surfaces: [Surface]
     public var effects: [Effect]

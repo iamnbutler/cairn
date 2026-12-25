@@ -91,6 +91,7 @@ public enum CairnApp {
         /// Keeps the window at least the app's minimum size (^1010).
         var sizer: WindowSizer?
         var closing: NSObjectProtocol?
+        private var reissuing = false
 
         init(config: Config) { self.config = config }
 
@@ -98,7 +99,7 @@ public enum CairnApp {
             let size = NSSize(width: CGFloat(config.size.w), height: CGFloat(config.size.h))
             let scale = NSScreen.main?.backingScaleFactor ?? 2
             // Off unless CAIRN_DEBUG_SOCKET or --debug-socket asks for it (docs/conformance.md).
-            debug = DebugServer.requested(title: config.title)
+            debug = DebugServer.requested(title: config.title) { [weak self] in self?.terminate() }
             let engine = Engine(size: config.size, scalePercent: HostView.percent(scale),
                                 world: config.makeWorld(debug != nil), makeCore: config.makeCore)
             view = HostView(engine: engine, renderer: debug?.renderer ?? config.makeRenderer(), size: size)
@@ -109,6 +110,17 @@ public enum CairnApp {
                 surfaces?.apply(frame)
                 if let self, let window = self.window, let i = frame.windowIndex {
                     self.sizer?.apply(frame.surfaces[i].minSize, to: window)
+                }
+            }
+            // Install recording before even the first publication can emit quit.
+            debug?.connect(view: view, surfaces: surfaces)
+            engine.recordQuit = debug != nil
+            engine.onClose = { [weak self] origin in
+                guard let self else { return }
+                if origin == .window, let window = self.window {
+                    window.close()  // already committed, continue through windowWillClose
+                } else {
+                    self.terminate()
                 }
             }
             engine.start()
@@ -132,6 +144,7 @@ public enum CairnApp {
                 window.setFrameAutosaveName("cairn.\(config.title)")
                 // After the saved frame is restored: it may be smaller than the app's minimum.
                 let sizer = WindowSizer()
+                sizer.shouldClose = { engine.shouldClose(.window) }
                 self.sizer = sizer
                 window.delegate = sizer
                 if let first, let i = first.frame.windowIndex {
@@ -149,7 +162,7 @@ public enum CairnApp {
             if let debug {
                 // Driven only through the socket: shown without taking focus from the person at the
                 // keyboard, and deaf to the real mouse.
-                debug.attach(view: view, window: window, surfaces: surfaces)
+                debug.attach(window: window)
             } else if let window {
                 window.makeKeyAndOrderFront(nil)
                 NSApp.activate()
@@ -167,6 +180,19 @@ public enum CairnApp {
             }
         }
 
+        func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+            if reissuing || view?.engine.shouldClose(.application) == true { return .terminateNow }
+            // terminateLater can block the main queue that must deliver completion.
+            return .terminateCancel
+        }
+
+        /// Only while reissuing a committed close or performing explicit teardown.
+        private func terminate() {
+            reissuing = true
+            defer { reissuing = false }
+            NSApp.terminate(nil)
+        }
+
         /// The app's window is the app (docs/host.md, "Closing the window"): closing it stops
         /// everything that could still reach the window or the view (the engine and the app's
         /// subscriptions, the render loop, the stats timer, frame hops already queued), then quits.
@@ -177,7 +203,7 @@ public enum CairnApp {
             statsTimer = nil
             view.shutDown()
             // Not left to "last window closed": a panel or status item may still be up.
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            DispatchQueue.main.async { [weak self] in self?.terminate() }
         }
 
         func applicationWillTerminate(_ note: Notification) {

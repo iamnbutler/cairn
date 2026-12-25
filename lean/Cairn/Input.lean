@@ -184,7 +184,8 @@ inductive Effect where
   on the host (`URLSessionTask.cancel`), and its id stays taken until the host's one reply to it
   arrives, which the runtime swallows. Nothing if `id` is not pending. -/
   | cancelRequest (id : Nat)
-  /-- End the app. The host terminates after running the frame's other effects. -/
+  /-- Request application quit. The legacy host may terminate even before requests from
+  this frame start. With a close guard this only requests a fresh decision (docs/host.md). -/
   | quit
   /-- Move the scroll box or virtual list `box` (its `Style.scrollRef`) to `to`, clamped as every
   offset is. The runtime runs this one, like `focus`: after the step's deliveries and layout it

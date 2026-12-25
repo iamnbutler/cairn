@@ -58,6 +58,42 @@ static cairn_obj *corrupt(void *ctx, cairn_obj *state) {
     return bad;
 }
 
+static cairn_obj *versioned(void *ctx, cairn_obj *state) {
+    cairn_lean_dec(state);
+    uint8_t bytes[44] = {'C','A','F','R'};
+    memcpy(bytes + 4, ctx, 4);
+    return cairn_bytes_new(bytes, sizeof bytes);
+}
+
+static void versions(void) {
+    uint8_t header[4] = {14, 0, 1, 0};
+    cairn_exports app = fixture;
+    app.context = header;
+    app.frame = versioned;
+    cairn_session *s = open_app(&app);
+    for (int i = 1; i <= 3; ++i) {
+        header[2] = i;
+        CHECK(cairn_session_frame(s, reenter, s) == CAIRN_OK);
+    }
+    header[0] = 13;
+    header[2] = 0;
+    CHECK(cairn_session_frame(s, reenter, s) == CAIRN_BAD_FRAME);
+    CHECK(cairn_session_close(s) == CAIRN_OK);
+    s = open_app(&app);
+    CHECK(cairn_session_frame(s, reenter, s) == CAIRN_OK);
+    header[0] = 14;
+    header[2] = 3;
+    CHECK(cairn_session_frame(s, reenter, s) == CAIRN_BAD_FRAME);
+    CHECK(cairn_session_close(s) == CAIRN_OK);
+    const uint8_t bad[][4] = {{14,0,0,0}, {14,0,4,0}, {14,0,3,1}, {14,1,1,0}};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        memcpy(header, bad[i], sizeof header);
+        s = open_app(&app);
+        CHECK(cairn_session_frame(s, reenter, s) == CAIRN_BAD_FRAME);
+        CHECK(cairn_session_close(s) == CAIRN_OK);
+    }
+}
+
 static void *probe(void *arg) {
     cairn_exports bad = fixture;
     bad.module = fail_init;
@@ -108,6 +144,7 @@ static void *probe(void *arg) {
         CHECK(cairn_session_step(s, empty, sizeof empty) == CAIRN_BAD_FRAME);
         CHECK(cairn_session_close(s) == CAIRN_OK);
     }
+    versions();
     puts("C errors: incompatible module, thread, reentry, events, frame headers and reader rejection passed");
     return NULL;
 }

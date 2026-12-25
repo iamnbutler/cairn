@@ -73,6 +73,15 @@ private def frame : Frame where
 #guard (decodeFrame ((encodeFrame frame).set! 4 1)).isNone
 #guard (decodeFrame (encodeFrame { frame with wake := none })).isSome
 #guard (decodeFrame (encodeFrame { frame with surfaces := #[] })).isSome
+-- v14 changes only the header. Its whole decision word is checked.
+private def guarded := encodeFrameWithClose (some .accept) frame
+#guard guarded.data.toList == Enc.frameWithClose (some .accept) frame
+#guard guarded == (((encodeFrame frame).set! 4 14).set! 6 3)
+#guard (decodeFrameWithClose guarded).map Prod.fst == some (some .accept)
+#guard (decodeFrameWithClose (guarded.set! 6 0)).isNone
+#guard (decodeFrameWithClose (guarded.set! 6 4)).isNone
+#guard (decodeFrameWithClose (guarded.set! 7 1)).isNone
+#guard (decodeFrameWithClose (guarded.set! 4 13)).isNone
 -- The window accessors read the first window.
 #guard frame.size == ⟨800, -600⟩ && frame.ax.size == 2
 

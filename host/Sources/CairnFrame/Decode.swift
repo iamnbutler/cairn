@@ -2,7 +2,7 @@
 import Darwin
 #endif
 
-// Frame v3 decoder (docs/frame.md). Trusted: checked against the corpus Lean generates
+// Frame decoder (docs/frame.md). Trusted: checked against the corpus Lean generates
 // (Tests/CairnFrameTests), not proved. Reads in place from the buffer: one bounds check per
 // record's fixed part and one per string, unaligned little-endian loads, no intermediate copies.
 
@@ -24,13 +24,21 @@ extension Frame {
         self = try bytes.withUnsafeBytes { try Frame(decoding: $0) }
     }
 
-    /// Header (magic, version 13, flags 0), surfaces, effects, subscription commands, wake.
+    /// Header (magic, version, flags or close decision), surfaces, effects, subscription commands, wake.
     public init(decoding raw: UnsafeRawBufferPointer) throws {
         var r = ByteReader(raw)
         try r.need(8)
-        guard r.u8(0) == 0x43, r.u8(1) == 0x41, r.u8(2) == 0x46, r.u8(3) == 0x52, r.u16(4) == 13,
-              r.u16(6) == 0  // flags: reserved, zero (found by cairn-fuzz-trusted)
-        else { throw FrameDecodeError.badHeader }
+        guard r.u8(0) == 0x43, r.u8(1) == 0x41, r.u8(2) == 0x46, r.u8(3) == 0x52 else {
+            throw FrameDecodeError.badHeader
+        }
+        let decision: CloseDecision?
+        switch r.u16(4) {
+        case 13 where r.u16(6) == 0: decision = nil
+        case 14:
+            guard let d = CloseDecision(rawValue: r.u16(6)) else { throw FrameDecodeError.badHeader }
+            decision = d
+        default: throw FrameDecodeError.badHeader
+        }
         r.i = 8
         let surfaces = try r.list { try Frame.decodeSurface(&$0) }
         let effects = try r.list { try Frame.decodeEffect(&$0) }
@@ -41,6 +49,7 @@ extension Frame {
         r.i += 12
         guard r.i == raw.count else { throw FrameDecodeError.trailingBytes(at: r.i) }
         self.init(surfaces: surfaces, effects: effects, subs: subs, wake: hasWake ? wake : nil)
+        closeDecision = decision
     }
 
     static func decodeSurface(_ r: inout ByteReader) throws -> Surface {

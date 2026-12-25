@@ -21,6 +21,12 @@ def Frame.boundary : Runtime.Boundary where
   render l ui := Frame.ofLaid ui l
   encode := encodeFrame
 
+/-- Opt in at the app's frame export, including the initial frame. The decision reads
+the same final state as the frame, after all events and both appearance passes. -/
+def Runtime.guardedFrameBytes {S : Type} (policy : S → CloseDecision) (s : Runtime.State S) :
+    ByteArray :=
+  encodeFrameWithClose (some (policy s.app)) (Runtime.frame Frame.boundary s)
+
 /-- The frame encoder clamps font fields exactly as the text host does, so the font painted is
 the font measured. -/
 theorem satU32_eq_host_sat (n : Nat) : Wire.satU32 n = (Text.Host.sat n).toNat := by

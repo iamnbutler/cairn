@@ -95,6 +95,7 @@ struct cairn_session {
     cairn_exports app;
     cairn_obj *state;
     cairn_status status;
+    uint8_t frame_version;  // pinned on the first read
 };
 
 cairn_status cairn_session_open(uint32_t abi, const cairn_exports *app, uint8_t exit_on_panic,
@@ -148,8 +149,13 @@ cairn_status cairn_session_frame(cairn_session *s, cairn_frame_reader read, void
         const uint8_t *bytes = cairn_bytes_data(frame);
         size_t size = cairn_bytes_size(frame);
         // Header, three list headers and wake. The reader validates the body.
-        static const uint8_t header[] = {'C','A','F','R', 13,0,0,0};
-        ok = size >= 44 && !memcmp(bytes, header, sizeof header) && read(context, bytes, size);
+        if (size >= 44 && !memcmp(bytes, "CAFR", 4) && !bytes[5] && !bytes[7] &&
+            ((bytes[4] == 13 && !bytes[6]) ||
+             (bytes[4] == 14 && bytes[6] >= 1 && bytes[6] <= 3)) &&
+            (!s->frame_version || bytes[4] == s->frame_version)) {
+            s->frame_version = bytes[4];
+            ok = read(context, bytes, size);
+        }
         cairn_lean_dec(frame);
     }
     s->status = ok ? CAIRN_OK : CAIRN_BAD_FRAME;

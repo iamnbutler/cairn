@@ -186,6 +186,12 @@ def frame (f : Frame) : String := Id.run do
   out := out ++ s!"wake {opt toString f.wake}\n"
   return out
 
+def frameWithClose (p : Option CloseDecision × Frame) : String :=
+  frame p.2 ++ match p.1 with
+    | none => ""
+    | some d => s!"close {CloseDecision.code d}\n"
+
+
 def subEvent : SubEvent → String
   | .tick => "0"
   | .changed => "1"

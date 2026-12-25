@@ -129,6 +129,12 @@ structure SurfaceFrame where
   status : StatusFrame := {}
 deriving Repr, Inhabited
 
+/-- An opted-in app's answer for its current state. Only a pending close can use it.
+Waiting keeps that attempt alive. Declining requires a new attempt. -/
+inductive CloseDecision where
+  | wait | decline | accept
+deriving Repr, DecidableEq
+
 /-- One frame: every surface of the app, in the app's order, then what is the app's as a whole.
 -/
 structure Frame where

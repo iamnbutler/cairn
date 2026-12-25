@@ -453,13 +453,21 @@ def gen (root : System.FilePath) (count : Nat) : IO Unit := do
     let (f, g') := frame.run g
     g := g'
     writeFrame fdir i f
+  for d in [CloseDecision.wait, .decline, .accept] do
+    let b := encodeFrameWithClose (some d) maxFrame
+    let some pair := decodeFrameWithClose b | throw (IO.userError "guarded frame rejected")
+    let dump := Dump.frameWithClose (some d, maxFrame)
+    check (Dump.frameWithClose pair == dump) "guarded frame did not round-trip"
+    let name := s!"guard-{Wire.CloseDecision.code d}"
+    IO.FS.writeBinFile (fdir / s!"{name}.bin") b
+    IO.FS.writeFile (fdir / s!"{name}.txt") dump
   writeEvents edir 0 #[]
   writeEvents edir 1 edgeEvents
   for i in [2:count] do
     let (es, g') := (array 30 event).run g
     g := g'
     writeEvents edir i es
-  IO.println s!"framecorpus: wrote {count} frames and {count} event batches to {root}"
+  IO.println s!"framecorpus: wrote {count + 3} frames and {count} event batches to {root}"
 
 def verify (root : System.FilePath) : IO Unit := do
   let dir := root / "swift-events"

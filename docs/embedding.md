@@ -117,8 +117,11 @@ core, leave all of these calls to its Lean thread, including close.
    replace prior effects. Use a tested encoder.
 3. `cairn_session_frame` keeps the state and lends the returned ByteArray's bytes
    to the reader only until it returns. Decode in place or copy to keep them.
-   C requires CAFR v13, zero flags and the minimum frame size. The reader must
-   validate the body it uses and return false on failure. An invalid header,
+   C requires at least 44 bytes and [CAFR](frame.md#frame) v13 with zero flags or
+   v14 with a valid close decision. It pins the version at the first read. The reader
+   must validate the body and return false on failure. Hosts that cannot enforce
+   [guarded close](host.md#opting-into-guarded-close) must reject v14. A successful
+   read alone grants no permission to close. An invalid header,
    missing frame or rejected read returns `CAIRN_BAD_FRAME` and faults the session.
    Stop processing and close it. No later step or read can succeed on that handle.
 4. Deliver effects and subscription commands **once per transition**. Repeated reads

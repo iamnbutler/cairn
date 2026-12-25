@@ -76,6 +76,10 @@ enum Corpus {
         #expect(throws: FrameDecodeError.badHeader) { try Frame(bytes: Array(bin[0..<4]) + [11, 0] + bin.dropFirst(6)) }
         #expect(throws: FrameDecodeError.badHeader) { try Frame(bytes: Array(bin[0..<4]) + [12, 0] + bin.dropFirst(6)) }
         #expect(throws: FrameDecodeError.badHeader) { try Frame(bytes: Array(bin[0..<4]) + [14, 0] + bin.dropFirst(6)) }
+        for word: [UInt8] in [[0, 0], [4, 0], [3, 1], [255, 255]] {
+            let invalid = Array(bin.prefix(4)) + [14, 0] + word + bin.dropFirst(8)
+            #expect(throws: FrameDecodeError.badHeader) { try Frame(bytes: Array(invalid)) }
+        }
         #expect(throws: FrameDecodeError.trailingBytes(at: bin.count)) { try Frame(bytes: bin + [0]) }
         for n in [0, 3, 15, 16, 20, bin.count / 2, bin.count - 1] {
             #expect(throws: FrameDecodeError.self) { try Frame(bytes: Array(bin[0..<n])) }

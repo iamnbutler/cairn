@@ -43,6 +43,52 @@ public final class Engine: @unchecked Sendable {
     /// callbacks from the old state must not enter the queue behind it.
     private var restarts: [(size: Size, scalePercent: UInt32, seq: UInt64)] = []
 
+    enum CloseOrigin: Sendable { case application, window }
+    // Set by the host before start. Detached runs record .quit for the driver.
+    var recordQuit = false
+    var onClose: (@MainActor @Sendable (CloseOrigin) -> Void)?
+
+    // Protected by cond. An attempt is a sequence barrier, never a cached verdict.
+    // Restart invalidates it on admission and blocks new attempts until reset.
+    private var closeAttempt: (seq: UInt64, origin: CloseOrigin)?
+    private var closeCommitted = false
+    private var needsCloseStep: Bool { (closeAttempt?.seq ?? 0) > through }
+
+    /// A native close needs a synchronous veto. Before the first frame we don't know
+    /// the policy yet. After a terminal fault a *new* native attempt can exit as a
+    /// fallback, independently of the invalidated attempt.
+    func shouldClose(_ origin: CloseOrigin) -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        guard accepting else { return !closeCommitted }
+        guard let latestPublished else { return false }
+        guard latestPublished.frame.closeDecision != nil else { return true }
+        requestClose(origin)
+        return false
+    }
+
+    private func requestClose(_ origin: CloseOrigin) {
+        guard closeAttempt == nil, restarts.isEmpty else { return }
+        closeAttempt = (nextSeq, origin)
+        nextSeq += 1
+        cond.broadcast()
+    }
+
+    /// Called only by the owner at publication. Admission and commit cannot cross.
+    private func resolveClose(_ decision: CloseDecision) -> CloseOrigin? {
+        guard let attempt = closeAttempt, attempt.seq <= through else { return nil }
+        switch decision {
+        case .wait: break
+        case .decline: closeAttempt = nil
+        case .accept:
+            guard through == nextSeq - 1, restarts.isEmpty, !wakeDue else { return nil }
+            closeCommitted = true
+            endSession()
+            return attempt.origin
+        }
+        return nil
+    }
+
     /// A strict dispatch timer for the latest frame's `wake` (monotonic ms), when to send a
     /// clock event with no other input: `NSCondition.wait(until:)` runs about 7 ms late on
     /// a 100 ms wait (timer coalescing), a strict timer about 0.1 ms (bench/effects.md).
@@ -115,6 +161,7 @@ public final class Engine: @unchecked Sendable {
         wakeDue = false
         queue.removeAll()
         restarts.removeAll()
+        closeAttempt = nil
         effects.removeAll()
         cond.broadcast()
     }
@@ -197,6 +244,7 @@ public final class Engine: @unchecked Sendable {
         guard accepting else { return nextSeq }
         let seq = nextSeq
         nextSeq += 1
+        closeAttempt = nil
         restarts.append((size, scalePercent, seq))
         cond.broadcast()
         return seq
@@ -209,7 +257,8 @@ public final class Engine: @unchecked Sendable {
         return latestPublished
     }
 
-    /// The highest accepted sequence. After stop or failure, nonempty sends and
+    /// The highest accepted sequence, including restarts and close barriers.
+    /// After stop or failure, nonempty sends and
     /// restarts return lastSeq + 1 without queuing or advancing it.
     public var lastSeq: UInt64 {
         cond.lock()
@@ -217,7 +266,8 @@ public final class Engine: @unchecked Sendable {
         return nextSeq - 1
     }
 
-    /// Takes the effects of every frame published since the last call, in order.
+    /// Takes effects in publication order. A guarded live quit stays out of this
+    /// queue, even if its attempt is later declined or invalidated.
     public func takeEffects() -> [Effect] {
         cond.lock()
         defer { cond.unlock() }
@@ -276,7 +326,9 @@ public final class Engine: @unchecked Sendable {
     /// Waits for input, a restart or a stop, or the wake deadline (then returns with nothing
     /// queued). Called with `cond` locked.
     private func waitForInput() {
-        while queue.isEmpty && phase == .running && restarts.isEmpty && !wakeDue { cond.wait() }
+        while queue.isEmpty && phase == .running && restarts.isEmpty && !wakeDue && !needsCloseStep {
+            cond.wait()
+        }
         wakeDue = false
     }
 
@@ -350,11 +402,14 @@ public final class Engine: @unchecked Sendable {
                 batch = queue
                 queue.removeAll(keepingCapacity: true)
             }
+            // Snapshot the barrier with the batch. An attempt arriving during a
+            // step (even a clock-only one) must wait for another step.
+            let barrier = needsCloseStep ? closeAttempt?.seq : nil
             let lastThrough = through
             let held = clockHeld
             cond.unlock()
             // A wake taken as the clock was held: no clock to send, so nothing for Lean to hear.
-            if batch.isEmpty && restart == nil && held { continue }
+            if batch.isEmpty && restart == nil && barrier == nil && held { continue }
 
             if let r = restart {
                 // Events sent before the restart run first; those sent after it run on the new state.
@@ -384,12 +439,8 @@ public final class Engine: @unchecked Sendable {
             let t0 = hostNow()
             core.step(timed(batch.map(\.event), held: held))
             let stepMs = (hostNow() - t0) * 1000
-            if batch.isEmpty {
-                // A timer's deadline: only the clock.
-                try publish(core, throughSeq: lastThrough, inputTime: nil, stepMs: stepMs)
-            } else {
-                try publish(core, throughSeq: batch.last!.seq, inputTime: batch.map(\.time).min(), stepMs: stepMs)
-            }
+            let covered = max(batch.last?.seq ?? lastThrough, barrier ?? 0)
+            try publish(core, throughSeq: covered, inputTime: batch.map(\.time).min(), stepMs: stepMs)
         }
     }
 
@@ -406,15 +457,31 @@ public final class Engine: @unchecked Sendable {
         world.drawing(frame)
         cond.lock()
         guard phase == .running else { cond.unlock(); return }
+        if let previous = latestPublished,
+           (previous.frame.closeDecision == nil) != (frame.closeDecision == nil) {
+            cond.unlock()
+            throw SessionFailure.frame
+        }
         latestPublished = p
         through = throughSeq
-        scheduleWake(clockHeld ? nil : frame.wake)
-        effects += frame.effects
+        // A guarded live quit must never land in the cross-frame UI effect pool.
+        // Even its own frame doesn't cover the barrier it creates here.
+        if frame.closeDecision != nil && !recordQuit && frame.effects.contains(.quit) {
+            requestClose(.application)
+            effects += frame.effects.filter { $0 != .quit }
+        } else {
+            effects += frame.effects
+        }
+        let committed = frame.closeDecision.flatMap(resolveClose)
+        if committed == nil { scheduleWake(clockHeld ? nil : frame.wake) }
         if let inputTime { unpresented.append((version, inputTime)) }
         if unpresented.count > 256 { unpresented.removeFirst(unpresented.count - 256) }
         cond.broadcast()
         cond.unlock()
         world.run(frame.effects, frame.subs)
         onPublish?(p)
+        if let committed, let onClose {
+            DispatchQueue.main.async { onClose(committed) }
+        }
     }
 }

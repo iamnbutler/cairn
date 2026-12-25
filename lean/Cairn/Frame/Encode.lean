@@ -3,29 +3,18 @@ module
 public import Cairn.Frame
 public import Cairn.Frame.Bytes
 
-/-! Frame byte format (docs/frame.md; version 13): specification encoder `Wire.Enc.frame`, decoder
-`Wire.Dec.frame`, the executable encoder `encodeFrame` (proved equal to the specification and
-installed with `@[csimp]`), and the round trip `decodeFrame_encodeFrame`.
-
-Layout, all little-endian:
-
-```
-header     "CAFR" u16 version=1 u16 flags=0 i32 w i32 h                       16 bytes
-draws      u32 count u32 byteLength, then count records
-ax         u32 count u32 byteLength, then count records
-textInput  4 bytes [present, hasMarked, secure, 0], then the rest of the record when present
-cursor     4 bytes [cursor, 0, 0, 0]
-effects    u32 count u32 byteLength, then count records
-```
-
-Records start with a 4-byte head whose first byte is the tag, followed by fixed-size fields and
-at most two strings, each `u32` byte length + UTF-8. -/
+/-! Frame byte format (docs/frame.md). The v13 and opt-in v14 headers share one body.
+`encodeFrameWithClose` specifies both, with a proved fast path installed by `@[csimp]`.
+`encodeFrame` always writes v13. -/
 
 @[expose] public section
 
 namespace Cairn.Wire
 
 /-! ## Codes -/
+
+def CloseDecision.code : CloseDecision → UInt8
+  | .wait => 1 | .decline => 2 | .accept => 3
 
 def Role.code : Role → UInt8
   | .group => 0 | .button => 1 | .checkbox => 2 | .text => 3 | .textField => 4
@@ -537,9 +526,15 @@ def surface (s : SurfaceFrame) : List UInt8 :=
 /-- Magic, version 13, flags 0. -/
 def header : List UInt8 := magic ++ [13, 0, 0, 0]
 
-def frame (f : Frame) : List UInt8 :=
-  header ++ list surface f.surfaces.toList ++ list effect f.effects.toList ++
+def frameHeader : Option CloseDecision → List UInt8
+  | none => header
+  | some d => magic ++ [14, 0, CloseDecision.code d, 0]
+
+def frameWithClose (d : Option CloseDecision) (f : Frame) : List UInt8 :=
+  frameHeader d ++ list surface f.surfaces.toList ++ list effect f.effects.toList ++
     list subCmd f.subs.toList ++ wake f.wake
+
+def frame (f : Frame) : List UInt8 := frameWithClose none f
 
 end Enc
 
@@ -906,13 +901,22 @@ def surface : Dec SurfaceFrame := do
   let status ← status
   return { kind, place, shown, title, anchor, screen, minSize, canvas, status }
 
-def frame : Dec Frame := do
-  expect Enc.header
+def frameHeader : Dec (Option CloseDecision)
+  | 0x43 :: 0x41 :: 0x46 :: 0x52 :: 13 :: 0 :: 0 :: 0 :: r => some (none, r)
+  | 0x43 :: 0x41 :: 0x46 :: 0x52 :: 14 :: 0 :: 1 :: 0 :: r => some (some .wait, r)
+  | 0x43 :: 0x41 :: 0x46 :: 0x52 :: 14 :: 0 :: 2 :: 0 :: r => some (some .decline, r)
+  | 0x43 :: 0x41 :: 0x46 :: 0x52 :: 14 :: 0 :: 3 :: 0 :: r => some (some .accept, r)
+  | _ => none
+
+def frameWithClose : Dec (Option CloseDecision × Frame) := do
+  let d ← frameHeader
   let surfaces ← list surface
   let effects ← list effect
   let subs ← list subCmd
   let wake ← wake
-  return { surfaces := surfaces.toArray, effects := effects.toArray, subs := subs.toArray, wake }
+  return (d, { surfaces := surfaces.toArray, effects := effects.toArray, subs := subs.toArray, wake })
+
+def frame : Dec Frame := do return (← frameWithClose).2
 
 /-! ### Round trips -/
 
@@ -1342,13 +1346,18 @@ theorem surface_enc {s : SurfaceFrame} (h : fitsSurface s = true)
 /-- Sections of a frame whose encoding is under 4 GiB have `u32` byte lengths. -/
 def SizeOk (f : Frame) : Prop := (Enc.frame f).length < 4294967296
 
-theorem frame_enc {f : Frame} (h : fitsFrame f = true) (hs : SizeOk f) (r : List UInt8) :
-    frame (Enc.frame f ++ r) = some (f, r) := by
+theorem frameHeader_enc (d : Option CloseDecision) (r : List UInt8) :
+    frameHeader (Enc.frameHeader d ++ r) = some (d, r) := by
+  rcases d with _ | ⟨_ | _ | _⟩ <;> rfl
+
+theorem frameWithClose_enc (d : Option CloseDecision) {f : Frame} (h : fitsFrame f = true)
+    (hs : (Enc.frameWithClose d f).length < 4294967296) (r : List UInt8) :
+    frameWithClose (Enc.frameWithClose d f ++ r) = some ((d, f), r) := by
   obtain ⟨surfs, effs, subs, wk⟩ := f
   simp only [fitsFrame, Bool.and_eq_true, fu_iff, Array.all_eq_true'] at h
   obtain ⟨⟨⟨⟨⟨⟨hsn, hsf⟩, hen⟩, he⟩, hcn⟩, hsc⟩, hwk⟩ := h
-  simp only [SizeOk, Enc.frame, Enc.list, Enc.sect, List.length_append, Enc.length_u32] at hs
-  simp only [frame, Enc.frame, List.append_assoc, bind_apply, expect_enc]
+  simp only [Enc.frameWithClose, Enc.list, Enc.sect, List.length_append, Enc.length_u32] at hs
+  simp only [frameWithClose, Enc.frameWithClose, List.append_assoc, bind_apply, frameHeader_enc]
   rw [list_enc (e := Enc.surface) _ (fun x hx => surface_enc (hsf x (by simpa using hx))
     (by have := length_le_flatMap Enc.surface hx; omega)) (by simpa using hsn)
     (by unfold FitsU32; omega)]; dsimp only
@@ -1358,6 +1367,10 @@ theorem frame_enc {f : Frame} (h : fitsFrame f = true) (hs : SizeOk f) (r : List
     (by simpa using hcn) (by unfold FitsU32; omega)]; dsimp only
   rw [wake_enc hwk]
   simp only [Array.toArray_toList, pure_apply]
+
+theorem frame_enc {f : Frame} (h : fitsFrame f = true) (hs : SizeOk f) (r : List UInt8) :
+    frame (Enc.frame f ++ r) = some (f, r) := by
+  simp only [frame, Enc.frame, bind_apply, frameWithClose_enc none h hs, pure_apply]
 
 end Dec
 
@@ -1727,13 +1740,15 @@ def surface (b : ByteArray) (s : SurfaceFrame) : ByteArray :=
   let b := str (i32 (i32 (u32 (u32 b s.place) s.anchor.offset) s.minSize.w) s.minSize.h) s.title
   status (canvas b s.canvas) s.status
 
-def frame (f : Frame) : ByteArray :=
+def frameWithClose (d : Option CloseDecision) (f : Frame) : ByteArray :=
   let cap := 8 + (8 + Len.list Len.surface f.surfaces) + (8 + Len.list Len.effect f.effects) +
     (8 + Len.list Len.subCmd f.subs) + 12
-  let b := (ByteArray.emptyWithCapacity cap).append ⟨Enc.header.toArray⟩
+  let b := (ByteArray.emptyWithCapacity cap).append ⟨(Enc.frameHeader d).toArray⟩
   let b := list surface Len.surface b f.surfaces
   let b := list effect Len.effect b f.effects
   wake (list subCmd Len.subCmd b f.subs) f.wake
+
+def frame (f : Frame) : ByteArray := frameWithClose none f
 
 @[simp] theorem rect_data (b : ByteArray) (r : Rect) :
     (rect b r).data.toList = b.data.toList ++ Enc.rect r := by simp only [rect, i32_data,
@@ -1880,14 +1895,18 @@ theorem list_data {α : Type} (put : ByteArray → α → ByteArray) (len : α �
     ByteArray.data_push, Array.toList_push, List.append_assoc, List.cons_append, List.nil_append,
     Enc.surface, Enc.size]
 
-theorem frame_data (f : Frame) : (frame f).data.toList = Enc.frame f := by
+theorem frameWithClose_data (d : Option CloseDecision) (f : Frame) :
+    (frameWithClose d f).data.toList = Enc.frameWithClose d f := by
   have hempty : (ByteArray.emptyWithCapacity 0).data.toList = [] := rfl
-  simp only [frame, Enc.frame]
+  simp only [frameWithClose, Enc.frameWithClose]
   rw [wake_data, list_data _ _ _ subCmd_data Len.subCmd_eq,
     list_data _ _ _ effect_data Len.effect_eq, list_data _ _ _ surface_data Len.surface_eq]
   simp only [ByteArray.append_eq, ByteArray.data_append, Array.toList_append,
       List.append_assoc, List.append_left_eq_self, Array.toList_eq_nil_iff]
   rfl
+
+theorem frame_data (f : Frame) : (frame f).data.toList = Enc.frame f :=
+  frameWithClose_data none f
 
 end Put
 
@@ -1897,9 +1916,29 @@ namespace Cairn
 
 open Wire
 
+/-- Keep the decision outside `Frame` so its constructors and legacy encoding stay unchanged. -/
+def encodeFrameWithClose (d : Option CloseDecision) (f : Frame) : ByteArray :=
+  ⟨(Enc.frameWithClose d f).toArray⟩
+
+def decodeFrameWithClose (b : ByteArray) : Option (Option CloseDecision × Frame) :=
+  Dec.run Dec.frameWithClose b.data.toList
+
+@[csimp] theorem encodeFrameWithClose_eq_put : @encodeFrameWithClose = @Put.frameWithClose := by
+  funext d f
+  apply ByteArray.ext
+  simp only [encodeFrameWithClose, ← Put.frameWithClose_data d f, Array.toArray_toList]
+
+theorem decodeFrameWithClose_encodeFrameWithClose (d : Option CloseDecision) (f : Frame)
+    (h : fitsFrame f = true) (hs : (encodeFrameWithClose d f).size < 4294967296) :
+    decodeFrameWithClose (encodeFrameWithClose d f) = some (d, f) := by
+  simp only [encodeFrameWithClose, ByteArray.size, List.size_toArray] at hs
+  simp only [decodeFrameWithClose, encodeFrameWithClose]
+  exact Dec.run_enc (Dec.frameWithClose_enc d h hs [])
+
 /-- The frame's bytes (docs/frame.md). Defined by the specification; compiled as `Put.frame`. -/
 def encodeFrame (f : Frame) : ByteArray := ⟨(Enc.frame f).toArray⟩
 
+/-- Body only. Hosts must also check the header decision with `decodeFrameWithClose`. -/
 def decodeFrame (b : ByteArray) : Option Frame := Dec.run Dec.frame b.data.toList
 
 @[csimp] theorem encodeFrame_eq_put : @encodeFrame = @Put.frame := by

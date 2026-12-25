@@ -69,6 +69,10 @@ public final class DebugServer: @unchecked Sendable {
 
     /// The server the command line or environment asks for, if any.
     public static func requested(title: String) -> DebugServer? {
+        requested(title: title) { NSApp.terminate(nil) }
+    }
+
+    static func requested(title: String, terminate: @escaping @MainActor @Sendable () -> Void) -> DebugServer? {
         let args = CommandLine.arguments
         var path: String?
         if let i = args.firstIndex(of: "--debug-socket") {
@@ -78,7 +82,7 @@ public final class DebugServer: @unchecked Sendable {
         }
         guard var p = path else { return nil }
         if p.isEmpty { p = NSTemporaryDirectory() + "cairn-\(title)-\(getpid()).sock" }
-        let s = DebugServer(path: p)
+        let s = DebugServer(path: p, terminate: terminate)
         s.title = title
         return s
     }
@@ -104,8 +108,7 @@ public final class DebugServer: @unchecked Sendable {
     }
 
     @MainActor
-    func attach(view: HostView, window: NSWindow?, surfaces: SurfaceHost? = nil) {
-        connect(view: view, surfaces: surfaces)
+    func attach(window: NSWindow?) {
         NSApp.setActivationPolicy(.accessory)  // no Dock icon, no menu bar takeover
         window?.ignoresMouseEvents = true      // the real mouse passes through to what's below
         window?.orderFrontRegardless()         // on screen (so it renders), not key, not active

@@ -211,8 +211,9 @@ inductive Fault where
   (Foundation's default), except for a request carrying a secret, which is answered with the
   3xx itself so the secret's header never goes to another URL; it keeps no cookies or cache
   (an ephemeral session). A request's `secret` and `capture` are in "Secrets in the Keychain".
-- **Quit** (`Effect.quit`) ends the app (`NSApp.terminate`), for a menu bar app's Quit item
-  (docs/surfaces.md). It is not a request: there is no one to reply to.
+- **Quit** (`Effect.quit`) asks the host to terminate and has no reply. By default
+  termination can precede dispatch or completion of other effects. With
+  [guarded close](host.md#opting-into-guarded-close) it starts or joins a close attempt.
 
 ### The host side is a table
 

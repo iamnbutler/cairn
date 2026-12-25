@@ -119,6 +119,7 @@ enum Dump {
             }
         }
         out += "wake \(opt(f.wake) { "\($0)" })\n"
+        if let d = f.closeDecision { out += "close \(d.rawValue)\n" }
         return out
     }
 

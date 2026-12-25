@@ -1,4 +1,4 @@
-# Frame and event format: frames v13, events v2
+# Frame and event format: frames v13 and v14, events v2
 
 The [embedding session](embedding.md) exchanges two kinds of byte buffer. Text measurement
 uses a separate synchronous callback ([render.md](render.md)).
@@ -49,7 +49,7 @@ where it and the Lean specification (`Wire.Enc.*`) disagree, Lean is right and t
   is a fixed part followed by its strings, so a reader learns its size by reading the fixed part
   and the string lengths.
 - **Trailing bytes** after the last field of a buffer are an error.
-- **Codes** are `u8`. An unknown code is an error.
+- **Record codes** are `u8`. An unknown code is an error.
 - **Coordinates** are integer logical points, x right and y down from the window's top-left.
   Rects are `i32 x, i32 y, i32 w, i32 h` (16 bytes); points are `i32 x, i32 y` (8 bytes).
 - **Colors** are 4 bytes, `r g b a`, sRGB, not premultiplied.
@@ -76,16 +76,23 @@ Swift's model uses `Int32` and `UInt32` for these fields, so every Swift value f
 ```
 offset  size  field
 0       4     magic "CAFR" (43 41 46 52)
-4       2     u16 version = 13
-6       2     u16 flags = 0
+4       2     u16 version = 13 (default) or 14 (guarded)
+6       2     u16 flags = 0 (v13) or close decision (v14)
 8       4+4   surfaces: u32 count, u32 byteLength, then the surface records
 .       4+4   effects: u32 count, u32 byteLength, then the effect records
 .       4+4   subs: u32 count, u32 byteLength, then the subscription commands
 .       12    wake: [hasWake, 0, 0, 0], u64 deadline (monotonic ms; 0 when absent)
 ```
 
-A decoder rejects any other magic, version or flags. A future incompatible format changes the
-version; flags are reserved for compatible additions and must be zero. Version 1 (M1) ended
+Version 14 opts into [guarded close](host.md#opting-into-guarded-close). Its decision
+word is 1 to wait, 2 to decline or 3 to accept. Reject every other combination of magic,
+version and word, including zero for v14 and any nonzero high byte. Pin the version
+on the first frame of a session. Both have the same body, 44-byte minimum and v2 events.
+The decision describes this frame alone. Only Engine knows whether the frame covers a
+live attempt. Use `decodeFrameWithClose` to retain the decision alongside the body in
+Lean. `decodeFrame` returns just the body. `encodeFrame` always writes v13.
+
+Version 1 (M1) ended
 after the effects; version 2 added `subs` and `wake` and the effect records 3–6; version 3
 replaced the single window (size, draws, ax, text input, cursor after the header) with the list
 of surface records; version 4 added the font's width, tracking and tabular digits to the text
@@ -500,6 +507,8 @@ checked against Lean's decoder, so a bad batch means a host bug.
 | Theorem | Statement |
 |---|---|
 | `decodeFrame_encodeFrame` | `fitsFrame f → (encodeFrame f).size < 2^32 → decodeFrame (encodeFrame f) = some f`, over every record including surfaces, menus, requests, subscription commands and wake |
+| `decodeFrameWithClose_encodeFrameWithClose` | The same round trip includes the optional decision. All three decisions fit. |
+| `encodeFrameWithClose_eq_put` | The fast encoder equals the specification for both versions. |
 | `decodeEvents_encodeEvents` | `es.all fitsEvent → es.size < 2^32 → decodeEvents (encodeEvents es) = some es` |
 | `encodeFrame_eq_put` | `@[csimp]`: the executable `ByteArray` encoder equals the `List UInt8` specification |
 | `controls_ofLaid` | the ax tree's control refs are exactly the laid tree's controls' refs, in order |
@@ -567,6 +576,7 @@ subs N
 start ID every MS | start ID watchFile "PATH" | start ID record CLIP
 start ID globalKey CODE MODIFIER|none | start ID imageCache BYTES | stop ID
 wake MS|none
+close 1|2|3  (v14 only)
 
 events N
 move X Y | down X Y BUTTON CLICKS MODS | up X Y BUTTON MODS | exit | scroll X Y DX DY
@@ -588,7 +598,7 @@ prints as `\u{HEX}`, uppercase hex, no leading zeros. Booleans print as `0`/`1`.
 
 `make test` runs the corpus:
 
-1. `framecorpus gen build/corpus` writes 300 frames and 300 event batches (`.bin` plus Lean's
+1. `framecorpus gen build/corpus` writes 300 v13 frames, three v14 frames and 300 event batches (`.bin` plus Lean's
    `.txt` dump), random from a fixed seed plus fixed edge cases: the empty frame, every field at
    its maximum and minimum, `Frame.ofLaid` frames with a focused field and marked text, and
    strings with NUL, combining marks, emoji, CJK and U+10FFFF. It checks each round trip in Lean.

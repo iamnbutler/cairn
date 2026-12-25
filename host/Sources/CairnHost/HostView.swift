@@ -26,7 +26,7 @@ public final class HostView: NSView {
     public var notices: NoticeSystem = .live
     /// The pasteboard `setClipboard` writes and Paste reads: the general one, or a private one
     /// under the debug socket.
-    public var pasteboard: NSPasteboard = .general
+    public lazy var pasteboard: NSPasteboard = .general
     /// Runs after each applied frame, with it: the app's other surfaces follow it (`SurfaceHost`).
     public var onApply: ((Frame) -> Void)?
     private var scroll = ScrollAccumulator()

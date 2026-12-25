@@ -42,7 +42,7 @@ cairn_status cairn_session_open(uint32_t abi, const cairn_exports *app, uint8_t 
                                 uint32_t w, uint32_t h, uint32_t scale_percent, cairn_session **out);
 // One CAEV v2 batch. Input borrowed until return, copied before calling Lean.
 cairn_status cairn_session_step(cairn_session *session, const uint8_t *events, size_t size);
-// CAFR v13 bytes are valid only inside read. Return false on decode failure.
+// CAFR v13 or v14 (guarded) bytes are valid only inside read. Return false on decode failure.
 // A bad frame faults this session. Read effects once per step, never per read.
 typedef bool (*cairn_frame_reader)(void *context, const uint8_t *bytes, size_t size);
 cairn_status cairn_session_frame(cairn_session *session, cairn_frame_reader read, void *context);

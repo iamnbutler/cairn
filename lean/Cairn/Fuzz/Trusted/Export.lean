@@ -38,11 +38,13 @@ def verdict {α : Type} (decoded : Option α) (reencode : α → ByteArray) (dum
     (if same then "A=" else "A~").toUTF8 ++ (dump v).toUTF8
 
 @[export cairn_tf_gen_frame]
-def genFrame (seed : UInt64) : ByteArray := encodeFrame (frameOf seed)
+def genFrame (seed : UInt64) : ByteArray :=
+  let d := #[none, some CloseDecision.wait, some .decline, some .accept][seed.toNat % 4]!
+  encodeFrameWithClose d (frameOf seed)
 
 @[export cairn_tf_decode_frame]
 def decodeFrameVerdict (b : ByteArray) : ByteArray :=
-  verdict (decodeFrame b) encodeFrame Dump.frame b
+  verdict (decodeFrameWithClose b) (fun p => encodeFrameWithClose p.1 p.2) Dump.frameWithClose b
 
 @[export cairn_tf_decode_events]
 def decodeEventsVerdict (b : ByteArray) : ByteArray :=

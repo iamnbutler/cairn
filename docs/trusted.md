@@ -340,7 +340,7 @@ See [host.md](host.md) for how each piece works.
   render loop holds a frame back during a resize, the screen shows an older frame than the
   latest one.
 - **Effects.** `setClipboard` writes a plain string to the general pasteboard. `beep` calls
-  `NSSound.beep()`. `quit` calls `NSApp.terminate`. `badge` and `announce` set the Dock badge
+  `NSSound.beep()`. By default `quit` calls `NSApp.terminate`. `badge` and `announce` set the Dock badge
   and post an announcement ("The Dock badge and announcements (M5)" below). `focus`,
   `scrollTo`, `setTimer` and `cancelTimer` are the runtime's and ignored. `request` and the subscription commands go to the `World`
   ("Effects (workstream Q)" below).
@@ -472,6 +472,33 @@ Interpreting this as saved content relies on the following contract.
 
 This covers the host's report of replacement. It provides no guarantee of survival across
 a crash or power loss.
+
+### Guarded close
+
+The [optional host protocol](host.md#opting-into-guarded-close) protects work admitted
+to the live Engine. Inputs still in AppKit or otherwise outside Engine at commit can be
+lost. The app supplies a total Lean policy over its final state. For the test app,
+`Cairn.DocumentSave.CloseTest.accept_iff` proves acceptance requires exactly the current
+saved revision and no in-flight write. Only the app can establish this for its own data.
+An empty World, successful reply or earlier clean frame is insufficient.
+
+We trust the C session and Swift decoder to preserve the mode and decision from the
+initial frame onward. We trust Engine's single owner to pair each synchronous read with
+the batch it stepped, including timer-only steps, and the condition lock to order
+publication, admission, wake delivery, restart and shutdown. Sequence numbers increase
+across restarts and must fit in UInt64. The attempt never crosses the wire. Reset
+invalidates it before any new session can publish. AppKit must consult both delegates
+on their respective native paths, honor cancellation and process the committed reissue
+on the main queue. A terminal fault can leave only an unprotected exit. Progress
+requires a responsive owner, World and main queue. There is no forced completion.
+
+`make close-check` gates a real file write in isolated child processes and reads the file
+again after exit. It checks stale answers, edits in the same batch and on a clock wake,
+appearance delivery, duplicate attempts, missing and failed replies, restart, stop,
+failure and admission after commit. Offscreen AppKit children exercise the real delegates
+through the Quit key equivalent, `performClose`, windowless termination and live `quit`.
+The tests suppress presentation and activation. They do not exercise the window server's
+delivery of physical clicks, force quit, logout or crash recovery.
 
 ## Yap's host effects (workstream T)
 

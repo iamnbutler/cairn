@@ -35,6 +35,7 @@ import Cairn.Layout
 import Cairn.Optimistic.Server
 import Cairn.Optimistic.Claims
 import Cairn.DocumentSave.Tests
+import Cairn.DocumentSave.CloseTest
 
 /-! # Everything in Cairn
 
