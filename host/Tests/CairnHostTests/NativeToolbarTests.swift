@@ -35,6 +35,70 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func pendingShortcuts(optIn: Bool) throws {
+        let ref = ControlRef(claim: 42)
+        let layout = NativeToolbar(identifier: "Keys", items: [.command(ref, symbol: "star")],
+                                   queuedShortcuts: optIn)
+        try withWindow(layout) { window, host, core, engine in
+            let view = try #require(window.contentView as? HostView)
+            let sc = Shortcut(key: .char("k"), mods: .init(command: true))
+            @MainActor func apply(_ enabled: Bool) {
+                _ = engine.wait(through: engine.lastSeq)
+                view.applyLatestFrame()
+                host.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(menu: [
+                    .init(kind: .submenu, label: "File"),
+                    .init(kind: .item, label: "Mark", control: ref, parent: 0, enabled: enabled, shortcut: sc)
+                ]))]))
+            }
+            apply(false)
+            let bar = try #require(host.bar)
+            let main = try #require(bar.main)
+            let (menu, index) = try #require(bar.find(ref.label))
+            let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+            @MainActor func key(_ c: String = "k", flags: NSEvent.ModifierFlags = .command, in w: NSWindow? = nil) {
+                let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: 0, windowNumber: (w ?? window).windowNumber, context: nil,
+                    characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: c == "a" ? 0 : 40)!
+                _ = main.performKeyEquivalent(with: e)
+            }
+            let base = engine.lastSeq
+            key() // disabled, up to date
+            #expect(engine.lastSeq == base)
+            let pending = engine.send([.insertText("1")])
+            key("k", flags: [.command, .option])
+            key("j")
+            key(in: panel)
+            window.makeFirstResponder(nil)
+            key()
+            window.makeFirstResponder(view)
+            menu.items[index].isHidden = true
+            key()
+            menu.items[index].isHidden = false
+            #expect(engine.lastSeq == pending)
+            key()
+            _ = engine.wait(through: engine.lastSeq)
+            #expect(engine.lastSeq == pending + (optIn ? 1 : 0))
+            if optIn {
+                #expect(core.events.last == .surface(place: 50, .key(sc.key, sc.mods)))
+            }
+            // A stock shortcut must still reach the responder. The detached
+            // window is never key, so give Select All its usual target here.
+            let edit = try #require(main.items.first { $0.submenu?.title == "Edit" }?.submenu)
+            let select = try #require(edit.items.first { $0.keyEquivalent == "a" })
+            select.target = view
+            key("a")
+            _ = engine.wait(through: engine.lastSeq)
+            #expect(core.events.last == .selectAll)
+            apply(true)
+            let before = engine.lastSeq
+            key()
+            _ = engine.wait(through: engine.lastSeq)
+            #expect(engine.lastSeq == before + 1)
+            #expect(core.events.last == .menuSelect(place: 50, ref))
+        }
+    }
+
     @Test func followsRecordsAndCustomization() throws {
         let ref = ControlRef(claim: 70, key: 3)
         let layout = NativeToolbar(identifier: "Toggle", items: [

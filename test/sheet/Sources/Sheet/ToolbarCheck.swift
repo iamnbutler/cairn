@@ -19,7 +19,7 @@ enum ToolbarCheck {
 
     static func replay(_ app: LeanApp, _ size: Size) throws {
         let require = SaveCheck.require
-        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
         let world = World(devices: .inert)
         world.holdRequests()
         let config = worksheet(app, size, world: world)
@@ -29,7 +29,11 @@ enum ToolbarCheck {
         let board = NSPasteboard.withUniqueName()
         view.pasteboard = board
         view.effectHook = { _ in true }
-        let surfaces = SurfaceHost(engine: engine, mode: .detached) { MetalRenderer() }
+        let surfaces = SurfaceHost(engine: engine, mode: .live) { MetalRenderer() }
+        let old = NSApp.mainMenu
+        let oldWindows = NSApp.windowsMenu
+        NSApp.mainMenu = CairnApp.menu(title: config.title)
+        defer { NSApp.mainMenu = old; NSApp.windowsMenu = oldWindows }
         view.onApply = { surfaces.apply($0) }
         engine.start()
         defer {
@@ -38,7 +42,7 @@ enum ToolbarCheck {
             board.releaseGlobally()
         }
         guard let first = engine.wait(through: 0)?.frame else { throw SaveCheck.Failure("startup") }
-        let window = config.makeWindow(view: view, surfaces: surfaces, first: first)
+        let window = config.makeWindow(view: view, surfaces: surfaces, first: first, persistToolbar: false)
         try require(!window.isVisible && !window.isKeyWindow, "window shown")
         guard let toolbar = window.toolbar else { throw SaveCheck.Failure("no NSToolbar attached to worksheet window") }
         try require(!toolbar.autosavesConfiguration && toolbar.allowsUserCustomization, "toolbar configuration")
@@ -52,9 +56,6 @@ enum ToolbarCheck {
         }
         try settle([.reply(id: 0, .failed(.notFound, "new"))])
         guard let main = surfaces.bar?.main else { throw SaveCheck.Failure("menu bar") }
-        let old = NSApp.mainMenu
-        NSApp.mainMenu = main
-        defer { NSApp.mainMenu = old }
         func item(_ claim: UInt32) throws -> NSToolbarItem {
             guard let item = toolbar.items.first(where: { $0.itemIdentifier.rawValue == "^\(claim)" }) else {
                 throw SaveCheck.Failure("missing toolbar item ^\(claim)")
@@ -85,6 +86,17 @@ enum ToolbarCheck {
             let handled = main.performKeyEquivalent(with: event)
             if !handled { view.keyDown(with: event) }
             try require(!enabled || handled, "menu did not handle ⌘\(char)")
+        }
+        func singleKey(_ char: String) throws {
+            let seq = engine.lastSeq
+            try key(char)
+            try require(engine.lastSeq == seq + 1 && surfaces.bar?.lastSeq == seq + 1, "expected one ⌘\(char)")
+        }
+        func type(_ char: String, code: UInt16) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code)!
+            window.firstResponder?.keyDown(with: event)
         }
         func once(_ action: () throws -> Void) throws {
             let seq = engine.lastSeq
@@ -121,8 +133,11 @@ enum ToolbarCheck {
         try require(main.items.compactMap { $0.submenu?.title }.dropFirst().prefix(4) ==
                     ["File", "Edit", "View", "Window"], "menu order")
         guard let edit = main.items[2].submenu else { throw SaveCheck.Failure("no Edit") }
+        print("installed Edit", edit.items.map { $0.title })
         try require(edit.items.prefix(7).map(\.title) == ["Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All"],
                     "Edit responder commands")
+        try require(edit.items.filter { $0.title == "Undo" || $0.title == "Redo" }.count == 2, "duplicate history")
+        let late = edit.addItem(withTitle: "Late command", action: nil, keyEquivalent: "")
         try require(surfaces.bar?.barCount == 2 && shown("New worksheet"), "bootstrap")
         try enabled(4, "Undo", false)
         try enabled(5, "Redo", false)
@@ -135,6 +150,9 @@ enum ToolbarCheck {
         let undo = try button(4)
         let save = try button(7)
         try settle([.paste("511")])
+        try require(!undo.refusesFirstResponder, "toolbar refuses keyboard focus")
+        print("toolbar · full keyboard access", NSApp.isFullKeyboardAccessEnabled,
+              "Undo accepts focus", undo.acceptsFirstResponder, "key view", undo.canBecomeKeyView)
         try capture(window, frame, "edited")
         try once { try press(4) }
         try require(value() == "328", "toolbar undo")
@@ -146,9 +164,18 @@ enum ToolbarCheck {
         try require(value() == "511", "key redo")
 
         // Draft Undo and Redo use the same slots as worksheet history.
+        guard let heldOverflow = try item(4).menuFormRepresentation,
+              let (history, undoIndex) = surfaces.bar?.find("^4") else {
+            throw SaveCheck.Failure("sheet commands")
+        }
+        let heldUndo = history.items[undoIndex]
         try settle([.insertText("67")])
         try require(try button(4) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")
         try enabled(7, "Save", false)
+        for stale in [heldOverflow, heldUndo] {
+            try once { surfaces.bar?.choose(stale) }
+            try require(frame.textInput?.text == "67" && value() == "511", "held item retargeted")
+        }
         try once { try press(4) }
         try require(frame.textInput?.text == "511" && value() == "511", "draft undo")
         try once { try key("Z") }
@@ -236,6 +263,9 @@ enum ToolbarCheck {
         try require(surfaces.bar == nil && main.items[1].submenu === edit &&
                     edit.items.first?.keyEquivalent == "z" && edit.items.first?.action?.description == "undo:",
                     "stale File or Edit")
+        try require(edit.items.contains(late) && edit.items[0].keyEquivalentModifierMask == .command &&
+                    edit.items[1].keyEquivalent == "z" && edit.items[1].keyEquivalentModifierMask == [.command, .shift],
+                    "removed extra item or failed to restore stock modifiers")
         try require(try item(4).isHidden && !undo.isEnabled, "stale toolbar")
         try settle()
         try require(toolbar.itemIdentifiers == customized && !undo.isHidden && undo.isEnabled,
@@ -292,6 +322,45 @@ enum ToolbarCheck {
         try require(value() == "511" && clippedUndo.isVisible, "overflow undo and resize")
         try require(view.shadowDivergences.isEmpty, "text input diverged")
         print("toolbar · customized, hidden, restored, label-only AX press and overflow Undo")
+        try require(edit.items.contains(late) && edit.items.filter { $0.title == "Undo" || $0.title == "Redo" }.count == 2,
+                    "duplicate or lost items after reattachment")
+        print("toolbar · installed Edit replaced and restored stock commands and kept late items")
+
+        // Do not apply frames between paired inputs. The first can be in
+        // Lean's queue or already processed when the shortcut arrives.
+        try settle([.paste("510"), .paste("511")])
+        type("6", code: 22)
+        try singleKey("z")
+        try settle()
+        try require(value() == "511" && frame.textInput?.text == "511", "fast draft Undo")
+        try settle([.key(.escape, Mods())])
+        try singleKey("z")
+        try singleKey("Z")
+        try settle()
+        try require(value() == "511", "fast Redo")
+        type("6", code: 22)
+        let staleSeq = engine.lastSeq
+        try menu("^4")
+        try press(4)
+        _ = undo.accessibilityPerformPress()
+        try require(engine.lastSeq == staleSeq + 3, "missing stale menu, button or AX press")
+        try settle()
+        try require(value() == "511" && frame.textInput?.text == "6", "stale sheet Undo changed the draft")
+        try enabled(7, "Save", false)
+        type("\r", code: 36)
+        try singleKey("s")
+        try settle()
+        guard case .writeFile(DemoFile.name, let fresh) = try request(8) else {
+            throw SaveCheck.Failure("fast Save")
+        }
+        try require(value() == "6" && shown("Saving…"), "fast Save missed the commit")
+        try settle([.reply(id: 8, .done)])
+        try once { try menu("^8") }
+        try require(try request(9) == .readFile(path: DemoFile.name), "extra write after Return")
+        try settle([.reply(id: 9, .bytes(fresh))])
+        try require(value() == "6", "fast Save wrote stale bytes")
+        try require(view.shadowDivergences.isEmpty, "rapid input diverged")
+        print("toolbar · no-gap typing/Undo, Undo/Redo, Return/Save and stale menu, toolbar and AX presses")
         try require(!window.isVisible && !window.isKeyWindow, "window shown by test")
     }
 

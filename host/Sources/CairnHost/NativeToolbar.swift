@@ -23,9 +23,41 @@ public struct NativeToolbar: Sendable {
     public let identifier: String
     public let items: [Item]
 
-    public init(identifier: String, items: [Item]) {
+    /// Pair with Runtime.stepBytesWithMenuKeys at the Lean boundary.
+    public let queuedShortcuts: Bool
+
+    public init(identifier: String, items: [Item], queuedShortcuts: Bool = false) {
+        self.queuedShortcuts = queuedShortcuts
         self.identifier = identifier
         self.items = items
+    }
+}
+
+/// AppKit can still be validating commands against an older frame while
+/// edits are in flight. Only a real key equivalent in the document view
+/// may defer lookup. Menu, toolbar and AX actions always keep their ref.
+@MainActor
+final class CommandMenu: NSMenu {
+    weak var host: SurfaceHost?
+    weak var view: HostView?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // NSMenu's override lacks actor isolation in the SDK. Only handle
+        // AppKit's main-thread keyboard dispatch here.
+        if Thread.isMainThread {
+            nonisolated(unsafe) let menu = self, key = event
+            if MainActor.assumeIsolated({ menu.queueIfPending(key) }) { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func queueIfPending(_ event: NSEvent) -> Bool {
+        guard let view, let window = view.window, window.firstResponder === view,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              (event.window ?? NSApp.keyWindow) === window,
+              let shown = view.shown, shown.throughSeq < view.engine.lastSeq,
+              let bar = host?.bar, bar.main === self else { return false }
+        return bar.queueShortcut(event)
     }
 }
 
@@ -38,15 +70,15 @@ final class ToolbarHost: NSObject, NSToolbarDelegate {
     let menus: DesktopMenus?
     private weak var bar: MenuBarHost?
 
-    init(_ layout: NativeToolbar, window: NSWindow, live: Bool, main: NSMenu?) {
+    init(_ layout: NativeToolbar, window: NSWindow, persist: Bool, main: NSMenu?) {
         menus = main.flatMap { DesktopMenus($0, window: window) }
         self.layout = layout
-        toolbar = NSToolbar(identifier: live ? layout.identifier : UUID().uuidString)
+        toolbar = NSToolbar(identifier: persist ? layout.identifier : UUID().uuidString)
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
         toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = live
+        toolbar.autosavesConfiguration = persist
         window.toolbarStyle = .unified
         window.toolbar = toolbar
     }
@@ -67,7 +99,6 @@ final class ToolbarHost: NSObject, NSToolbarDelegate {
         let button = CommandButton()
         button.refs = [ref] + alternatives
         button.bezelStyle = .toolbar
-        button.refusesFirstResponder = true
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.imagePosition = button.image == nil ? .noImage : .imageOnly
         button.target = button
@@ -181,30 +212,64 @@ final class DesktopMenus {
     private final class Section {
         let heading: NSMenuItem
         let menu: NSMenu
-        let standard: [NSMenuItem]
+        // AppKit clears duplicate key equivalents on insertion into an
+        // installed menu. Compare against the original keys and remove
+        // conflicting stock commands *before* inserting Lean's commands.
+        struct Stock {
+            let item: NSMenuItem
+            let key: String
+            let mask: NSEvent.ModifierFlags
+        }
+        let standard: [Stock]
         let separator = NSMenuItem.separator()
-        var count = 0
+        var commands: [NSMenuItem] = []
+        var suppressed: Set<Int> = []
 
         init(_ heading: NSMenuItem) {
             self.heading = heading
             menu = heading.submenu!
-            standard = menu.items
+            standard = menu.items.map { Stock(item: $0, key: $0.keyEquivalent, mask: $0.keyEquivalentModifierMask) }
         }
 
         func sync(_ bar: MenuBarHost, _ indices: [Int], _ kids: [Int?: [Int]]) {
-            bar.sync(menu, at: 0, replacing: count, indices, kids)
-            count = indices.count
-            let commands = menu.items.prefix(count)
-            var tail = standard.filter { item in
-                item.keyEquivalent.isEmpty || !commands.contains {
-                    $0.keyEquivalent.lowercased() == item.keyEquivalent.lowercased()
-                        && $0.keyEquivalentModifierMask == item.keyEquivalentModifierMask
+            let keys = indices.compactMap { bar.records[$0].shortcut.map(MenuHost.keyEquivalent) }
+            let conflicts = Set(standard.indices.filter { i in
+                let stock = standard[i]
+                return !stock.key.isEmpty && keys.contains {
+                    $0.0.lowercased() == stock.key.lowercased() && $0.1 == stock.mask
                 }
+            })
+            for i in conflicts where standard[i].item.menu === menu {
+                menu.removeItem(standard[i].item)
+                suppressed.insert(i)
             }
-            if count > 0, tail.first?.isSeparatorItem == false { tail.insert(separator, at: 0) }
-            if menu.items.dropFirst(count).elementsEqual(tail) { return }
-            while menu.numberOfItems > count { menu.removeItem(at: count) }
-            for item in tail { menu.addItem(item) }
+
+            // Never replace a range that includes another owner's items.
+            if !menu.items.prefix(commands.count).elementsEqual(commands, by: { $0 === $1 }) {
+                for item in commands where item.menu === menu { menu.removeItem(item) }
+                commands.removeAll()
+            }
+            bar.sync(menu, at: 0, replacing: commands.count, indices, kids)
+            commands = Array(menu.items.prefix(indices.count))
+
+            // Restore just the items we took out, beside their original
+            // neighbors. System additions can arrive after the initial snapshot.
+            var anchor = menu.numberOfItems
+            for i in standard.indices.reversed() {
+                let stock = standard[i]
+                if !conflicts.contains(i), suppressed.remove(i) != nil, stock.item.menu == nil {
+                    stock.item.keyEquivalent = stock.key
+                    stock.item.keyEquivalentModifierMask = stock.mask
+                    menu.insertItem(stock.item, at: anchor)
+                }
+                if stock.item.menu === menu { anchor = menu.index(of: stock.item) }
+            }
+            let first = menu.items.dropFirst(commands.count).first { $0 !== separator }
+            let divide = !commands.isEmpty && first?.isSeparatorItem == false
+            if separator.menu === menu && (!divide || menu.index(of: separator) != commands.count) {
+                menu.removeItem(separator)
+            }
+            if divide && separator.menu == nil { menu.insertItem(separator, at: commands.count) }
         }
     }
 }

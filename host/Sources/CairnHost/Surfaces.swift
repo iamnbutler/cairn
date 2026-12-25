@@ -52,9 +52,13 @@ public final class SurfaceHost {
     private var toolbar: ToolbarHost?
     private var commandSend: (([Event]) -> UInt64)?
 
-    func attach(_ layout: NativeToolbar, to window: NSWindow, view: HostView) {
+    func attach(_ layout: NativeToolbar, to window: NSWindow, view: HostView, persist: Bool) {
         let main = mode == .live ? NSApp.mainMenu : mainMenu
-        toolbar = ToolbarHost(layout, window: window, live: mode == .live, main: main)
+        toolbar = ToolbarHost(layout, window: window, persist: mode == .live && persist, main: main)
+        if layout.queuedShortcuts, let menu = main as? CommandMenu {
+            menu.host = self
+            menu.view = view
+        }
         // A menu command can change the field just like a responder-chain
         // edit. Reconcile the text input shadow when its frame arrives.
         commandSend = { [send, weak view] events in
@@ -162,6 +166,10 @@ public class MenuHost: NSObject, NSMenuDelegate, NSMenuItemValidation {
         return kids
     }
 
+    // A retained command item must keep its old ref when a toolbar slot
+    // switches commands. Ordinary menus keep their original reuse policy.
+    var preserveCommandRefs: Bool { false }
+
     private enum Shape { case separator, submenu, item }
     private static func shape(_ r: MenuRecord) -> Shape {
         switch r.kind {
@@ -183,7 +191,10 @@ public class MenuHost: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func sync(_ menu: NSMenu, at start: Int, replacing count: Int, _ idxs: [Int], _ kids: [Int?: [Int]]) {
         let old = Array(menu.items[start..<start + count])
         let same = old.count == idxs.count
-            && zip(old, idxs).allSatisfy { Self.shape($0) == Self.shape(records[$1]) }
+            && zip(old, idxs).allSatisfy { item, i in
+                Self.shape(item) == Self.shape(records[i]) &&
+                    (!preserveCommandRefs || (item.representedObject as? RefBox)?.ref == records[i].control)
+            }
         if !same {
             for _ in 0..<count { menu.removeItem(at: start) }
             for (k, i) in idxs.enumerated() {
@@ -250,7 +261,11 @@ public class MenuHost: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     func select(_ ref: ControlRef) {
-        lastSeq = send([.menuSelect(place: place, ref)])
+        dispatch(.menuSelect(place: place, ref))
+    }
+
+    fileprivate func dispatch(_ event: Event) {
+        lastSeq = send([event])
     }
 
     public func menuWillOpen(_ menu: NSMenu) {
@@ -323,10 +338,32 @@ public final class MenuBarHost: MenuHost {
     /// Only the contiguous run immediately before Window is spliced as a unit.
     private var insertedCount = 0
     var desktop: DesktopMenus?
+    override var preserveCommandRefs: Bool { desktop != nil }
 
     init(place: UInt32, main: NSMenu, send: @escaping ([Event]) -> UInt64) {
         self.main = main
         super.init(place: place, reportsOpenClose: false, send: send)
+    }
+
+    /// Match the displayed shortcut, including modifiers, even if the item
+    /// was disabled before the pending input. Lean resolves it in event order.
+    func queueShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard event.type == .keyDown, flags.contains(.command) || flags.contains(.control),
+              let key = event.charactersIgnoringModifiers, !key.isEmpty else { return false }
+        for record in records {
+            guard let sc = record.shortcut, let ref = record.control else { continue }
+            let (equivalent, mask) = Self.keyEquivalent(sc)
+            guard equivalent.lowercased() == key.lowercased(), mask == flags,
+                  let (menu, index) = find(ref.label) else { continue }
+            let item = menu.items[index]
+            guard !item.isHiddenOrHasHiddenAncestor, item.target === self,
+                  item.keyEquivalent.lowercased() == key.lowercased(),
+                  item.keyEquivalentModifierMask == flags else { continue }
+            dispatch(.surface(place: place, .key(sc.key, sc.mods)))
+            return true
+        }
+        return false
     }
 
     /// The app menu: the main menu's first item's submenu.

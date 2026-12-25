@@ -41,7 +41,8 @@ public enum CairnApp {
         /// Build the same window for the live app and detached tools. The caller owns
         /// the window, applies frames to surfaces and decides whether to show it.
         @MainActor
-        public func makeWindow(view: HostView, surfaces: SurfaceHost, first: Frame?) -> NSWindow {
+        public func makeWindow(view: HostView, surfaces: SurfaceHost, first: Frame?,
+                               persistToolbar: Bool = true) -> NSWindow {
             let size = view.bounds.size
             let title = first?.surfaces.first { $0.kind == .window }?.title ?? ""
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -52,7 +53,7 @@ public enum CairnApp {
             window.isReleasedWhenClosed = false
             window.title = title.isEmpty ? self.title : title
             if let toolbar {
-                surfaces.attach(toolbar, to: window, view: view)
+                surfaces.attach(toolbar, to: window, view: view, persist: persistToolbar)
                 window.setContentSize(size)
             }
             window.contentView = view
@@ -71,8 +72,8 @@ public enum CairnApp {
 
     /// The host's main menu: the app menu (Hide, Quit), Edit and Window. The app's own menus go
     /// in it (`MenuBarHost`). `install`: make its Window menu the app's windows menu.
-    static func menu(title: String, install: Bool = true) -> NSMenu {
-        let main = NSMenu()
+    public static func menu(title: String, install: Bool = true) -> NSMenu {
+        let main = CommandMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: title)
         appMenu.addItem(withTitle: "Hide \(title)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

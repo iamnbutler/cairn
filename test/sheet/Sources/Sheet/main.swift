@@ -25,7 +25,7 @@ func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
         .space, .flexibleSpace, .space,
         .command(.init(claim: 7), symbol: "square.and.arrow.down", priority: .high),
         .command(.init(claim: 8), symbol: "arrow.clockwise", priority: .low)
-    ])
+    ], queuedShortcuts: true)
     return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
                            makeWorld: { _ in world }) { LeanCore(app) }
 }
