@@ -71,8 +71,7 @@ end Shown
 the release even if its control subsequently opts out. -/
 inductive Capture where
   | idle
-  | tracking (start : Point) (active : Bool)
-  | cancelled
+  | tracking (start : Point) (active valid : Bool)
 deriving Repr, BEq, Inhabited
 
 structure State (S : Type) where
@@ -482,12 +481,11 @@ def Target.draggable (t : Target) : Bool :=
 /-- Ignore two pixels of hand jitter on either axis. Check up as well as move. -/
 def Capture.consumes (p : Point) : Capture → Bool
   | .idle => false
-  | .cancelled => true
-  | .tracking o active => active || (p.x - o.x).natAbs ≥ 3 || (p.y - o.y).natAbs ≥ 3
+  | .tracking o active _ => active || (p.x - o.x).natAbs ≥ 3 || (p.y - o.y).natAbs ≥ 3
 
 def Capture.advance (c : Capture) (p : Point) : Capture :=
   match c with
-  | .tracking o _ => .tracking o (c.consumes p)
+  | .tracking o _ valid => .tracking o (c.consumes p) valid
   | _ => c
 
 /-- Check the new view even between samples. Removing and restoring the control or
@@ -495,8 +493,8 @@ its opt-in must never revive an old drag. -/
 def Capture.repair (c : Capture) (laid : Laid) (pressed : Option ControlRef) : Capture :=
   match c, pressed with
   | _, none => .idle
-  | .tracking _ active, some r =>
-    if (find laid r).any (·.draggable) then c else if active then .cancelled else .idle
+  | .tracking o active true, some r =>
+    .tracking o active ((find laid r).any (·.draggable))
   | _, _ => c
 
 /-- Only the captured control receives the sample. Check it in the current tree,
@@ -504,7 +502,7 @@ including when the pointer is outside the window. -/
 def dragActions (s : State S) (p : Point) (hit : Option ControlRef) (released : Bool) :
     List Action :=
   match s.capture, s.ui.pressed.bind (find s.laid) with
-  | .tracking start active, some t =>
+  | .tracking start active true, some t =>
     if t.draggable then [.drag t.ref ⟨start, p, hit, !active, released⟩] else []
   | _, _ => []
 
@@ -532,7 +530,7 @@ def route (m : TextMetrics) (s : State S) : Event → State S × List Action
          leave s (some t.ref) ++ [.edit t.ref (.setCaret (caretAt m t p) mods.shift)])
       else
         ({ s' with ui := { s'.ui with pressed := some t.ref, focus := none },
-                   capture := if t.control.drag then .tracking p false else .idle }, leave s none)
+                   capture := if t.control.drag then .tracking p false true else .idle }, leave s none)
     | none => ({ s' with ui := { s'.ui with pressed := none, focus := none } }, leave s none)
   | .pointerDown p .secondary _ _ => (secondaryDown s p, [])
   | .pointerUp p .primary _ =>

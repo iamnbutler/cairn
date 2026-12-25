@@ -31,9 +31,6 @@ public final class Engine: @unchecked Sendable {
 
     private let cond = NSCondition()
     private var queue: [Pending] = []
-    // In enqueue order, including across batch boundaries. Only Lean can decide
-    // whether an excursion followed by a return to the same point was a drag.
-    private var primaryDown = false
     private var nextSeq: UInt64 = 1
     private var latestPublished: Published?
     private var effects: [Effect] = []
@@ -217,14 +214,7 @@ public final class Engine: @unchecked Sendable {
         for e in events {
             let seq = nextSeq
             nextSeq += 1
-            let keepMove: Bool
-            switch e {
-            case .pointerDown(_, .primary, _, _): primaryDown = true
-            case .pointerUp(_, .primary, _), .windowFocus(false): primaryDown = false
-            default: break
-            }
-            if case .pointerMove = e { keepMove = primaryDown } else { keepMove = false }
-            if !keepMove, var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
+            if case .subEvent = e, var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
                let merged = Self.coalesce(last.event, e) {
                 last.event = merged
                 last.seq = seq
@@ -260,7 +250,6 @@ public final class Engine: @unchecked Sendable {
         let seq = nextSeq
         nextSeq += 1
         closeAttempt = nil
-        primaryDown = false
         restarts.append((size, scalePercent, seq))
         cond.broadcast()
         return seq
@@ -327,10 +316,33 @@ public final class Engine: @unchecked Sendable {
         wakeDue = false  // a wake that fired before the hold would be a batch with no events
     }
 
+    // Lean thread only. Wait for the initial frame (including after restart) to
+    // know which wrapped events share the window's pointer. Preserve every move
+    // while held: only Lean can decide whether an excursion and return is a drag.
+    private var primaryDown = false
+
     /// A batch with the time in front, unless the clock is held. `held` is read under `cond`
     /// when the batch is taken, so a batch taken before `holdClock` keeps its clock.
-    private func timed(_ events: [Event], held: Bool) -> [Event] {
-        sendsClock && !held ? [.clock(HostClock.now())] + events : events
+    private func timed(_ batch: [Pending], held: Bool, window: UInt32?) -> [Event] {
+        var events: [Event] = sendsClock && !held ? [.clock(HostClock.now())] : []
+        for item in batch {
+            let event = item.event
+            let local: Event
+            if case let .surface(place, inner) = event, place == window { local = inner }
+            else { local = event }
+            switch local {
+            case .pointerDown(_, .primary, _, _): primaryDown = true
+            case .pointerUp(_, .primary, _), .windowFocus(false): primaryDown = false
+            default: break
+            }
+            if !primaryDown, case .pointerMove = event, let last = events.last,
+               let merged = Self.coalesce(last, event) {
+                events[events.count - 1] = merged
+            } else {
+                events.append(event)
+            }
+        }
+        return events
     }
 
     private var shouldBoot: Bool {
@@ -437,6 +449,7 @@ public final class Engine: @unchecked Sendable {
             let barrier = needsCloseStep ? closeAttempt?.seq : nil
             let lastThrough = through
             let held = clockHeld
+            let window = latestPublished?.frame.surfaces.first { $0.kind == .window }?.place
             cond.unlock()
             // A wake taken as the clock was held: no clock to send, so nothing for Lean to hear.
             if batch.isEmpty && restart == nil && barrier == nil && held { continue }
@@ -447,7 +460,7 @@ public final class Engine: @unchecked Sendable {
                 // Validate even the intermediate frames. Otherwise start can erase a failed
                 // step, or a step can run against an unreadable initial state.
                 if !before.isEmpty {
-                    core.step(timed(before.map(\.event), held: held))
+                    core.step(timed(before, held: held, window: window))
                     _ = try core.frame()
                 }
                 world.reset()
@@ -456,18 +469,19 @@ public final class Engine: @unchecked Sendable {
                 restarts.removeFirst()
                 cond.unlock()
                 core.close()
+                primaryDown = false
                 core.start(size: r.size, scalePercent: r.scalePercent)
                 // Held, the app boots on the driver's first clock, as the model does: no empty batch.
                 if !(held && after.isEmpty) {
-                    _ = try core.frame()
-                    core.step(timed(after.map(\.event), held: held))
+                    let fresh = try core.frame().surfaces.first { $0.kind == .window }?.place
+                    core.step(timed(after, held: held, window: fresh))
                 }
                 try publish(core, throughSeq: after.last?.seq ?? r.seq, inputTime: nil, stepMs: 0)
                 continue
             }
 
             let t0 = hostNow()
-            core.step(timed(batch.map(\.event), held: held))
+            core.step(timed(batch, held: held, window: window))
             let stepMs = (hostNow() - t0) * 1000
             let covered = max(batch.last?.seq ?? lastThrough, barrier ?? 0)
             try publish(core, throughSeq: covered, inputTime: batch.map(\.time).min(), stepMs: stepMs)

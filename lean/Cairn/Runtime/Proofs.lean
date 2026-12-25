@@ -750,18 +750,18 @@ theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
     (clicks : Nat) (mods : Mods) :
     (step app cfg s (.pointerDown p .primary clicks mods)).1.capture.consumes p = false := by
   have hr : (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.capture = .idle ∨
-      (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.capture = .tracking p false := by
+      (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.capture = .tracking p false true := by
     simp only [route]
     split <;> repeat' first | exact .inl rfl | exact .inr rfl | split
   have idle (l : Laid) (r : Option ControlRef) :
       (Capture.idle.repair l r).consumes p = false := by cases r <;> rfl
-  have rest : (Capture.tracking p false).consumes p = false := by
+  have rest (valid : Bool) : (Capture.tracking p false valid).consumes p = false := by
     simp only [Capture.consumes, Int.sub_self]; rfl
   have armed (l : Laid) (r : Option ControlRef) :
-      ((Capture.tracking p false).repair l r).consumes p = false := by
+      ((Capture.tracking p false true).repair l r).consumes p = false := by
     cases r with
     | none => rfl
-    | some r => simp only [Capture.repair]; split; exact rest; rfl
+    | some r => exact rest _
   unfold step
   split
   rename_i s1 acts heq
@@ -769,7 +769,7 @@ theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
   dsimp only
   split <;> rcases hr with hr | hr <;> rw [hr]
   · rfl
-  · exact rest
+  · exact rest _
   · exact idle _ _
   · exact armed _ _
 
@@ -777,7 +777,7 @@ theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
 one drag to the original key. The hit may be another control or absent. In particular
 the release carries its own coordinates and can never also dispatch a press. -/
 theorem drag_routed (m : TextMetrics) (s : State S) (o p : Point) (active : Bool)
-    (t : Target) (mods : Mods) (hc : s.capture = .tracking o active)
+    (t : Target) (mods : Mods) (hc : s.capture = .tracking o active true)
     (ht : s.ui.pressed.bind (find s.laid) = some t) (hd : t.draggable = true)
     (hm : active = true ∨ (p.x - o.x).natAbs ≥ 3 ∨ (p.y - o.y).natAbs ≥ 3) :
     (route m s (.pointerMove p)).2 =
