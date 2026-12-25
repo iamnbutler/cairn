@@ -39,7 +39,7 @@ def selection (rs : Screen) : List Nat :=
   (Frame.ofLaid rs.ui rs.laid).ax.toList.filterMap fun n =>
     if n.selected then n.control.map (·.key) else none
 
--- All 128 keys and actual hit targets, including the two blank rows.
+-- All 128 keys and actual hit targets, including the last blank row.
 #guard (targets launch.laid).countP (·.ref.claim == 2) == 128
 #guard (List.range 128).all fun i =>
   let ref : ControlRef := ⟨2, i + 1⟩
@@ -47,7 +47,21 @@ def selection (rs : Screen) : List Nat :=
     (find launch.laid ref).any fun t =>
       t.visible == t.node.rect && hitRef launch.laid t.visible.center == some ref
 
-def draft := send launch #[.insertText "3", .insertText "60"]
+def neutral (rs : Screen) : Bool :=
+  let ax := (Frame.ofLaid rs.ui rs.laid).ax
+  ax.all (fun n =>
+    !(["Oct", "Thu", "Bread", "Pastries", "Cakes", "Coffee", "Tea", "Retail", "Catering", "Refunds",
+       "Total", "Net sales", "Receipt", "Day total", "Column total", "Category", "Bakery sales", fileName].contains n.label) &&
+    !n.label.contains "$" && !n.label.contains "USD" && !n.label.contains "October 2026" &&
+    match n.control with
+    | some ⟨2, k⟩ => (position k).any fun p => n.label == address p &&
+        n.value == ((rs.app.book.current.get p).map toString).getD ""
+    | _ => true)
+
+#guard neutral launch && selection launch == [1] && launch.app.book.current == {} && shows launch "A1"
+#guard shows launch "A" && shows launch "H" && shows launch "16"
+
+def draft := send (click launch ⟨2, 18⟩) #[.insertText "3", .insertText "60"]
 def edited := send draft #[.key .enter {}]
 def before := click edited ⟨2, 44⟩ -- D6
 def tsv := "145\t69\r\n188\t78\r\n"
@@ -62,27 +76,26 @@ should gain one entry, so comparing the entire history to the old one would be w
 def restored (rs : Screen) : Bool :=
   rs.app.book.current == before.app.book.current && rs.app.book.past == before.app.book.past &&
     rs.app.book.future == [pasted.app.book.current] && rs.app.field == before.app.field &&
-    rs.ui.focus == some editor && shows rs "$13,263" && selection rs == [44]
+    rs.ui.focus == some editor && shows rs "360" && selection rs == [44]
 
-#guard shows launch "$13,231" && selection launch == [18]
-#guard draft.app.field.textString == "360" && draft.app.book == initial.book
-#guard edited.app.book.current.get ⟨2, 1⟩ == some 360 && shows edited "$13,263"
+#guard draft.app.field.textString == "360" && draft.app.book == (click launch ⟨2, 18⟩).app.book
+#guard edited.app.book.current.get ⟨2, 1⟩ == some 360 && shows edited "360"
 #guard before.app.book.current.selection == ⟨⟨5, 3⟩, ⟨5, 3⟩⟩ && selection before == [44] &&
-  before.ui.focus == some editor && before.app.field.textString == "93"
+  before.ui.focus == some editor && before.app.field.textString.isEmpty
 #guard before.app.book.past.length == 1 && pasted.app.book.past == before.app.book.current :: before.app.book.past
 #guard selection pasted == [44, 45, 52, 53] && shows pasted "Pasted D6:E7"
 #guard pasted.app.book.current.get ⟨5, 3⟩ == some 145 && pasted.app.book.current.get ⟨5, 4⟩ == some 69 &&
   pasted.app.book.current.get ⟨6, 3⟩ == some 188 && pasted.app.book.current.get ⟨6, 4⟩ == some 78
-#guard pasted.app.book.current.total == 13457 && shows pasted "$13,457" &&
-  shows pasted "1,977" && shows pasted "816"
-#guard refused.app.book == pasted.app.book && shows refused "$13,457" &&
+#guard pasted.app.book.current.total == 840 && shows pasted "Sum  480" &&
+  shows pasted "Count  4" && neutral pasted
+#guard refused.app.book == pasted.app.book && shows refused "Sum  480" &&
   shows refused "Nothing pasted. Every row needs the same number of cells."
 #guard restored undone
 -- Negative control. One cell to the right, with identical cells and grand total.
 def shifted := click undone ⟨2, 45⟩
 #guard shifted.app.book.current.cells == before.app.book.current.cells &&
-  shows shifted "$13,263" && !restored shifted
-#guard redone.app.book == pasted.app.book && shows redone "$13,457"
+  shows shifted "360" && !restored shifted
+#guard redone.app.book == pasted.app.book && shows redone "Sum  480"
 #guard (send redone #[.undo]).app.book == undone.app.book
 #guard (command undone redoRef).app.book == pasted.app.book
 
@@ -107,7 +120,7 @@ def negative := send moved #[.insertText "-8", .key .enter {}]
 -- must distinguish a full pair of stacks from a single extra snapshot.
 def repeated := send launch ((Array.range 33).map fun n => .paste (toString n))
 #guard repeated.app.book.past.length == 32 && history.check repeated.app &&
-  repeated.app.book.current.get ⟨2, 1⟩ == some 32
+  repeated.app.book.current.get ⟨0, 0⟩ == some 32
 def full := { initial with book.past := List.replicate 31 opening, book.future := [opening] }
 #guard history.check full && !history.check { full with book.future := [opening, opening] }
 
@@ -122,6 +135,7 @@ def draftUndo := send typing #[.menuSelect 9 ⟨10, 0⟩]
 #guard (send pasted #[.menuSelect 9 ⟨10, 0⟩]).app == pasted.app
 
 def writable := send launch #[.clock {}, .reply 0 (.failed .notFound "new")]
+#guard neutral writable && shows writable "Not saved" && !shows writable "Saved"
 def saving := send writable #[.menuSelect 9 saveRef]
 #guard saving.app.doc.pending && saving.effects.contains (.request 1 (.writeFile fileName (Codec.encode opening)))
 #guard (send writable #[.menuSelect 9 saveRef, .menuSelect 9 saveRef, .menuSelect 9 reopenRef]).app == saving.app
@@ -134,7 +148,7 @@ def shortcut (c : Char) (shift := false) : Event :=
 #guard (send pasted #[.insertText "6", shortcut 'z']).app == (send pasted #[.insertText "6", .undo]).app
 #guard (send pasted #[shortcut 'z', shortcut 'z' true]).app.book == pasted.app.book
 def quickSave := send writable #[.insertText "6", .key .enter {}, shortcut 's', shortcut 's']
-#guard quickSave.app.book.current.get ⟨2, 1⟩ == some 6 && quickSave.app.doc.pending &&
+#guard quickSave.app.book.current.get ⟨0, 0⟩ == some 6 && quickSave.app.doc.pending &&
   quickSave.app.nextReq == 2 &&
   quickSave.effects == #[.focus editor, .request 1 (.writeFile fileName (Codec.encode quickSave.app.book.current))]
 #guard (send writable #[shortcut 's' true]).app == writable.app
@@ -163,7 +177,7 @@ def withoutLines := click pasted lines
 def closed := command withoutLines panel
 def toggle : Event := .surface 9 (.key (.char 'i') { command := true, option := true })
 def opened := send closed #[toggle]
-#guard shows pasted "Inspector" && shows pasted "$480" && shows pasted "$69" && shows pasted "$188"
+#guard shows pasted "Inspector" && shows pasted "480" && shows pasted "Minimum" && shows pasted "Maximum"
 #guard (find pasted.laid lines).isSome && (find closed.laid lines).isNone && !shows closed "Inspector"
 #guard withoutLines.app != pasted.app && withoutLines.app.book == pasted.app.book &&
   withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some editor
@@ -181,8 +195,45 @@ def draftOpen := command draftClosed panel
 #guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
 #guard (command closed lines).app == closed.app
 #guard summary pasted.app.book.current == { count := 4, sum := 480, low := some 69, high := some 188 }
-#guard summary edge.app.book.current == {} && shows edge "—"
-#guard summary (choose initial 7).book.current == { count := 1, sum := 0, low := some 0, high := some 0 }
+#guard summary edge.app.book.current == {} && shows edge "Empty"
+#guard summary (send launch #[.paste "0"]).app.book.current == { count := 1, sum := 0, low := some 0, high := some 0 }
+
+-- Blank space and a checkbox must not interrupt composition between down and up.
+def primary (p : Point) : Event := .pointerDown p .primary 1 {}
+def upAt (p : Point) : Event := .pointerUp p .primary {}
+def marked := send launch #[.setMarked "6" 0 1 none]
+def centre := ((find marked.laid lines).map (·.visible.center)).getD ⟨0, 0⟩
+def held := send marked #[primary centre]
+def released := send held #[upAt centre]
+def together := send marked #[primary centre, upAt centre]
+#guard held.ui.focus == some editor && held.app.field == marked.app.field
+#guard released.ui.focus == some editor && released.app.field == marked.app.field &&
+  released.app == together.app && !released.app.gridlines
+def blankSpace : Point := ⟨833, 390⟩
+def background := send typing #[primary blankSpace, upAt blankSpace]
+#guard (hitRef typing.laid blankSpace).isNone && background.ui.focus == some editor &&
+  (send background #[.insertText "8"]).app.field.textString == "78"
+#guard (send background #[.paste tsv]).app.book.current == pasted.app.book.current
+def tabBack : Event := .key .tab { shift := true }
+def space : Event := .key (.char ' ') {}
+def focusedLines := send typing #[tabBack]
+def once := send focusedLines #[space]
+def twice := send once #[space]
+#guard focusedLines.ui.focus == some lines && once.ui.focus == some lines &&
+  twice.ui.focus == some lines && !once.app.gridlines && twice.app == typing.app &&
+  (send typing #[tabBack, space, space]).app == twice.app
+
+def clear : ControlRef := ⟨13, 0⟩
+def cleared := command pasted clear
+#guard selection cleared == selection pasted && summary cleared.app.book.current == {} &&
+  cleared.app.book.current.get ⟨2, 1⟩ == some 360 && cleared.app.book.past == pasted.app.book.current :: pasted.app.book.past &&
+  cleared.ui.focus == some editor && neutral cleared
+#guard (command cleared undoRef).app.book.current == pasted.app.book.current
+#guard (command undone clear).app == undone.app && (command typing clear).app == typing.app &&
+  (command cleared clear).app == cleared.app && (command launch clear).app == launch.app
+def zero := send repeated #[.paste "0"]
+#guard (command zero clear).app.book.current.get ⟨0, 0⟩ == none &&
+  (command zero clear).app.book.past.length == 32
 
 end Tests
 end Sheet.Desktop

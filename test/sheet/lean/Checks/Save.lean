@@ -125,10 +125,15 @@ def reopened := send reading #[.reply 3 (.bytes (Codec.encode reverse))]
   app.receive reading.app (.reply 4 (.failed .denied "other")) == (reading.app, [])
 #guard reopened.app.book == { current := reverse } && reopened.app.field == readField reverse &&
   reopened.app.source == .stored (Codec.encode reverse) && reopened.app.canClose && reopened.app.nextReq == 4 &&
-  shows reopened "Selected H16:G15"
+  shows reopened "Selected H16:G15" && neutral reopened && shows reopened "Sum  −63"
 #guard (send reopened #[.reply 3 (.bytes (Codec.encode opening))]).app == reopened.app
 #guard !((click reopened ⟨2, 1⟩).app.doc.dirty)
 -- An unrelated request takes 4. 5 saves the selection made AFTER the paste.
+def blanked := command reopened clear
+#guard blanked.app.book.current.cells == opening.cells &&
+  blanked.app.book.current.selection == reverse.selection && neutral blanked &&
+  (command blanked undoRef).app.book.current == reverse
+
 def other := issue reopened.app fun id => (reopened.app, [.request id .frontmostApp])
 def edit := send { reopened with app := other.1 } #[.paste "7"]
 def selected := click edit ⟨2, 99⟩
