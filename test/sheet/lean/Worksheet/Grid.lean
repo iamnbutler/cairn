@@ -47,7 +47,10 @@ def edgeCell (s : Model) (ui : UI) (point : Point) : Pos :=
   let x := (Runtime.clampOff (point.x - v.x) (v.w - 1) + ui.scrollOf xAxis).toNat
   let y := (Runtime.clampOff (point.y - v.y) (v.h - 1)).toNat
   let line := if s.frozenRows == 0 then 0 else 1
-  let y := if y < s.frozenRows * g.row + line then y else y - line + (ui.scrollOf yAxis).toNat
+  let pinned := s.frozenRows * g.row
+  -- The separator is part of the frozen strip. A hit there must not
+  -- introduce the first scrolled-out row as a new selection endpoint.
+  let y := if y < pinned + line then min y (pinned - 1) else y - line + (ui.scrollOf yAxis).toNat
   let row := min (rowCount - 1) (y / g.row)
   let col := (List.finRange colCount).find? fun c => x < g.left c + g.width c
   ⟨⟨row, by exact Nat.lt_of_le_of_lt (Nat.min_le_left _ _) (by decide)⟩, col.getD 7⟩

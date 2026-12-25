@@ -95,7 +95,17 @@ def endpoint (s : Window) : Cairn.Action → Cairn.Action
 def resolveWidth (s : Window) (c : Fin colCount) : Nat × Option Nat :=
   ((geometry s.app s.ui.size).width c, s.app.widths[c.val])
 
+/-- Explicit replacements use scalar offsets in the current text. Reject
+before Runtime.replaceOps could clamp a stale span and move the caret. -/
+def staleRange (s : Window) : Event → Bool
+  | .insertText _ (some (a,b)) | .setMarked _ _ _ (some (a,b)) =>
+    (focused s).any fun target => target.isField && (a > b || b > fieldLength target)
+  | _ => false
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
+  if staleRange s e then
+    finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
+  else
   let (r, actions) := localRoute cfg s e
   let r := match e with
     | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
@@ -126,6 +136,10 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
       | effect => effect
     else c.effs
   let ui := match e with
+    | .pointerUp _ .primary _ | .pointerDown _ .primary .. =>
+      if t.inCell && (!s.app.inCell || r.ui.pressed == some editor) then
+        revealCell t ui t.book.current.selection.origin
+      else ui
     | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>
       if t.inCell || t.book.current.selection != s.app.book.current.selection then
         revealCell t ui (if t.inField then t.book.current.selection.origin else t.book.current.selection.focus)

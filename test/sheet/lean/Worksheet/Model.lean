@@ -44,7 +44,7 @@ deriving BEq, Repr
 
 inductive Notice where
   | ready | updated | pasted | undone | redone
-  | tooLong | singleLine | exportFailed | invalidEdit | rejectedPaste (error : Error)
+  | tooLong | singleLine | exportFailed | staleRange | invalidEdit | rejectedPaste (error : Error)
 deriving BEq, Repr
 
 structure Model where

@@ -28,6 +28,9 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
 - Tab and Shift-Tab move in reading order. With the inspector open, Tab at H16
   or Shift-Tab at A1 reaches Gridlines. Space toggles the focused checkbox.
   From Gridlines, Shift-Tab reaches Freeze row 1 and Tab returns to the grid.
+  At these two boundaries the unfinished draft stays in the field while
+  Gridlines has keyboard focus. Tab back to the editor to keep typing or
+  press Esc there to cancel. With the inspector hidden, Tab wraps.
 - In the grid, ⌘C copies the rectangle in visual order and ⌘X clears it after
   successful export. ⌘V replaces a rectangle at the write origin. Delete and
   Edit → Clear Contents empty the selection. Undo restores a whole operation
@@ -43,7 +46,11 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
 - All 16 rows and eight columns initially fit at 864 × 580 with the inspector
   open. Default rows keep their 28-point height. View → Use Large Rows gives
   each row 36 points. Scroll over the grid to pan, including with a frozen top
-  row. Coordinates track the cells. Keyboard navigation reveals the focus.
+  row. The line under the frozen strip belongs to row 1. Coordinates track
+  the cells. Keyboard navigation reveals the focus. Double-clicking a partly
+  visible cell reveals its editor. For columns wider than the viewport,
+  the field keeps the full column width and scrolls its text inside the
+  visible area. A long selection can still extend beyond that area.
 - The inspector shows a committed value or range statistics. Count, sum,
   minimum and maximum include zero and ignore blanks. With the inspector
   hidden the bottom bar shows count and sum for a range. Gridlines, inspector
@@ -94,7 +101,11 @@ editor have their own contract (`sheet^17`). The original strict paste proof
 remains in Lean. Width drag, freeze, header selection, row spacing and keyboard
 width adjustment use `sheet^18` through `sheet^22`, respectively. The final history
 gate shares the menu's availability checks. `refused_candidate` proves the
-entire state survives refusal. `draft_path` and `draft_field_effects` prove that
+entire state survives refusal. `draft_preserves_document` checks the actual
+`fieldInput` path for both controls. Typing, marking and other text operations
+preserve the whole book and document, including their history and revision.
+Grid commands and committed Undo or Redo have separate contracts.
+`draft_path` and `draft_field_effects` prove that
 an enabled `sheet^23` still runs the exact field edit and preserves its effects.
 Its statement hash follows `input`, including mode bookkeeping and the final
 history gate. `unchanged_return` proves that caret-only interaction or an
@@ -200,6 +211,11 @@ Both editors check new and cumulative input against `Workbook.maxSourceBytes`
 (1,024 UTF-8 bytes). Refusal preserves the previous text, selection, marked
 range and undo stacks. This does not change v1 decoding. Text paste is
 single-line. Enter a valid number or use grid Delete to clear a value.
+
+The worksheet rejects an explicit replacement with reversed or out-of-bounds
+scalar endpoints before the runtime can clamp it. A range that still fits
+cannot, by itself, identify the draft it came from. After rejection the
+user can retry with a valid range in the published text.
 
 ## Checks and evidence
 

@@ -87,6 +87,38 @@ theorem grid_paste (s : Model) (text : String) : pasteResult s (pasteGrid s text
     · rfl
     · exact ⟨rfl, rfl⟩
 
+/-- Typing, composition and caret placement are always field operations.
+Deletion, range motion and clipboard commands need the field to be active.
+The separate history premise excludes worksheet Undo and Redo. -/
+def textOperation (s : Model) : TextOp → Bool
+  | .deleteBackward | .deleteForward | .moveLeft _ | .moveRight _ | .moveHome _ | .moveEnd _
+  | .cut | .copy | .paste _ => s.inField
+  | _ => true
+
+def sameDocument (s t : Model) := t.book = s.book ∧ t.doc = s.doc
+
+theorem input_only (s : Model) (op : TextOp) (field : actionFor s op = none) :
+    sameDocument s (input s op).1 := by
+  simp only [input, field, editField]
+  split
+  · exact ⟨rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl⟩
+
+theorem draft_preserves_document (s : Model) (k : Nat) (op : TextOp)
+    (text : textOperation s op = true) (field : actionFor s op = none) :
+    sameDocument s (fieldInput s k op).1 := by
+  have kept := input_only s op field
+  cases op <;> simp only [textOperation] at text <;>
+    simp only [fieldInput, direction, worksheetInput, text, ↓reduceIte,
+      Bool.not_true, Bool.false_eq_true, ite_self]
+  all_goals first
+    | exact kept
+    | split
+      · exact ⟨rfl, rfl⟩
+      · split
+        · exact ⟨rfl, rfl⟩
+        · exact kept
+
 move ^17 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 where
   does "Type a whole number in the cell or entry bar. Paste into the grid to write a rectangle."
   sees "A grid paste writes numbers and blanks in one step. Rejections retain the original values."

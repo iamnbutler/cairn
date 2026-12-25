@@ -110,4 +110,49 @@ def opened := send launch #[.clock {}, .reply 0 (.bytes (Codec.encode huge))]
   result.effects.isEmpty && result.app == { opened.app with notice := .exportFailed }
 #guard (send opened #[.key .right {}, .paste "0"]).app.book.current.get ⟨0, 0⟩ == some (10 ^ 1025)
 
+-- The one-point frozen divider belongs to the last frozen row. The
+-- very next point belongs to the visible scrolling row, here row 5.
+def dividerView := send neighbors #[.menuSelect 9 ⟨21,0⟩, .menuSelect 9 freezeRef,
+  .scroll ⟨255,236⟩ 0 108]
+def toDivider (header : Bool) (dy : Int) : Bool := Id.run do
+  let a := rect dividerView ⟨16,1⟩
+  let start := (rect dividerView (if header then headerRef 8 else ⟨16,3⟩)).center
+  let p := Point.mk (if header then start.x else a.center.x) (a.y + a.h + dy)
+  let held := send dividerView #[primary start, .pointerMove p]
+  let release := send held #[upAt p]
+  let w := release.app.book.current
+  let last := if dy == 1 then 4 else 0
+  let erased := send release #[.key .backspace {}]
+  return w.selection.focus.row.val == last && held.app.book == release.app.book &&
+    erased.app.book.current.get ⟨0,1⟩ == none &&
+    erased.app.book.current.get ⟨1,1⟩ == (if dy == 1 then none else some 21) &&
+    (send erased #[.undo]).app.book.current == w
+
+#guard [true,false].all fun h => [-1,0,1].all (toDivider h)
+
+def populated := send launch #[.paste "1234"]
+def replaceAtEnd := send populated #[.insertText "1234", .key .finish {}]
+def largeMark := Event.setMarked (String.ofList (List.replicate 342 '界')) 0 0 (some (1,2))
+def invalidTargets := [Event.insertText "7" (some (1,343)), .setMarked "7" 0 1 (some (1,343)),
+                       .insertText "7" (some (4,3))]
+#guard [replaceAtEnd, send replaceAtEnd #[.setMarked "5" 1 0 (some (1,2))]].all fun original =>
+  invalidTargets.all fun op =>
+    let batched := send original #[largeMark,op]
+    let separate := send (send original #[largeMark]) #[op]
+    let retry := send separate #[.insertText "7" (some (1,2))]
+    batched.app == separate.app && { batched.app with notice := original.app.notice } == original.app &&
+    shows separate "Entry changed. Try again." && retry.app.field.textString == "1734" &&
+    retry.app.book == original.app.book
+#guard invalidTargets.all fun op =>
+  let result := send replaceAtEnd #[largeMark, op, .key .enter {}]
+  result.app.book == replaceAtEnd.app.book && result.app.doc == replaceAtEnd.app.doc
+
+#guard [true,false].all fun back =>
+  let start := click launch ⟨16,if back then 1 else 128⟩
+  let draft := send start #[.insertText "-"]
+  let check := send draft #[.key .tab {shift := back}]
+  let again := send check #[.key .tab {}]
+  check.ui.focus == some gridlinesRef && check.app == draft.app &&
+    again.ui.focus == some editor && again.app == draft.app
+
 end Sheet.Desktop.Tests.Grid

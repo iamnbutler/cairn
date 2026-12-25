@@ -405,6 +405,116 @@ enum GridCheck {
             }
         }
         try windowSize(minSize.w, minSize.h)
+        for back in [false,true] {
+            let key: UInt32 = back ? 1 : 128
+            try click(cell(key))
+            type("-", 27)
+            type(back ? "\u{19}" : "\t", 48, back ? .shift : [])
+            try settle()
+            try require(try node(12).focused && node(17).value == "-" && frame.textInput == nil, "boundary Tab")
+            type("\t", 48)
+            try settle()
+            try require(try node(17).focused && node(17).label == (back ? "A1" : "H16") &&
+                        frame.textInput?.text == "-", "missing draft after boundary Tab")
+            type("\u{1b}", 53)
+            try settle()
+            try require(try cell(key).value.isEmpty, "boundary Tab committed draft")
+        }
+        // A 640-point column can exceed the 599-point viewport. AX reports
+        // the visible clip, textInput.rect the full field. Check both and
+        // AppKit's returned single-character geometry in view coordinates.
+        let digits = String(repeating: "6", count: 100)
+        let wheelPoint = Point(x: 255, y: 236)
+        func imeRect(_ range: NSRange) -> NSRect {
+            let screen = view.firstRect(forCharacterRange: range, actualRange: nil)
+            return view.convert(window.convertFromScreen(screen), from: nil)
+        }
+        func inspectCaret(_ stage: String, wide: Bool) throws {
+            guard let f = frame.textInput else { throw SaveCheck.Failure("missing text input") }
+            let ax = try node(17), clip = ax.rect
+            let rc = imeRect(view.selectedRange())
+            let mark = view.hasMarkedText() ? imeRect(view.markedRange()) : rc
+            let ok = f.caret.x >= clip.x && f.caret.x + f.caret.w <= clip.x + clip.w &&
+                f.caret.y >= clip.y && f.caret.y + f.caret.h <= clip.y + clip.h &&
+                [mark,rc].allSatisfy { r in r.minX >= CGFloat(clip.x) && r.maxX <= CGFloat(clip.x + clip.w) &&
+                    r.minY >= CGFloat(clip.y) && r.maxY <= CGFloat(clip.y + clip.h) }
+            try require(ok && (wide ? f.rect.w == 640 : f.rect.w == clip.w) && f.text.count == 100 && ax.focused,
+                        "\(ax.label) \(stage) clip \(clip), caret \(f.caret), IME \(rc), mark \(mark)")
+            print("editor", ax.label, stage, "clip", clip.x, clip.x + clip.w, "caret", f.caret.x,
+                  "IME", rc.minX, rc.maxX, "mark", mark.minX, mark.maxX)
+        }
+        func verifyEditor(wide: Bool) throws {
+            view.doCommand(by: #selector(NSResponder.moveToBeginningOfLine(_:)))
+            try settle()
+            try inspectCaret("home", wide: wide)
+            view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
+            try settle()
+            try inspectCaret("end", wide: wide)
+            let boundary = imeRect(NSRange(location: 97, length: 0))
+            let local = NSPoint(x: boundary.minX, y: boundary.midY)
+            let screen = window.convertPoint(toScreen: view.convert(local, to: nil))
+            try require(view.characterIndex(for: screen) == 97, "text index disagrees with IME")
+            let p = Point(x: Int32(local.x), y: Int32(local.y))
+            mouse(.leftMouseDown, p)
+            mouse(.leftMouseUp, p)
+            try settle()
+            try require(frame.textInput?.selection.start == 97 && frame.textInput?.selection.end == 97,
+                        "visible click mapped to wrong digit")
+            view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
+            view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+            try settle()
+            try inspectCaret("shift", wide: wide)
+            view.setMarkedText("７", selectedRange: .init(location: 1, length: 0), replacementRange: nr)
+            try settle()
+            try inspectCaret("marked", wide: wide)
+            for state in ["hidden", "restored"] {
+                try menu("^11")
+                try settle()
+                try require(view.hasMarkedText() && frame.textInput?.marked?.start == 99, "lost wide mark")
+                try inspectCaret(state, wide: wide)
+            }
+            view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            try settle()
+        }
+        for last in [false,true] {
+            view.doCommand(by: NSSelectorFromString(last ? "moveToEndOfDocument:" : "moveToBeginningOfDocument:"))
+            try settle()
+            let grab = try center(node(18, last ? 7 : 0))
+            drag(grab, at(grab, 950))
+            try settle()
+            view.insertText(digits, replacementRange: nr)
+            try settle()
+            try inspectCaret("insert", wide: true)
+            try verifyEditor(wide: true)
+        }
+        try menu("^22") // H, leaving A at 640.
+        try settle()
+        func partialEditor(_ key: UInt32, _ dx: Int32) throws {
+            view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
+            try settle()
+            if key == 2 { view.doCommand(by: #selector(NSResponder.moveRight(_:))) }
+            try settle([.paste(digits), .scroll(wheelPoint, dx: -5000, dy: 0), .scroll(wheelPoint, dx: dx, dy: 0)])
+            let partial = try cell(key)
+            let left = key == 1
+            try require(partial.rect.w > 0 && partial.rect.w < (left ? 640 : 74) &&
+                        (left ? partial.rect.x == 48 : partial.rect.x + partial.rect.w == 647),
+                        "expected a partially visible column \(partial.rect)")
+            click(partial, 2)
+            try settle()
+            try require(try node(17).label == (left ? "A1" : "B1") && frame.textInput?.text == digits,
+                        "double click did not open partial cell")
+            try require(try node(17).rect.x == frame.textInput?.rect.x &&
+                        (left ? node(17).rect.w == 599 : node(17).rect.w == 74), "double-click failed to reveal")
+            try verifyEditor(wide: left)
+            try menu("^14")
+            try settle()
+        }
+        try partialEditor(1, 117)
+        try partialEditor(2, 80)
+        view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
+        try settle()
+        try menu("^22")
+        try settle()
         try click(cell(19))
         try settle([.pointerExit])
         try snapshot("grid-c3", small: true)
@@ -664,6 +774,36 @@ enum GridCheck {
         try wheel(scroll, dx: 0, dy: 108)
         try require(try cell(1).rect == first && cell(9).rect.h == 0 && cell(33).rect.y == first.y + first.h + 1 &&
                     node(20, 12).rect.y == cell(33).rect.y, "freeze or vertical alignment")
+        // One point above, on, and below the frozen rule. The next visible
+        // row is 5. Never select just the hidden row 2 at the divider.
+        for header in [false, true] {
+            for delta in Int32(-1)...1 {
+                let start = try center(header ? node(20, 8) : cell(3))
+                let x = try header ? start.x : center(cell(1)).x
+                let end = Point(x: x, y: first.y + first.h + delta)
+                mouse(.leftMouseDown, start)
+                mouse(.leftMouseDragged, end)
+                try settle()
+                let cols: UInt32 = header ? 8 : 3
+                let rows: UInt32 = delta > 0 ? 5 : 1
+                let expected = (0..<rows).flatMap { r in (1...cols).map { $0 + r * 8 } }
+                try selection(expected)
+                mouse(.leftMouseUp, end)
+                try settle()
+                try selection(expected)
+                type("\u{7f}", 51)
+                try settle()
+                try require(try cell(1).value.isEmpty && cell(9).value == (delta > 0 ? "" : "21") &&
+                            cell(33).value == (delta > 0 ? "" : "51") && cell(41).value == "61",
+                            "frozen rule Delete crossed into a different row")
+                try menu("^14")
+                try settle()
+                try selection(expected)
+                try require(try cell(1).value == "1" && cell(9).value == "21" && cell(33).value == "51",
+                            "frozen rule Undo failed")
+                try settle([.scroll(scroll, dx: 0, dy: -5000), .scroll(scroll, dx: 0, dy: 108)])
+            }
+        }
         try menu("^19")
         try settle()
         try require(try cell(1).rect.h == 0, "unfreeze did nothing")
@@ -720,29 +860,77 @@ enum GridCheck {
         func center(_ rect: Rect) -> Point { Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2) }
         let a1 = center(cells[0].rect), divider = center(grip.rect)
         let blank = Point(x: 2, y: 2)
-        func burst(_ name: String, _ events: [Event], _ report: Bool = true) throws {
+        let require = SaveCheck.require
+        func burst(_ events: [Event]) throws -> (Frame, Double) {
             let t = hostNow()
             let seq = engine.send(events)
-            guard engine.wait(through: seq, timeout: 60) != nil else { throw SaveCheck.Failure("burst timeout") }
-            if report { print("burst", name, events.count, (hostNow() - t) * 1000) }
+            guard let publication = engine.wait(through: seq, timeout: 60) else {
+                throw SaveCheck.Failure("burst timeout")
+            }
+            let elapsed = (hostNow() - t) * 1000
+            try require(publication.throughSeq >= seq, "unpublished burst")
+            return (publication.frame, elapsed)
         }
+        func selection(_ f: Frame) -> [UInt32] {
+            f.ax.filter(\.selected).compactMap { $0.control?.key }
+        }
+        func columns(_ f: Frame) -> [Int32] {
+            f.ax.filter { $0.control?.claim == 16 }.prefix(8).map(\.rect.w)
+        }
+        func atOrigin(_ f: Frame) -> Bool {
+            selection(f) == [1] && columns(f) == columns(frame) &&
+                f.textInput?.text == "" && f.ax.contains { $0.focused && $0.label == "Value at A1" }
+        }
+        func hovering(_ f: Frame, _ point: Point) -> Bool {
+            f.draws.contains { draw in
+                guard case let .rect(r, fill, _, _) = draw, fill == Color(r: 249, g: 247, b: 244) else { return false }
+                return r.x <= point.x && point.x < r.x + r.w && r.y <= point.y && point.y < r.y + r.h
+            }
+        }
+        // Establish arrow motion before the measured even-length round trip.
+        let (right, _) = try burst([.key(.right, Mods())])
+        let (left, _) = try burst([.key(.left, Mods())])
+        try require(selection(right) == [2] && atOrigin(left), "arrow control")
         for n in [8, 400] {
             let points = (0..<n).map { center(cells[($0 * 37 + 1) % 128].rect) }
             let hover = points.map(Event.pointerHover), motion = points.map(Event.pointerMove)
             let resize = (0..<n).map { i in Event.pointerMove(Point(x: divider.x + Int32(4 + i * 7 % 63), y: divider.y)) }
             let arrows = (0..<n).map { Event.key($0.isMultiple(of: 2) ? .right : .left, Mods()) }
             let typing = (0..<n).map { _ in Event.insertText("1") }
+            let end = points[n - 1]
+            let expected = cells.filter { center($0.rect).x <= end.x && center($0.rect).y <= end.y }.compactMap { $0.control?.key }
+            var resized = columns(frame)
+            resized[0] += Int32(4 + (n - 1) * 7 % 63)
             for _ in 0..<6 {
-                try burst("setup", [.pointerHover(a1), .pointerDown(a1, .primary, clicks: 1, Mods()),
-                                    .pointerUp(a1, .primary, Mods())], false)
-                try burst("arrow", arrows)
-                try burst("hover", hover)
-                try burst("edit", typing)
-                try burst("cancel", [.key(.escape, Mods())], false)
-                for (name, start, events) in [("cell", a1, motion), ("resize", divider, resize), ("blank", blank, motion)] {
-                    try burst("down", [.pointerDown(start, .primary, clicks: 1, Mods())], false)
-                    try burst(name, events)
-                    try burst("up", [.pointerUp(start, .primary, Mods())], false)
+                let (start, _) = try burst([.pointerHover(a1), .pointerDown(a1, .primary, clicks: 1, Mods()),
+                                            .pointerUp(a1, .primary, Mods())])
+                try require(atOrigin(start), "benchmark setup")
+                let (moved, arrowTime) = try burst(arrows)
+                try require(atOrigin(moved), "arrow round trip")
+                print("burst", "arrow", n, arrowTime)
+                let (over, hoverTime) = try burst(hover)
+                try require(atOrigin(over) && hovering(over, end), "hover endpoint")
+                print("burst", "hover", n, hoverTime)
+                let (typed, editTime) = try burst(typing)
+                try require(typed.textInput?.text == String(repeating: "1", count: n) &&
+                            typed.ax.contains { $0.focused && $0.label == "A1" }, "typed burst")
+                print("burst", "edit", n, editTime)
+                let (cancelled, _) = try burst([.key(.escape, Mods())])
+                try require(atOrigin(cancelled), "benchmark escape")
+                for (name, source, events) in [("cell", a1, motion), ("resize", divider, resize), ("blank", blank, motion)] {
+                    _ = try burst([.pointerDown(source, .primary, clicks: 1, Mods())])
+                    let (held, elapsed) = try burst(events)
+                    let (release, _) = try burst([.pointerUp(source, .primary, Mods())])
+                    switch name {
+                    case "cell":
+                        try require(expected.count > 1 && selection(held) == expected, "held range")
+                    case "resize":
+                        try require(columns(held).prefix(7) == resized.prefix(7) && selection(held) == [1], "held divider")
+                    default:
+                        try require(atOrigin(held) && hovering(held, end), "non-control hold")
+                    }
+                    try require(atOrigin(release), "\(name) release did not reset")
+                    print("burst", name, n, elapsed)
                 }
             }
         }

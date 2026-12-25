@@ -31,6 +31,7 @@ def check_audit():
     for name in ("Sheet.Codec.decode_encode", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes",
+                 "Sheet.Desktop.draft_preserves_document", "Sheet.Desktop.grid_paste",
                  "Sheet.Desktop.unchanged_return", "Sheet.Desktop.draft_field_effects",
                  "Sheet.Desktop.refused_candidate", "Sheet.Desktop.draft_path",
                  "Sheet.Desktop.history.receive", "Sheet.Desktop.keep_unsaved"):

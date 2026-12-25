@@ -97,6 +97,7 @@ def feedback (s : Model) : String × Color :=
   | .pasted => ("Pasted " ++ range, muted)
   | .undone => ("Undone · " ++ range, muted)
   | .redone => ("Redone · " ++ range, muted)
+  | .staleRange => ("Entry changed. Try again.", red)
   | .tooLong => ("Entry exceeds 1,024 bytes.", red)
   | .singleLine => ("Paste one line in the editor.", red)
   | .exportFailed => ("Too large to copy. No cells changed.", red)
@@ -150,7 +151,11 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
   let width := g.width p.col
   let stroke := gridStroke ui
   if inlineAt s p then
-    .field { width := .fixed width, height := .fill, padding := ⟨0, 6, 0, 6⟩,
+    -- Keep the authored column width and hit target. Layout.field scrolls
+    -- text inside the visible width, leaving space for one selected digit
+    -- immediately to the right of the caret after Shift-Left.
+    let trailing := width - g.viewport.w.toNat + 14
+    .field { width := .fixed width, height := .fill, padding := ⟨0, trailing, 0, 6⟩,
              background := some paper, border := some ⟨2, if s.notice == .invalidEdit then red else stroke⟩ }
       { font := { size := 14, tabular := true }, color := ink }
       { ref := editor, label := address p, selected := true, role := .textField }
