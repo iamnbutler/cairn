@@ -1,0 +1,16 @@
+import Lake
+open Lake DSL
+
+package sheet where
+  leanOptions := #[⟨`autoImplicit, false⟩, ⟨`relaxedAutoImplicit, false⟩,
+    ⟨`weak.cairn.claims.scope, "sheet"⟩]
+
+require cairn from "../../../lean"
+
+@[default_target]
+lean_lib Sheet where
+  defaultFacets := #[LeanLib.staticFacet]
+
+/-- Build examples separately so an app importing Sheet never links test data. -/
+@[default_target]
+lean_lib Checks

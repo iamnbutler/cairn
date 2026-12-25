@@ -1,0 +1,11 @@
+[package]
+name = "sheet"
+version = "0.1.0"
+kind = "lib"
+description = "Local worksheet model and checks."
+license = "MIT"
+lean = "lean"
+libs = ["Sheet"]
+
+[dependencies]
+cairn = "^0.5.2"
