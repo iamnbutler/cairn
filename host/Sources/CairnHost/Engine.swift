@@ -54,14 +54,18 @@ public final class Engine: @unchecked Sendable {
     private var closeCommitted = false
     private var needsCloseStep: Bool { (closeAttempt?.seq ?? 0) > through }
 
-    /// A native close needs a synchronous veto. Before the first frame we don't know
-    /// the policy yet. After a terminal fault a *new* native attempt can exit as a
-    /// fallback, independently of the invalidated attempt.
+    /// A native close needs a synchronous veto. A fresh attempt after terminal
+    /// failure can exit as an unprotected fallback.
     func shouldClose(_ origin: CloseOrigin) -> Bool {
         cond.lock()
         defer { cond.unlock() }
         guard accepting else { return !closeCommitted }
-        guard let latestPublished else { return false }
+        guard let latestPublished else {
+            // Startup teardown wins the same lock as first publication. A blocked
+            // start can return later, but cannot publish, boot or dispatch effects.
+            endSession()
+            return true
+        }
         guard latestPublished.frame.closeDecision != nil else { return true }
         requestClose(origin)
         return false
@@ -162,7 +166,8 @@ public final class Engine: @unchecked Sendable {
         queue.removeAll()
         restarts.removeAll()
         closeAttempt = nil
-        effects.removeAll()
+        // Main still owes every published UI effect on a successful close.
+        if !closeCommitted { effects.removeAll() }
         cond.broadcast()
     }
 
@@ -332,6 +337,19 @@ public final class Engine: @unchecked Sendable {
         wakeDue = false
     }
 
+    #if DEBUG
+    /// Synchronize the close test with actual wake admission while publication is paused.
+    func waitForPendingWake(timeout: Double) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        cond.lock()
+        defer { cond.unlock() }
+        while !wakeDue && accepting {
+            if !cond.wait(until: deadline) { break }
+        }
+        return wakeDue
+    }
+    #endif
+
     /// Arms the wake timer for `w` (monotonic ms), or disarms it. Called with `cond` locked.
     /// The timer runs on uptime, which never gets ahead of the monotonic clock, so it never
     /// fires before `w`; after a sleep it fires late and the clock it sends is simply later.
@@ -380,6 +398,7 @@ public final class Engine: @unchecked Sendable {
 
     private func drive(_ core: AppCore) throws {
         core.start(size: initialSize, scalePercent: initialScale)
+        guard acceptsInput else { return }
         try publish(core, throughSeq: 0, inputTime: nil, stepMs: 0)
         if shouldBoot {  // the app hears the time and runs its init effects
             core.step([.clock(HostClock.now())])

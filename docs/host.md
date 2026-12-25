@@ -176,6 +176,13 @@ that acceptance covers every document and all work it needs to protect. See the
 [save contract](trusted.md#document-saves) and the
 [test app](../lean/Cairn/DocumentSave/CloseTest.lean).
 
+Protection begins with the first guarded publication, even if the boot step is
+still running. Before any frame has been published, the host cannot tell if the
+app opted in. A native close that wins the input lock first tears down startup,
+drops queued input and seals the engine. A late return from start or the first
+frame read cannot publish, boot or run effects. This lets a user quit an app
+stuck in startup. The launch wait expiring grants no permission to close.
+
 1. AppKit asks `windowShouldClose` or `applicationShouldTerminate`. The host cancels
    the native attempt. Engine also intercepts a live `Effect.quit` in the publishing
    thread, before the UI can drain it. The first intent reserves a sequence number
@@ -190,12 +197,14 @@ that acceptance covers every document and all work it needs to protect. See the
    acceptance, coverage through the last admitted sequence, no pending restart and no
    admitted wake. If input or a wake won, the next step evaluates the policy again.
    Commit consumes the attempt, stops admission including World callbacks and restarts,
-   and disarms wakes. One main-queue completion closes the window or reissues termination.
+   and disarms wakes. One main-queue completion drains any remaining published UI
+   effects in order before closing the window or reissuing termination. A queued
+   frame hop can take those effects first. Neither path repeats World requests.
    Cancelling first avoids blocking that queue in AppKit's `terminateLater` loop.
 
-Stop, fault and restart invalidate pending attempts. Retry an attempt made before the
-first frame or during restart. A new native attempt after a terminal failure can exit
-as an unprotected fallback. A hung step or missing reply can leave the app open
+Stop, fault and restart invalidate pending attempts. Stop and fault discard undrained
+effects. Retry an attempt made during restart. A new native attempt after a terminal
+failure can exit as an unprotected fallback. A hung step or missing reply can leave the app open
 indefinitely. No timeout approves a close. The debug driver records `quit` effects
 and retains its explicit teardown command. Direct teardown, force quit, crash recovery
 and logout are outside this contract.

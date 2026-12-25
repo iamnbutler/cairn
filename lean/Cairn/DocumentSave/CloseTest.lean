@@ -30,7 +30,8 @@ def menu (s : State) : List MenuItem :=
   [.info s!"{d.content} {d.saved}/{d.revision}", .button ⟨1, 0⟩ "Edit A",
    .button ⟨2, 0⟩ "Save", .button ⟨3, 0⟩ "Quit", .button ⟨4, 0⟩ "Edit B",
    .button ⟨5, 0⟩ "Quit if clean", .button ⟨6, 0⟩ "Edit on timer",
-   .button ⟨7, 0⟩ "Quit then appear"]
+   .button ⟨7, 0⟩ "Quit then appear", .button ⟨10, 0⟩ "Cut and quit",
+   .button ⟨11, 0⟩ "Copy"]
 
 def view (s : State) (_ : UI) : Node :=
   .box { width := .fill, height := .fill }
@@ -54,6 +55,8 @@ def app (windowed legacy : Bool) : App State where
     | 7 => ({ s with appear := 8 }, [.quit])
     | 8 => ({ s with appear := 9 }, [])
     | 9 => ({ s with doc := s.doc.edit "B", appear := 0 }, [])
+    | 10 => (s, [.setClipboard "cut", .quit])
+    | 11 => (s, [.setClipboard "copy"])
     | _ => (s, [])
   receive s m :=
     match m with

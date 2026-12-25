@@ -476,10 +476,13 @@ a crash or power loss.
 ### Guarded close
 
 The [optional host protocol](host.md#opting-into-guarded-close) protects work admitted
-to the live Engine. Inputs still in AppKit or otherwise outside Engine at commit can be
-lost. The app supplies a total Lean policy over its final state. For the test app,
-`Cairn.DocumentSave.CloseTest.accept_iff` proves acceptance requires exactly the current
-saved revision and no in-flight write. Only the app can establish this for its own data.
+to the live Engine starting at the first guarded publication. A native close ordered
+before that publication tears down startup under the same lock, dropping any queued
+input and preventing publication. Inputs still in AppKit or otherwise outside Engine
+at commit can be lost. The app supplies a total Lean policy over its final state.
+For the test app, `Cairn.DocumentSave.CloseTest.accept_iff` proves acceptance requires
+exactly the current saved revision and no in-flight write. Only the app can establish
+this for its own data.
 An empty World, successful reply or earlier clean frame is insufficient.
 
 We trust the C session and Swift decoder to preserve the mode and decision from the
@@ -489,14 +492,18 @@ publication, admission, wake delivery, restart and shutdown. Sequence numbers in
 across restarts and must fit in UInt64. The attempt never crosses the wire. Reset
 invalidates it before any new session can publish. AppKit must consult both delegates
 on their respective native paths, honor cancellation and process the committed reissue
-on the main queue. A terminal fault can leave only an unprotected exit. Progress
-requires a responsive owner, World and main queue. There is no forced completion.
+on the main queue. The frame hop and close completion share one main-thread drain
+for published UI effects, including those from earlier frames. A terminal fault
+can leave only an unprotected exit. Progress requires a responsive owner, World and
+main queue. There is no forced completion.
 
 `make close-check` gates a real file write in isolated child processes and reads the file
 again after exit. It checks stale answers, edits in the same batch and on a clock wake,
-appearance delivery, duplicate attempts, missing and failed replies, restart, stop,
-failure and admission after commit. Offscreen AppKit children exercise the real delegates
-through the Quit key equivalent, `performClose`, windowless termination and live `quit`.
+a wake admitted during a clean close step, appearance delivery, duplicate attempts,
+missing and failed replies, restart, stop, failure and admission after commit.
+Offscreen AppKit children exercise the real delegates through the Quit key equivalent,
+`performClose`, windowless termination, blocked startup and live `quit`. A private
+pasteboard checks effect order and delivery with and without a queued frame hop.
 The tests suppress presentation and activation. They do not exercise the window server's
 delivery of physical clicks, force quit, logout or crash recovery.
 

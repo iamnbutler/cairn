@@ -29,7 +29,8 @@ final class Probe: BoundaryCodec, @unchecked Sendable {
     private var reads = 0
 
     init(_ mode: String) { self.mode = mode }
-    var size: Size { Size(w: mode == "tray" ? 1 : mode == "windowless" ? 0 : 220, h: 120) }
+    var legacy: Bool { mode == "tray" || mode == "legacyclip" }
+    var size: Size { Size(w: legacy ? 1 : mode == "windowless" ? 0 : 220, h: 120) }
 
     func encode(_ events: [Event]) -> [UInt8] { encodeEvents(events) }
     func decodeFrame(_ bytes: UnsafeRawBufferPointer) throws -> Frame {
@@ -40,8 +41,10 @@ final class Probe: BoundaryCodec, @unchecked Sendable {
         }
         if (mode == "unknown" && reads == 1) ||
             (mode == "startup" && reads == 2) ||
-            (mode == "timer" && reads == 4) ||
-            (["queue", "restart", "stop", "fault"].contains(mode) && reads == 3) {
+            (mode == "copyquit" && f.effects == [.setClipboard("copy")]) ||
+            (["timer", "wake", "stop", "fault"].contains(mode) && reads == 4) ||
+            (["queue", "restart"].contains(mode) && reads == 3) {
+            if mode == "wake" { check(f.closeDecision == .accept && f.wake != nil, "expected clean close step") }
             paused.signal()
             waitFor(resume)
             if mode == "fault" { throw SessionFailure.frame }
@@ -107,18 +110,29 @@ func exercise(_ test: Probe) {
         check(engine.lastSeq == n && !engine.acceptsInput, "unsealed after commit")
     }
 
+    let declined = DispatchSemaphore(value: 0)
+    if test.mode == "wake" {
+        engine.onPublish = { [weak engine] p in
+            // Request close on the owner as soon as the timer is armed.
+            if p.throughSeq == 1 { check(engine?.shouldClose(.application) == false, "native bypass") }
+            if p.frame.closeDecision == .decline { declined.signal() }
+        }
+    }
     if test.mode == "missing" { engine.holdClock(); world.holdRequests() }
     engine.start()
     if test.mode == "unknown" {
         waitFor(test.paused)
-        attempt()
+        engine.send([menu(1), menu(2)])
+        check(engine.shouldClose(.window) && !engine.acceptsInput, "startup window cannot close")
         test.resume.signal()
+        check(engine.waitUntilStopped() && engine.latest == nil, "late publication after teardown")
+    } else {
+        _ = current()
     }
-    _ = current()
     var shouldCommit = false
     switch test.mode {
     case "unknown":
-        expect("base 0/0", .accept)
+        check(engine.takeEffects().isEmpty, "startup teardown leaked work")
     case "missing":
         send(1, 2, 3)
         expect("A 0/1", .wait)
@@ -140,7 +154,18 @@ func exercise(_ test: Probe) {
         attempt()
         test.resume.signal()
         expect("B 0/1", .decline)
+    case "wake":
+        let n = engine.send([menu(6)]) + 1  // the timer action and its close barrier
+        waitFor(test.paused)  // covering frame is clean, but not yet published
+        check(engine.waitForPendingWake(timeout: 5), "timer was not admitted")
+        test.resume.signal()
+        _ = current()
+        check(engine.acceptsInput, "clean close ignored admitted wake")
+        waitFor(declined)
+        check(engine.lastSeq == n, "wake should have no new input sequence")
+        expect("B 0/1", .decline)
     case "queue", "restart", "stop", "fault":
+        if test.mode == "stop" || test.mode == "fault" { send(11) }
         attempt()
         waitFor(test.paused)  // clean answer for this attempt
         switch test.mode {
@@ -210,6 +235,9 @@ func exercise(_ test: Probe) {
     else if test.mode != "fault" { engine.stop() }
     check(engine.waitUntilStopped(), "owner did not finish")
     check(engine.failure == (test.mode == "fault" ? .frame : nil), "unexpected failure")
+    if test.mode == "stop" || test.mode == "fault" {
+        check(engine.takeEffects().isEmpty, "uncommitted shutdown retained UI effects")
+    }
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     check(completions == (shouldCommit ? [.application] : []), "wrong completion count or origin")
     check(test.entered.wait(timeout: .now()) == .timedOut, "extra write")
@@ -233,20 +261,59 @@ func offscreen() {
     replace(NSWindow.self, #selector(NSWindow.setFrameAutosaveName(_:)), autosave)
 }
 
+// Let the real launch wait expire before attempting application quit.
+final class BlockedStart: AppCore {
+    let gate: DispatchSemaphore
+    init(_ gate: DispatchSemaphore) { self.gate = gate }
+    func start(size: Size, scalePercent: UInt32) { gate.wait() }
+    func frame() -> Frame { exit(7) }
+    func step(_ events: [Event]) { exit(7) }
+}
+
+@MainActor
+final class ClipboardCheck {
+    let board = NSPasteboard.withUniqueName()
+    var seen: [Effect] = []
+
+    init(_ view: HostView) {
+        view.pasteboard = board
+        view.effectHook = { [self] effect in seen.append(effect); return false }
+    }
+
+    func verify(_ mode: String) {
+        let value = board.string(forType: .string)
+        board.releaseGlobally()
+        let expected: [Effect] = switch mode {
+        case "legacyclip": [.setClipboard("cut"), .quit]
+        case "copyquit": [.setClipboard("copy")]
+        default: [.setClipboard("copy"), .setClipboard("cut")]
+        }
+        check(seen == expected && value == (mode == "copyquit" ? "copy" : "cut"),
+              "expected \(expected), got \(seen), private board \(String(describing: value))")
+    }
+}
+
 @MainActor
 func native(_ test: Probe) -> Never {
     offscreen()
-    let tray = test.mode == "tray"
+    let blocked = test.mode == "hangstart"
     NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification,
                                             object: nil, queue: nil) { _ in DispatchQueue.main.async {
-        guard let d = NSApp.delegate as? CairnApp.Delegate, d.view?.shown != nil else { exit(6) }
+        guard let d = NSApp.delegate as? CairnApp.Delegate else { exit(6) }
         let engine = d.view.engine
+        let clip = ["clip", "legacyclip", "copyquit"].contains(test.mode) ? ClipboardCheck(d.view) : nil
         check(d.window?.isVisible != true && d.hasWindow == (test.size.w > 1), "window setup")
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                 object: nil, queue: nil) { _ in MainActor.assumeIsolated {
             check(engine.failure == nil, "fault fallback")
-            if tray {
+            clip?.verify(test.mode)
+            if blocked {
+                test.resume.signal()
+                check(engine.waitUntilStopped() && engine.latest == nil, "startup was not sealed")
+            } else if test.legacy {
                 check(engine.latest?.frame.closeDecision == nil && engine.acceptsInput, "legacy tray sealed")
+            } else if clip != nil {
+                check(!engine.acceptsInput && engine.takeEffects().isEmpty, "effects left behind")
             } else {
                 check(!engine.acceptsInput && engine.latest?.frame.closeDecision == .accept, "quit without commit")
                 check(disk() == "A" && info(engine.latest!.frame) == "A 1/1", "quit before save")
@@ -254,7 +321,35 @@ func native(_ test: Probe) -> Never {
             }
             print("checked \(test.mode), willTerminate, disk \(disk())")
         } }
-        if tray { engine.send([menu(3)]); return }
+        if blocked {
+            check(engine.latest == nil && engine.acceptsInput, "launch setup")
+            NSApp.terminate(nil)
+            check(false, "cannot quit during blocked start")
+        }
+        if test.mode == "tray" { engine.send([menu(3)]); return }
+        if test.mode == "copyquit" {
+            let seq = engine.send([menu(11)])
+            waitFor(test.paused)
+            // Let earlier hops finish. The owner is paused before publishing Copy,
+            // so disabling further hops here cannot race the callback.
+            DispatchQueue.main.async {
+                engine.onPublish = nil
+                test.resume.signal()
+                check(engine.wait(through: seq) != nil, "copy not published")
+                d.window!.performClose(nil)
+            }
+            return
+        }
+        if clip != nil {
+            if !test.legacy {
+                let seq = engine.send([menu(11)])
+                check(engine.wait(through: seq) != nil, "earlier copy missing")
+            }
+            engine.send([menu(10)])
+            // Keep main busy until commit. No queued hop can have drained the effects.
+            if !test.legacy { check(engine.waitUntilStopped(), "guard did not commit") }
+            return
+        }
         let live = test.mode == "effect"
         let sent = engine.send(live ? [menu(1), menu(2), menu(3), menu(3)] : [menu(1), menu(2)])
         waitFor(test.entered)
@@ -277,11 +372,13 @@ func native(_ test: Probe) -> Never {
         }
     } }
     CairnApp.main(.init(title: "CairnCloseTest", size: test.size, makeWorld: { _ in test.world() }) {
-        test.core()
+        if blocked { return BlockedStart(test.resume) }
+        return test.core()
     })
 }
 
 let test = Probe(CommandLine.arguments[1])
 check(disk() == "base", "initial file")
-if ["window", "cmdq", "windowless", "effect", "tray"].contains(test.mode) { native(test) }
+if ["window", "cmdq", "windowless", "effect", "tray", "hangstart",
+    "clip", "legacyclip", "copyquit"].contains(test.mode) { native(test) }
 exercise(test)

@@ -7,9 +7,10 @@ import tempfile
 
 child = Path(sys.argv[1]).resolve()
 cases = dict(live="A", late="B", failure="base", batch="A", appear="base",
-             unknown="base", startup="base", missing="base", timer="base", queue="base", restart="base", reset="A",
+             unknown="base", startup="base", missing="base", timer="base", wake="base", queue="base", restart="base", reset="A",
              stop="base", fault="base", detached="base", cmdq="A", window="A",
-             windowless="A", effect="A", tray="base")
+             windowless="A", effect="A", tray="base", hangstart="base",
+             clip="base", legacyclip="base", copyquit="base")
 for mode in sys.argv[2:] or cases:
     with tempfile.TemporaryDirectory(dir=child.parent) as tmp:
         doc = Path(tmp) / "probe.txt"

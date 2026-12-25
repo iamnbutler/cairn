@@ -117,6 +117,7 @@ public enum CairnApp {
             engine.recordQuit = debug != nil
             engine.onClose = { [weak self] origin in
                 guard let self else { return }
+                self.view.applyPendingEffects()
                 if origin == .window, let window = self.window {
                     window.close()  // already committed, continue through windowWillClose
                 } else {

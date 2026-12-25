@@ -335,7 +335,7 @@ public final class HostView: NSView {
         guard !isShutDown, let p = engine.latest else { return }
         let previous = shown
         shown = p
-        for effect in engine.takeEffects() { run(effect) }
+        applyPendingEffects()
         setCursor(p.frame.cursor)
         textInputDidChange(p, previousFrame: previous?.frame.textInput)
         updateSecureInput()
@@ -350,6 +350,13 @@ public final class HostView: NSView {
         secureInput.set(SecureInputGate.wanted(textInput: shown?.frame.textInput,
                                                windowKey: window?.isKeyWindow ?? false,
                                                live: !isShutDown && window != nil))
+    }
+
+    /// Both the ordinary frame hop and the final close call this on main.
+    /// Whichever goes first takes the effects once, in publication order.
+    func applyPendingEffects() {
+        guard !isShutDown else { return }
+        for effect in engine.takeEffects() { run(effect) }
     }
 
     private func run(_ effect: Effect) {
