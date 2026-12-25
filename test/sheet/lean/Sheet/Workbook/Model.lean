@@ -13,14 +13,16 @@ def maxNameBytes := 64
 def maxLabelBytes := 128
 def maxSourceBytes := 1024
 def maxPageBytes := 65536
-def maxPasteBytes := maxPageBytes + rowCount * (colCount + 1)
+def maxPlainPasteBytes := maxPageBytes + rowCount * (colCount + 1)
+-- Every byte could double, plus two quotes per field, TABs and CRLF.
+def maxPasteBytes := 2 * maxPageBytes + 2 * rowCount * colCount + rowCount * (colCount + 1)
 def maxBookBytes := 262144
 def maxFileBytes := 524288
 def minWidth := 40
 def maxWidth := 640
 
 inductive Error where
-  | invalidInteger | emptyPaste | jagged | overflow | control | tooLarge
+  | invalidInteger | emptyPaste | invalidQuote | jagged | overflow | control | tooLarge
   | invalidName | duplicateName | invalidId | lastPage | invalidIndex
   | invalidWidth | invalidFreeze | version | corrupt
 deriving BEq, Repr, DecidableEq
@@ -28,11 +30,12 @@ deriving BEq, Repr, DecidableEq
 def Error.message : Error → String
   | .invalidInteger => "Whole numbers only. Use mixed paste for text, formulas or empty cells."
   | .emptyPaste => "No text to paste."
+  | .invalidQuote => "Check the quotes. Each field must fit on one line without tabs."
   | .jagged => "Every row needs the same number of cells."
   | .overflow => "The selection would extend beyond the sheet."
   | .control => "Use single-line text without control characters."
   | .tooLarge => "This exceeds a workbook size limit."
-  | .invalidName => "Enter a nonempty, single-line sheet name."
+  | .invalidName => "Use a visible, single-line sheet name without direction controls."
   | .duplicateName => "A sheet already has this name."
   | .invalidId => "Missing or duplicate sheet identifier."
   | .lastPage => "A workbook needs at least one sheet."
@@ -172,6 +175,29 @@ abbrev Book.Fits (b : Book) : Prop :=
 
 def Page.nameKey (p : Page) := p.name.trimAscii.toString.toLower
 
+-- Treat directional overrides and isolates as unsafe even next to visible text.
+def bidiControl (c : Char) : Bool :=
+  let n := c.toNat
+  n == 0x061c || n == 0x200e || n == 0x200f || (0x202a ≤ n && n ≤ 0x202e) ||
+  (0x2066 ≤ n && n ≤ 0x206f)
+
+/-- Conservative tab-name screen. Allow joiners inside ordinary text and emoji,
+but separators, format characters and common invisible fillers alone do not name a tab. -/
+def invisible (c : Char) : Bool :=
+  let n := c.toNat
+  let between := fun lo hi => decide (lo ≤ n ∧ n ≤ hi)
+  n == 32 || n == 0xa0 || n == 0xad || n == 0x34f || between 0x600 0x605 ||
+  n == 0x6dd || n == 0x70f || between 0x890 0x891 || n == 0x8e2 ||
+  between 0x115f 0x1160 || n == 0x1680 || between 0x180b 0x180f ||
+  between 0x2000 0x200d || n == 0x202f || n == 0x205f || between 0x2060 0x2065 ||
+  n == 0x2800 || n == 0x3000 || n == 0x3164 || between 0xfe00 0xfe0f || n == 0xfeff ||
+  n == 0xffa0 || between 0xfff9 0xfffb || n == 0x110bd || n == 0x110cd ||
+  between 0x13430 0x1343f || between 0x1bca0 0x1bca3 || between 0x1d173 0x1d17a ||
+  between 0xe0000 0xe01ef
+
+def validName (name : String) : Bool :=
+  singleLine name && !name.toList.any bidiControl && !name.toList.all invisible
+
 def Book.checkContents (b : Book) : Except Error Unit := do
   if b.sheets.isEmpty then throw .lastPage
   if b.sheets.any (fun p => p.sourceBytes > maxPageBytes) ||
@@ -179,7 +205,7 @@ def Book.checkContents (b : Book) : Except Error Unit := do
   let ids := b.sheets.map (·.id)
   if !ids.contains b.activeId || ids.any (fun i => i == 0 || i ≥ b.nextId) ||
       ids.eraseDups.length != ids.length then throw .invalidId
-  if b.sheets.any (fun p => p.nameKey.isEmpty || !singleLine p.name) then throw .invalidName
+  if b.sheets.any (fun p => !validName p.name) then throw .invalidName
   if (b.sheets.map Page.nameKey).eraseDups.length != b.sheets.length then throw .duplicateName
   for p in b.sheets do
     for row in p.cells do

@@ -146,9 +146,9 @@ def full (id bytes : Nat) : Page :=
     cells := .replicate _ (.replicate _ { source := many bytes '9' }) }
 def fullGrid := (full 1 512).copyTSV.replace "\n" "\r\n"
 def atLimit := step {} (.pasteMixed fullGrid)
-#guard fullGrid.utf8ByteSize == maxPasteBytes && atLimit.current.active.cells == (full 1 512).cells
+#guard fullGrid.utf8ByteSize == maxPlainPasteBytes && atLimit.current.active.cells == (full 1 512).cells
 #guard refused atLimit (.edit (many 513 '7')) .tooLarge &&
-  refused pending (.pasteMixed (fullGrid ++ "1")) .tooLarge
+  refused pending (.pasteMixed (many (maxPasteBytes+1) '7')) .tooLarge
 #guard refused pending (.paste ("1\t" ++ many 1025 '9')) .tooLarge &&
   refused pending (.edit (many 100000 '8')) .tooLarge && refused pending (.edit (many 33 '🍋')) .tooLarge
 #guard (update pending (.edit (many 32 '🍋'))).error == none &&
@@ -216,5 +216,46 @@ def normalized := frame (single ++ onePage 1 "Sheet 1" "7")
 #guard match decode normalized with
   | .error _ => false
   | .ok b => b.active.recalc.get a1 == spelled.active.recalc.get a1 && b != spelled
+
+-- A quoted delimiter belongs to ONE unsupported cell. Splitting it as a
+-- rectangle used to overwrite A2. Assert the entire state including redo.
+def keep := run [.pasteMixed "old\nKEEP", .select a1 a1, .edit "later", .undo]
+def refusesWhole (s : State) (tsv : String) : Bool :=
+  let r := update s (.pasteMixed tsv)
+  r.error.isSome && r.state == s
+
+#guard !keep.past.isEmpty && !keep.future.isEmpty && keep.current.active.selection == ⟨a1,a1⟩ &&
+  (keep.current.active.get ⟨1,0⟩).source == "KEEP"
+#guard refusesWhole keep "\"a\nb\"\n"
+#guard ["\"a\tb\"", "\"a\r\nb\"\r\n", "ok\t\"a\nb\"\tc", "\"", "\"bad",
+    "bad\"", "\"a\"b\"", "a\"b", "\"\"\"", "\"a\" x", "1\t2\n3\t\"broken"].all (refusesWhole keep)
+#guard refused keep (.paste "\"123\"") .invalidInteger
+#guard refused keep (.pasteMixed (many maxPasteBytes '\t')) .overflow
+#guard refused keep (.pasteMixed ("\"" ++ many 1025 '9' ++ "\"")) .tooLarge
+#guard refused keep (.pasteMixed ("\"=" ++ many 2048 '"' ++ "\"")) .tooLarge
+
+def quoted := "\"\"\"Start\"\t\"a\"\"b\"\t\"=1+2\"\t\"\"\t\"=A1+\"\"x\"\"\"\r\n"
+def parsed := (step {} (.pasteMixed quoted)).current.active
+#guard ([0,1,2,3,4] : List (Fin colCount)).map (fun c => (parsed.get ⟨0,c⟩).source) ==
+  ["\"Start", "a\"b", "=1+2", "", "=A1+\"x\""]
+#guard parsed.recalc.get c1 == .number 3 && parsed.recalc.get ⟨0,4⟩ == .error .parse
+#guard parsed.copyTSV == "\"\"\"Start\"\t\"a\"\"b\"\t=1+2\t\t\"=A1+\"\"x\"\"\"\n"
+#guard (step {} (.pasteMixed parsed.copyTSV)).current.active == parsed
+#guard ["\"", "\"\"", "a\"b", "\"hi\"", "=A1+\"x\"", " \"Hello\" "].all fun text =>
+  let edited := step {} (.edit text)
+  (edited.current.active.get a1).source == text &&
+    (step {} (.pasteMixed edited.current.active.copyTSV)).current == edited.current
+
+def quotes : Page :=
+  { selection := ⟨a1,h16⟩, cells := .replicate _ (.replicate _ { source := "=" ++ many 511 '"' }) }
+def quotedGrid := quotes.copyTSV.replace "\n" "\r\n"
+#guard quotedGrid.utf8ByteSize > maxPageBytes * 2 && quotedGrid.utf8ByteSize ≤ maxPasteBytes &&
+  (step {} (.pasteMixed quotedGrid)).current.active == quotes
+#guard ["\u00a0", "\u200b", "\u202e", "\u2000 \u2060\ufeff", "net\u202erevenue", "x\u2066y",
+    "\u3000", "\u061cABC", "\u200fname"].all fun name => refused keep (.add name) .invalidName
+#guard (update keep (.add "売上 👩‍🍳")).error == none && (update keep (.rename 1 "مبيعات")).error == none
+
+#guard failed (decode (frame (single ++ onePage 1 "\u200b" ""))) .invalidName &&
+  failed (encode { sheets := [{ name := "\u202eAB" }] }) .invalidName
 
 end Sheet.Workbook.Tests

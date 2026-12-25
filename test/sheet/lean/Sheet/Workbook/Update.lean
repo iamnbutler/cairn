@@ -46,12 +46,26 @@ theorem mapSelected_get (p : Page) (f : Cell → Cell) (pos : Pos) :
       if p.selection.contains pos then f (p.get pos) else p.get pos := by
   simp only [Page.get, Page.mapSelected, Vector.getElem_ofFn]
 
+def quoteField (s : String) : String :=
+  if s.contains '"' then "\"" ++ s.replace "\"" "\"\"" ++ "\"" else s
+
+/-- A field containing any quote must be fully quoted. Inside it only doubled
+quotes are legal. Splitting across a quoted delimiter leaves an unclosed field. -/
+def unquoteField (s : String) : Except Error String := do
+  if s.utf8ByteSize > 2 * maxSourceBytes + 2 then throw .tooLarge
+  if !s.contains '"' then return s
+  if s.utf8ByteSize < 2 || !s.startsWith "\"" || !s.endsWith "\"" then throw .invalidQuote
+  let inner := ((s.drop 1).dropEnd 1).toString
+  let decoded := inner.replace "\"\"" "\""
+  if decoded.replace "\"" "\"\"" != inner then throw .invalidQuote
+  return decoded
+
 /-- Clipboard interchange always terminates the last row, even a single blank cell. -/
 def Page.copyTSV (p : Page) : String := Id.run do
   let mut out := ""
   for r in List.finRange rowCount do
     let fields := (List.finRange colCount).filterMap fun c =>
-      if p.selection.contains ⟨r, c⟩ then some (p.get ⟨r, c⟩).source else none
+      if p.selection.contains ⟨r, c⟩ then some (quoteField (p.get ⟨r, c⟩).source) else none
     if !fields.isEmpty then out := out ++ String.intercalate "\t" fields ++ "\n"
   return out
 
@@ -76,11 +90,14 @@ def Page.write (p : Page) (rows : List (List String)) (strict : Bool) : Except E
 
 def Page.paste (p : Page) (tsv : String) (strict : Bool) : Except Error Page := do
   if tsv.isEmpty then throw (if strict then .invalidInteger else .emptyPaste)
-  if tsv.utf8ByteSize > maxPasteBytes then throw .tooLarge
+  if tsv.utf8ByteSize > (if strict then maxPlainPasteBytes else maxPasteBytes) then throw .tooLarge
   let body := ((tsv.replace "\r\n" "\n").dropSuffix "\n").toString
   let lines := body.splitOn "\n"
   if lines.length > rowCount then throw .overflow
-  p.write (lines.map (·.splitOn "\t")) strict
+  let rows := lines.map (·.splitOn "\t")
+  if strict then return ← p.write rows true
+  if rows.any (·.length > colCount) then throw .overflow
+  p.write (← rows.mapM (·.mapM unquoteField)) false
 
 def Book.replace (b : Book) (page : Page) : Book :=
   { b with sheets := b.sheets.map fun p => if p.id == page.id then page else p }
@@ -228,5 +245,16 @@ theorem history_bounded (s : State) (a : Action)
         cases ok
         simp only [eq, List.length_cons] at bounded ⊢
         omega
+
+/-- Neither undo nor branching history can recycle an issued page id. -/
+theorem nextId_mono (s : State) (a : Action) :
+    s.current.nextId ≤ (update s a).state.current.nextId := by
+  have ret (b : Book) : (pure b : Except Error Book) = .ok b := rfl
+  have fail (e : Error) : (throw e : Except Error Book) = .error e := rfl
+  have stop (e : Error) (k : Unit → Except Error Book) :
+      ((throw e : Except Error Unit) >>= k) = .error e := rfl
+  cases a <;> simp only [update, State.apply, State.commit, State.undo, State.redo, ret, fail, stop,
+    Book.move, Book.remove, Book.replace, Book.append, Except.map] <;>
+    grind only
 
 end Sheet.Workbook

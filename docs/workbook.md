@@ -28,7 +28,12 @@ A `Book` extends `Snapshot` with a durable `nextId`. Its `sheets` list holds 1�
 ordered pages. `activeId` identifies exactly one. Ids are positive, unique and below
 `nextId`. Directly constructed books need `Book.check` before use. The default starts
 with **Sheet 1**, id 1. Names retain their spelling. Comparison uses Lean
-`trimAscii` and `toLower`, with no Unicode normalization. Empty keys are invalid.
+`trimAscii` and `toLower`, with no Unicode normalization. The name must contain a character outside
+the explicit `invisible` list (spaces, format characters, variation selectors and
+common invisible fillers). The name screen also rejects U+061C, U+200E–200F,
+U+202A–202E and U+2066–206F anywhere, including among visible characters.
+Joined emoji and ordinary RTL names remain valid. This conservative screen cannot
+guarantee a visible glyph in every font. It applies to tab names only.
 
 | Action | Effect |
 | --- | --- |
@@ -63,7 +68,7 @@ COUNT returns 2 and AVERAGE returns 7/2. All references are local to one page.
 The UI formats a rational using the style's intent. Formatting never changes
 the source, the rational or its use by other cells.
 
-`.paste` requires a rectangular block of whole numbers with no empty fields.
+`.paste` requires a rectangular block of unquoted whole numbers with no empty fields.
 `.pasteMixed` accepts all source kinds, including explicit empty fields. Neither
 mode pads ragged rows, clips out-of-range cells or accepts zero clipboard bytes.
 Use `.edit ""` for one explicit clear. `page.copyTSV` emits sources in row order,
@@ -71,6 +76,16 @@ TAB between fields and LF after **every** row. One blank cell is LF. Two blank
 one-column rows are LF LF. Import accepts LF or CRLF and consumes one optional
 final line ending. Text excludes C0, DEL, C1, U+2028 and U+2029, so delimiters
 cannot hide in a label, name or formula.
+
+Mixed paste accepts a field without quotes or a field enclosed in double quotes.
+Every literal double quote inside the latter must be doubled. For instance,
+`"a""b"` gives the source `a"b`. Quoting does not force a cell to be text.
+`"=1+2"` computes 3. The importer splits on the row and column delimiters,
+then validates each complete field. A quoted TAB, LF or CRLF leaves a field
+with an unmatched quote, which rejects the entire paste. The same holds for
+malformed quoting or stray text outside a quoted field. Direct edits use raw
+source. Copy surrounds every source containing a quote and doubles its quotes,
+including in invalid formulas. The workbook file always stores the raw source.
 
 ## Bounds and file format
 
@@ -85,11 +100,15 @@ All text budgets count UTF-8 bytes. The constants live in `Sheet.Workbook`.
 | `maxLabelBytes` | 128 within the source limit |
 | `maxPageBytes` | 65,536 for all sources on one page |
 | `maxBookBytes` | 262,144 for all sources together |
-| `maxPasteBytes` | 65,680 including room for TAB and CRLF on a full page |
+| `maxPlainPasteBytes` | 65,680 for strict paste including TAB and CRLF |
+| `maxPasteBytes` | 131,472 for mixed paste including quote expansion, TAB and CRLF |
 | `minWidth`, `maxWidth` | 40–640 logical pixels |
 
 Freeze counts are 0–15. Identifiers and the next id must fit unsigned 32 bits.
 An exhausted allocator rejects creation. Paste size is checked before splitting.
+Mixed paste allows up to 2,050 encoded bytes per field before unquoting. The
+larger transport budget allows doubling every byte and adding two quotes per
+field. Decoded source and page limits are unchanged.
 Source checks use lexical integer recognition without big-integer conversion.
 The model checks aggregate sizes before admitting a change or loaded book, and
 rechecks the page limits before sending inputs to the parser.
@@ -134,6 +153,7 @@ reopens to the identical book. `decode_checked` proves successful opens pass
 `Book.check`. `Page.recalc_eq` justifies cache reuse on bounded pages.
 `mapSelected_get`, `rejected`, `undo_commit`, `undo_write`, `undo_paste`,
 `redo_undo` and `history_bounded` cover selection, failure and history.
+`nextId_mono` proves that no public update decreases the allocator.
 
 [Executable fixtures](../test/sheet/lean/Checks/Workbook.lean) include independent
 file bytes, malformed payloads with recomputed checksums, maximum-size documents,
