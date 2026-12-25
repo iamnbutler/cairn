@@ -63,6 +63,44 @@ and `close()`. The default close does nothing.
 double for checking IME and accessibility by hand before a Lean app has a text field. It is not
 product code.
 
+## Native command toolbar
+
+A window app can opt in with `CairnApp.Config.toolbar`. The default is `nil`.
+Define the commands in one [Lean menu bar](surfaces.md#the-apps-menus), giving
+it a place distinct from the window. In the executable, list the menu refs to
+show in the titlebar. For example, the following app has a Save command at `^7`.
+
+```swift
+let toolbar = NativeToolbar(identifier: "Editor.Commands", items: [
+    .flexibleSpace,
+    .command(ControlRef(claim: 7), symbol: "square.and.arrow.down", priority: .high)
+])
+CairnApp.main(CairnApp.Config(title: "Editor", size: size, toolbar: toolbar) { LeanCore(app) })
+```
+
+Use a stable identifier unique to the layout. AppKit shares layouts by identifier.
+Use `.space` and `.flexibleSpace` to separate groups. Each command takes an
+SF Symbol name and an optional AppKit visibility priority for overflow.
+The window keeps the title of its first Lean window record and the existing
+content size. AppKit owns the unified toolbar, its dimensions, customization,
+overflow and display mode. Live windows autosave customization. Detached
+windows use a fresh identifier with autosave disabled.
+
+The first ref identifies a customization slot. List mutually exclusive replacement
+refs in `alternatives` when a single slot can act on different controls. The first
+matching menu record in menu order supplies the current ref, label, tooltip,
+accessibility name, enabled flag and checkmark. Omit the record to hide the item.
+Keep it present but disabled when the command should remain discoverable.
+Frame updates leave the user's order and removed items alone. Commands also work
+from the menus with the toolbar hidden.
+
+Use `Config.makeWindow(view:surfaces:first:)` with a detached `SurfaceHost` to
+exercise the same construction path in tools. Keep the host alive, forward frames
+from `HostView.onApply` to `SurfaceHost.apply`, and shut the view down when done.
+The factory leaves the window offscreen. See the
+[worksheet replay](../test/sheet/Sources/Sheet/ToolbarCheck.swift) and
+[host tests](../host/Tests/CairnHostTests/NativeToolbarTests.swift).
+
 ## Threads
 
 ```
@@ -262,12 +300,12 @@ Counter moved to v1.)
 | scrollWheel | `scroll(p, dx, dy)` through `ScrollAccumulator` |
 | keyDown with no text field | `key(named or .char(lowercased), mods)`, one per character of a multi-character event |
 | keyDown in a text field | `interpretKeyEvents` → `insertText` / `setMarked` / `unmark` / selector table |
-| Edit menu | `copy`, `cut`, `paste(String)` from NSPasteboard, `selectAll`, `undo`, `redo` |
+| Default Edit commands | `copy`, `cut`, `paste(String)` from NSPasteboard, `selectAll`, `undo`, `redo` |
 | resize / backing scale | `resize(size)`, `scale(percent)` |
 | window key / resign | `windowFocus(Bool)` |
 | Shift-F10, the PC Menu key | `key(.menu, mods)` (`KeyMapping.menuKey`, before any text handling) |
 | a control's menu: item chosen, menu returned | `menuSelect(window, ref)`, then `menuClose(window)` (`ControlMenuHost`) |
-| the app's menu bar items, by click or key equivalent | `menuSelect(place, ref)` (`MenuBarHost`) |
+| the app's menu bar items, by click, key equivalent or native toolbar | `menuSelect(place, ref)` (`MenuBarHost`) |
 
 - **Pointer.** Positions are logical points, y down, from the view's top-left, rounded down. A
   tracking area (`mouseMoved`, `enteredAndExited`, `activeAlways`, `inVisibleRect`) delivers
@@ -431,9 +469,10 @@ spike's v0 frames; it went with them.)
 
 ## Open questions
 
-1. **Edit-menu capabilities.** The frame doesn't say what can be copied or undone, so the Edit
-   items are always enabled and Lean ignores what doesn't apply. A `canCopy`/`canUndo` bit
-   field in `TextInput` or `Frame` would let the menu grey out properly.
+1. **Edit-menu capabilities.** The default Edit items are always enabled and Lean ignores
+   what doesn't apply. A toolbar app can supply a validated Edit command for the same shortcut.
+   A `canCopy`/`canUndo` bit field in `TextInput` or `Frame` would let the default menu
+   grey out properly.
 2. **Text origin.** `firstRect` finds the field's text origin by looking for the text draw
    inside the field's rect. A `TextInput.textOrigin` field in the frame would make that
    lookup exact (scrolled fields, placeholders).

@@ -719,6 +719,22 @@ read the items, choose one and offer a key equivalent.
 - The fixture: Clear Done (^29) in the app menu, and a Go menu (^30) with First Row (⌘1, ^31) and
   No Row (⌘2, ^32). No Row is greyed while no row is selected, and checked then.
 
+### Toolbar windows
+
+The [native toolbar](host.md#native-command-toolbar) opts into standard Mac menu
+placement. Use the exact top-level titles `File`, `Edit` and `View` once each as needed.
+File precedes Edit. Lean's Edit and View entries precede the corresponding host
+commands. An entry with the same key equivalent and modifiers replaces that host
+command even while disabled. Other top-level submenus still precede Window.
+View provides Show/Hide Toolbar (⌥⌘T) and Customize Toolbar. Apps without this
+option retain the original menu layout.
+
+A toolbar button and its overflow or label-only form send the same
+`menuSelect(place, ref)` as the menu item. Only the main menu registers shortcuts.
+The host marks the text input shadow for reconciliation after command dispatch.
+Lean checks the current menu again, so removed or disabled refs have no effect
+even if a click was already in flight. No toolbar records cross the frame ABI.
+
 ## Decisions
 
 The open questions as first written are kept below; each was settled as follows. Every answer is

@@ -277,8 +277,9 @@ See [host.md](host.md) for how each piece works.
   - The host sends no key-up events. AppKit sends none for keys pressed with Cmd.
 - **Menu shortcuts.** A keyDown whose shortcut belongs to a main-menu item is dropped, so a
   shortcut reaches Lean once, through the menu action.
-- **Edit menu.** For M1, Undo, Redo, Cut, Copy, Paste and Select All are always enabled. The
-  frame doesn't say what applies, so Lean ignores commands that don't apply.
+- **Edit menu.** The default Undo, Redo, Cut, Copy, Paste and Select All are always enabled.
+  Lean ignores commands that don't apply. In a toolbar window an app command with a matching
+  Edit shortcut takes its own enabled flag from the frame.
 - **Paste.** The string read from `NSPasteboard.general` (plain text type) is passed to Lean
   as is.
 - **Accessibility actions.** AXPress, a checkbox toggle and focusing a text field all become a
@@ -1089,6 +1090,17 @@ enabled item, nothing for a greyed one. Conformance chooses items through the so
 
 ### Also trusted, not fuzzed
 
+- **Native toolbar.** Opt-in windows trust AppKit to attach the toolbar, size and clip items,
+  maintain customizations and route clicks and accessibility actions. The host assumes one
+  menu bar, unique command refs, mutually exclusive alternatives, and standard English
+  File, Edit and View headings. It mirrors a matching record in the button and its menu
+  representation, including when the latter is used for label-only display. This placement
+  and validation extend the default layout tested by `menubar.render`. Lean rechecks every
+  `menuSelect` against its current enabled refs. `NativeToolbarTests` checks the legacy path,
+  toggles, removal and restored refs. The linked worksheet's `--toolbar-check` drives AppKit
+  items, menus and key equivalents in a never-shown window, including a stale Save. These
+  tests exercise programmatic customization with autosave off. They do not open the system
+  customization palette, exercise persistence across launches or verify WindowServer output.
 - **Status item image.** The SF Symbol name exists on the running macOS; a missing one is logged
   once and the button shows only its title.
 - **Accessory policy.** `.accessory` (chosen when the first frame has no window) gives no Dock

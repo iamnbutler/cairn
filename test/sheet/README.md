@@ -6,13 +6,13 @@ checkout's Cairn, AppKit host and Metal renderer by path, as in `test/fixture`.
 ## Run and check
 
 From the repository root on a Mac with the pinned Lean toolchain, Xcode and Metal installed,
-use the package targets below. Only `run` opens a window.
+use the package targets below. Only `run` shows a window.
 
 ```sh
 make -C test/sheet build
 make -C test/sheet run
-make -C test/sheet native   # headless save, failure, retry and reopen
-make -C test/sheet check    # all worksheet checks, including both replays
+make -C test/sheet native   # offscreen file and toolbar replays
+make -C test/sheet check    # all worksheet checks, including capture and fuzzing
 ```
 
 - Click a cell or move with the arrows. The value bar selects the current number for replacement.
@@ -22,12 +22,37 @@ make -C test/sheet check    # all worksheet checks, including both replays
 - ⌘V writes a whole rectangle starting at the outlined cell, including when that cell is part
   of an earlier paste. The outline stays at the top left. The fill shows the entire selection.
   Each column total and net sales update from the cells, with refunds counted as negatives.
-- Undo and Redo restore snapshots. ⌘Z and ⇧⌘Z use the field's own history first when available.
-  The toolbar buttons act on committed writes and discard any live draft. A successful
-  paste also replaces the draft.
+- The in-canvas Undo and Redo buttons act on committed writes and discard any live draft.
+  A successful paste also replaces the draft. These controls remain available to the
+  coordinate-based replays.
 - The grid has 16 rows and eight columns. It has no formulas or range dragging.
   Values with more than seven digits show as `######` in the grid. Select a cell to read its
   exact value in the bar. The net total shows up to 15 digits.
+
+## Native commands
+
+The window title is **Bakery sales**. The titlebar buttons, menu items and shortcuts
+share the commands in [Worksheet.lean](lean/Worksheet.lean).
+
+| Menu | Key | Action |
+|---|---|---|
+| File → Save / Retry | ⌘S | Save a committed revision when enabled |
+| File → Reopen / Recheck | ⌘R | Reload a clean file or verify it while keeping edits |
+| Edit → Undo | ⌘Z | Undo in the entry field first, then undo a worksheet write |
+| Edit → Redo | ⇧⌘Z | Redo in the entry field first, then redo a worksheet write |
+| View → Hide / Show Toolbar | ⌥⌘T | Toggle the native toolbar |
+
+Use **View → Customize Toolbar…** to rearrange or remove items or restore the
+default set. AppKit remembers the live layout. The commands still work from the
+menus with the toolbar hidden. Cut, Copy, Paste and Select All use the standard
+Edit menu path.
+
+To add a command, expose its enabled ref and shortcut in the `sheet^9` menu bar.
+Map the ref to a symbol in [main.swift](Sources/Sheet/main.swift) using
+[`NativeToolbar`](../../docs/host.md#native-command-toolbar). The Undo and Redo
+slots use `sheet^4` and `sheet^5` for committed writes. Each switches independently
+to `sheet^10` or `sheet^10#1` while the corresponding field history is available.
+A stale press still has to name a currently enabled menu item.
 
 ## Save and reopen
 
@@ -98,7 +123,7 @@ also move vertically outside a draft.
 ## Checks and evidence
 
 The root `make check` includes the worksheet's lint, ledger, axiom audit, kernel
-replay, link check, seven-step capture, native file replay and ten 40-step runtime
+replay, link check, seven-step capture, native file and toolbar replays and ten 40-step runtime
 fuzz sequences. [Worksheet.lean](lean/Worksheet.lean) preserves `sheet^1`–`sheet^6`,
 including the shared history bound across actions and replies. Save and Reopen are
 `sheet^7` and `sheet^8`. Look under `test/sheet/build/` for `audit.json`, `kernel.log`,
@@ -113,6 +138,19 @@ and holds a real World callback after verifying the snapshot on disk. It compare
 128 values and both selection corners on reopen. It also changes the file between
 operations and checks rejection, revalidation and recovery. It uses a disposable private directory,
 offscreen Metal and synthetic paste events. It never touches the demo file or clipboard.
+
+After building, run `test/sheet/.build/debug/Sheet --toolbar-check` alone or
+use `make -C test/sheet native` for both native replays. The
+[toolbar check](Sources/Sheet/ToolbarCheck.swift) attaches the live configuration
+to a never-shown window with private pasteboard, inert devices, held requests
+and no toolbar autosave. It presses AppKit buttons, chooses menu items, offers
+synthetic keys to the main menu, delivers stale Save and delayed replies, and
+exercises customization, hiding, label-only mode and forced overflow below
+the live minimum width. It leaves `toolbar.log` and `toolbar-check/*.png` in
+`test/sheet/build/`. Each `*-combined.png` places same-frame offscreen Metal
+content in the inactive window cache's content rectangle. AppKit omits the
+Metal layer from that cache. The original titlebar and content pixels are
+saved separately. No desktop pixels are read.
 
 The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum
 window size. These cover the 128 hit targets, focus, visible totals and feedback, exact
