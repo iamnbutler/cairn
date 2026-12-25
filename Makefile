@@ -400,3 +400,10 @@ fuzz-trusted-quick: lean
 # commit it. The cards themselves are drawn by satori when bongo builds (tools/og/card.ts).
 og-scene:
 	bun tools/og/scene.ts
+
+# Linked document protocol replay, with its own claims app and private files.
+.PHONY: document-check
+check: document-check
+document-check: lean
+	cd host && swift build --target CairnHost
+	bash test/document/check.sh

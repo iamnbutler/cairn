@@ -1,0 +1,295 @@
+module
+
+public import Cairn
+
+/-! A linked test application for make document-check. Like DragTest it uses
+test-only move ids, outside the framework ledger and the production archive.
+The editor saves a single UTF-8 line. Its close consent belongs to a revision. -/
+
+@[expose] public section
+namespace Cairn.DocumentTest
+open Claims Document
+
+structure Snapshot where
+  revision : Nat
+  bytes : ByteArray
+  closing : Option Attempt
+  candidate : Option String := none
+
+structure Model where
+  name : String := "Untitled"
+  field : Text.Field := {}
+  revision : Nat := 0
+  committed : Nat := 0
+  saved : Nat := 0
+  baseline : Option ByteArray := none
+  binding : Option Lease := none
+  job : Option Snapshot := none
+  blocked : Bool := false
+  next : UInt64 := 1
+  outbox : List Document.Request := []
+  active : Option Attempt := none
+  asked : Option Nat := none
+  discard : Option Nat := none
+  declined : Bool := false
+  appearing : Nat := 0
+  drags : Nat := 0
+
+def enqueue (s : Model) (cmd : Command) : Model :=
+  { s with next := s.next + 1, outbox := s.outbox ++ [⟨s.next, cmd⟩] }
+
+def dirty (s : Model) := s.revision != s.saved
+
+def busy (s : Model) := s.outbox.any fun r => match r.command with
+  | .new | .open => false
+  | _ => true
+
+def canSave (s : Model) := dirty s && s.committed == s.revision && !busy s && !s.blocked
+
+def save (s : Model) (asNew : Bool) (closing : Option Attempt) : Model :=
+  let bytes := s.field.textString.toUTF8
+  let job : Snapshot := ⟨s.revision, bytes, closing, none⟩
+  let cmd := match asNew, s.binding with
+    | false, some l => Command.write l bytes
+    | _, _ => .destination s.binding closing s.name
+  enqueue { s with job := some job } cmd
+
+def edit (s : Model) (op : TextOp) : Model :=
+  { s with field := (Text.Field.apply op s.field).1, revision := s.revision + 1 }
+
+place ^9300 editor "Document" where
+  does "Edit one line."
+
+place ^9301 bar "Document menu" in ^9300 where
+  does "Request a native document operation."
+
+move ^9302 line (s : Model) "Edit" in ^9300 where
+  does "Type and press Return."
+  sees "The draft becomes the current revision."
+  on edit (op : TextOp)
+    apply := edit s op
+    post t := t.revision = s.revision + 1 ∧ t.outbox = s.outbox ∧ t.saved = s.saved
+    sound := by intro s op; exact ⟨rfl,rfl,rfl⟩
+  on submit
+    apply := { s with committed := s.revision }
+    post t := t.committed = s.revision
+    sound := by intro s; rfl
+
+move ^9303 saveLine (s : Model) (k : Nat) "Save" in ^9300 where
+  does "Save the committed revision."
+  sees "A new request follows every earlier request."
+  enabled := canSave s && k == s.revision
+  on press
+    apply := save s false none
+    post t := t.next = s.next + 1 ∧ t.saved = s.saved ∧
+      (t.job.map (·.revision)) = some s.revision
+    sound := by intro s k _; exact ⟨rfl,rfl,rfl⟩
+
+move ^9304 saveAs (s : Model) "Save As" in ^9300 where
+  does "Choose another destination."
+  sees "The current binding stays in place."
+  enabled := !busy s && !s.blocked
+  on press
+    apply := save s true none
+    post t := t.binding = s.binding ∧ t.baseline = s.baseline
+    sound := by intro s _; exact ⟨rfl,rfl⟩
+
+move ^9305 spawn (s : Model) (k : Nat) "New or Open" in ^9300 where
+  does "Ask for another document."
+  sees "One more request, in order."
+  on press
+    apply := enqueue s (if k == 0 then .new else .open)
+    post t := t.outbox.length = s.outbox.length + 1
+    sound := by intro s k; simp only [post, apply, enqueue, List.length_append, List.length_cons,
+      List.length_nil]
+
+move ^9306 late (s : Model) (k : Nat) "Late edit" in ^9300 where
+  does "Add an edit on the second appearance pass."
+  sees "The first pass reveals a second control."
+  on press
+    apply := { s with appearing := 1 }
+    post t := t.appearing = 1
+    sound := by intro s k; rfl
+  on appear
+    apply := if k == 1 then { s with appearing := 2 }
+      else { edit s (.insert "!") with appearing := 0 }
+    post t := k = 1 → t.appearing = 2
+    sound := by intro s k h; subst k; rfl
+
+move ^9307 dragLine (s : Model) "Drag" in ^9300 where
+  does "Drag the marker."
+  sees "The sample counter advances."
+  on drag (d : Drag)
+    apply := { s with drags := s.drags + 1 }
+    post t := t.drags = s.drags + 1
+    sound := by intro s d; rfl
+
+move ^9308 quit (s : Model) "Quit" in ^9300 where
+  does "Ask to quit."
+  sees "Consent stays unchanged."
+  on press
+    emit := (s, [.quit])
+    post t := t = s
+    sound := by intro s; rfl
+
+def menu (s : Model) : List MenuItem :=
+  [.button ⟨9303, s.revision⟩ "Save" (canSave s) (some { key := .char 's' }),
+   .button ⟨9304, 0⟩ "Save As" (!busy s && !s.blocked),
+   .button ⟨9305, 0⟩ "New", .button ⟨9305, 1⟩ "Open",
+   .button ⟨9306, 0⟩ "Late", .button ⟨9308, 0⟩ "Quit", .info s!"Samples {s.drags}"]
+
+def view (s : Model) (ui : UI) : Node :=
+  .box { width := .fill, height := .fill } none [
+    .field { width := .fill, height := .fixed 40 } {}
+      { ref := ⟨9302, 0⟩, role := .textField, label := "Line" }
+      (s.field.view (ui.focus == some ⟨9302, 0⟩)),
+    .box { width := .fill, height := .fixed 40 }
+      (some { ref := ⟨9307,0⟩, label := s!"Samples {s.drags}", drag := true }) [],
+    .box { width := .fill, height := .fixed 40 }
+      (if s.appearing == 0 then none else
+        some { ref := ⟨9306, s.appearing⟩, label := "Late", appear := true }) []]
+
+def machine : Machine Model := { init := {}, moves := moves% }
+
+def app : App Model :=
+  { machine.toApp [.window 9300 "Line" view, .menuBar 9301 menu] (claims%) (some ⟨9302,0⟩) with
+    initEffects := [.setTimer "init" 100], subscriptions := fun _ => [.every 500] }
+
+def parse (b : ByteArray) : Option Text.Field := do
+  let text ← String.fromUTF8? b
+  let f := Text.Field.ofString text
+  guard (f.textString.toUTF8 == b)
+  return f
+
+def seed : Bootstrap → Model
+  | .new n => { name := n }
+  | .open n o =>
+    match o.bytes.bind parse with
+    | some field => enqueue { name := n, field, baseline := o.bytes } (.accept o.lease)
+    | none => enqueue { name := "Invalid", blocked := true } (.release o.lease)
+  | .recovered _ b =>
+    match parse b with
+    | some field => { field, revision := 1, committed := 1 }
+    | none => { name := "Invalid", blocked := true }
+
+def beginClose (s : Model) (a : Option Attempt) : Model :=
+  let old := s.outbox.filter fun r => r.command.target.attempt.isNone
+  let t := { s with active := a, discard := none, declined := false, asked := none, outbox := old }
+  match a with
+  | some a => if dirty t && !busy t then
+      enqueue { t with asked := some t.revision } (.confirm a t.name) else t
+  | none => t
+
+def finish (s : Model) (job : Snapshot) (l : Lease) : Model :=
+  { s with name := job.candidate.getD s.name, saved := job.revision,
+           baseline := some job.bytes, binding := some l, job := none }
+
+def fail (s : Model) (uncertain := false) : Model :=
+  { s with job := none, declined := true, blocked := s.blocked || uncertain }
+
+def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
+  let t := { s with outbox := s.outbox.filter (·.key != k) }
+  match k.target, o with
+  | .new, _ | .open, _ => t
+  | .confirm a, .choice c =>
+    if t.asked != some t.revision then fail t else
+    match c with
+    | .discard => { t with discard := t.asked }
+    | .save => if t.blocked then fail t else save t false (some a)
+  | .destination _ _, .staged n obs =>
+    match t.job with
+    | some job =>
+      -- This example never overwrites an existing Save As destination.
+      if obs.bytes.isSome then enqueue (fail t) (.release obs.lease)
+      else enqueue { t with job := some { job with candidate := some n } } (.accept obs.lease)
+    | none => enqueue (fail t) (.release obs.lease)
+  | .file .accept _, .advanced l =>
+    match t.job with
+    | none => { t with binding := some l }
+    | some job =>
+      if job.closing.any (fun a => t.active != some a) then enqueue (fail t) (.release l)
+      else enqueue t (.write l job.bytes)
+  | .file .write _, .advanced l =>
+    match t.job with
+    | some job => if job.candidate.isSome then enqueue t (.promote l) else finish t job l
+    | none => fail t
+  | .file .promote _, .advanced l =>
+    match t.job with
+    | some job => finish t job l
+    | none => fail t
+  | .file .release _, .released => t
+  | _, .failed .uncertain => fail t true
+  | .file _ l, .failed _ =>
+    if (t.job.bind (·.candidate)).isSome then enqueue (fail t) (.release l) else fail t
+  | _, _ => fail t
+
+def receive (s : Model) : Message → Model × List Effect
+  | .bootstrap b => (seed b, [.setTimer "seed" 20])
+  | .close a => (beginClose s (some a), [])
+  | .revoke _ => (beginClose s none, [])
+  | .reply k o => (receiveReply s k o, [])
+  | .abandoned l => (enqueue s (.release l), [])
+
+def decideClose (s : Model) (_ : Attempt) : CloseDecision :=
+  if busy s then .wait
+  else if s.declined then .decline
+  else if !dirty s || s.discard == some s.revision then .accept else .decline
+
+theorem accepts_current (s : Model) (a : Attempt) (h : decideClose s a = .accept) :
+    busy s = false ∧ (s.revision = s.saved ∨ s.discard = some s.revision) := by
+  unfold decideClose at h
+  split at h
+  · contradiction
+  next free =>
+    split at h
+    · contradiction
+    split at h
+    next ok =>
+      simp only [dirty, Bool.or_eq_true, Bool.not_eq_true', bne_eq_false_iff_eq, beq_iff_eq] at ok
+      exact ⟨Bool.eq_false_iff.mpr free, ok⟩
+    · contradiction
+
+def profile : Profile Model where
+  receive
+  present s := { title := s.name, edited := dirty s, binding := s.binding, requests := s.outbox }
+  decideClose
+
+@[export cairn_app_init]
+def appInit (w h sc : UInt32) := Runtime.initDocument app {} w h sc
+
+@[export cairn_app_step]
+def appStep (s : Session Model) (events : ByteArray) :=
+  Runtime.stepDocumentBytes app {} profile s events
+
+@[export cairn_app_frame]
+def appFrame (s : Session Model) := Runtime.documentFrameBytes profile s
+
+/-- Independent of app admission. Swift checks each generated batch against
+Lean's canonical encoding and every generated frame against the typed model. -/
+@[export cairn_document_test_echo]
+def echo (b : ByteArray) : ByteArray :=
+  match decodeBatch b with
+  | some (id,xs) => encodeBatch id xs
+  | none => ByteArray.empty
+
+@[export cairn_document_test_frame]
+def corpus (seed : UInt32) : ByteArray :=
+  let n := seed.toNat
+  let a : Attempt := ⟨42, if n % 2 == 0 then .window else .application⟩
+  let l : UInt64 := 4294967296 + seed.toUInt64
+  let cmds : List Command := [.new, .open, .destination none none "Résumé",
+    .destination (some l) (some a) "文", .confirm a "Save?", .reread l, .accept l, .recheck l,
+    .write l ⟨(Array.range n).map (·.toUInt8)⟩, .promote l, .release l]
+  let rs := cmds.zipIdx.map fun (cmd,i) => Document.Request.mk (i+1).toUInt64 cmd
+  encodeOutput {
+    session := 55, status := ⟨"✎", n % 2 == 1, some l, rs⟩, frame := Frame.single .empty,
+    vote := some (a, match n % 3 with | 0 => .wait | 1 => .decline | _ => .accept) }
+
+/-- A legacy session of the same ordinary app, for byte parity. -/
+@[export cairn_document_test_legacy]
+def legacy (events : ByteArray) : ByteArray :=
+  let s := Runtime.initState { app with init := seed (.new "Untitled") } {} 320 160 100
+  Runtime.frameBytes Frame.boundary (Runtime.stepBytesWithMenuKeys app {} Frame.boundary
+    (Runtime.stepBytes app {} Frame.boundary s (encodeEvents #[.clock { mono := 100 }])) events)
+
+end Cairn.DocumentTest
