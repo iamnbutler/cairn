@@ -47,12 +47,34 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
     ({ s with ui }, [])
   | .key .tab mods => traverseCells s mods.shift
   | .key .enter mods =>
-    if s.ui.focus != some editor || (s.app.inField && (!s.app.editing || sameValue s.app)) then
+    if (s.ui.focus != some editor && s.ui.focus != some mirrorBar) || (s.app.inField && (!s.app.editing || sameValue s.app)) then
       route cfg.metrics s e
     else
       let p := s.app.book.current.selection.origin
       let f := arrow p (if mods.shift then .up else .down)
       if p == f then (s, [.submit editor]) else (s, [.press (cellRef f)])
+  | .key k mods =>
+    if s.ui.focus != some editor || s.app.inField then route cfg.metrics s e else
+    -- Resolve grid meaning before lowering to text. In particular, line
+    -- deletion would first extend to Home/End and then erase that range.
+    match k with
+    | .backspace | .delete => (s, if canClear s.app then [.press clearRef] else [])
+    | .left | .right | .up | .down =>
+      route cfg.metrics s (.key k { shift := mods.shift })
+    | .home | .finish | .pageUp | .pageDown =>
+      let p := s.app.book.current.selection.focus
+      let target : Pos := match k with
+        | .home => ⟨if mods.command then 0 else p.row, 0⟩
+        | .finish => ⟨if mods.command then 15 else p.row, 7⟩
+        | .pageUp => ⟨0, p.col⟩
+        | _ => ⟨15, p.col⟩
+      if !mods.shift then (s, [.press (cellRef target)]) else
+      -- Keep the anchor through both axes of a document jump.
+      let dx := (target.col.val : Int) - p.col.val
+      let dy := (target.row.val : Int) - p.row.val
+      (s, List.replicate dx.natAbs (.edit editor (if dx < 0 then .moveLeft true else .moveRight true)) ++
+          List.replicate dy.natAbs (.edit editor (if dy < 0 then .moveHome true else .moveEnd true)))
+    | _ => route cfg.metrics s e
   | _ => route cfg.metrics s e
 
 def localEvent (s : Window) (e : Event) : Event :=
@@ -73,45 +95,64 @@ def endpoint (s : Window) : Cairn.Action → Cairn.Action
 def resolveWidth (s : Window) (c : Fin colCount) : Nat × Option Nat :=
   ((geometry s.app s.ui.size).width c, s.app.widths[c.val])
 
-def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × List Effect :=
-  let e := localEvent s event
+def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let (r, actions) := localRoute cfg s e
-  let c0 := admit app s e
-  if actions.isEmpty && !c0.delivered && UI.same r.ui s.ui then ({ r with world := c0.world }, c0.effs)
+  let r := match e with
+    | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
+    | .key .. => cancelPress r
+    | _ => r
+  if actions.isEmpty && UI.same r.ui s.ui then (r, [])
   else
   let basis := match e, r.ui.pressed with
     | .pointerDown .., some ⟨18, k⟩ =>
       if h : k < colCount then resolveWidth s ⟨k, h⟩ else s.app.basis
     | .menuSelect _ ⟨22, _⟩, _ => resolveWidth s s.app.book.current.selection.focus.col
     | _, _ => s.app.basis
-  let c := act app { c0 with app.basis := basis } (actions.map (endpoint s))
+  let c := act app { app := { s.app with basis }, world := s.world } (actions.map (endpoint s))
   -- A replacement range can generate two caret operations before the rejected
   -- insert. Roll back those operations too, including any composition.
   let t : Model := match e with
     | .setMarked _ _ _ (some _) | .insertText _ (some _) =>
       if c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
     | _ => c.app
-  let r : Window := match e with
-    | .reply id (.bytes _) =>
-      if s.app.reading == some id && replaceable s.app && t.fileNotice == .none then cancelPress r else r
-    | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
-    | .key .. => cancelPress r
-    | _ => r
   let t := if r.ui.pressed.any (·.claim == 18) then t else { t with basis := (0, none) }
-  -- When the mirror becomes the active bar, hand its ongoing text selection
-  -- to the same editor. It stays the only focused text input on every frame.
-  let ui := if r.ui.focus == some mirrorBar && !t.inCell then
-      { r.ui with
-        focus := some editor,
-        pressed := if r.ui.pressed == some mirrorBar then some editor else r.ui.pressed }
-    else r.ui
+  -- The two views share the draft. Keep their refs stable, including while
+  -- selecting text in the bar or using a history command there. Once inline
+  -- editing ends the primary editor is again the only text field.
+  let bar := r.ui.focus == some mirrorBar
+  let ui := if bar && !t.inCell then { r.ui with focus := some editor, pressed := none } else r.ui
+  let effects := if bar && t.inCell then c.effs.map fun
+      | .focus ref => Effect.focus (if ref == editor then mirrorBar else ref)
+      | effect => effect
+    else c.effs
   let ui := match e with
-    | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. | .reply .. =>
+    | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>
       if t.inCell || t.book.current.selection != s.app.book.current.selection then
         revealCell t ui (if t.inField then t.book.current.selection.origin else t.book.current.selection.focus)
       else ui
     | _ => ui
-  finishDelivery app cfg { r with ui } { c with app := t }
+  -- A resize normally leaves the pointer over the moving divider. Seed
+  -- hover there to avoid laying out twice. fixUI still tests the final rect.
+  let ui := match e, ui.pressed with
+    | .pointerMove _, some ⟨18, _⟩ => { ui with hover := ui.pressed }
+    | _, _ => ui
+  finishDelivery app cfg { r with ui } { c with app := t, effs := effects }
+
+/-- Delegate world events unchanged, cancelling capture on a document switch. -/
+def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × List Effect :=
+  let e := localEvent s event
+  match e with
+  | .clock .. | .subEvent .. => Runtime.step app cfg s e
+  | .reply id (.bytes _) =>
+    if s.app.reading == some id && replaceable s.app then
+      let (next, effects) := Runtime.step app cfg (cancelPress { s with app.basis := (0, none) }) e
+      if next.app.reading.isSome || !next.app.verified then (next, effects) else
+      let visible := revealCell next.app next.ui next.app.book.current.selection.focus
+      let (ui, laid) := Runtime.lay app cfg next.app next.pointer [] visible
+      ({ next with ui, laid }, effects)
+    else Runtime.step app cfg s e
+  | .reply .. => Runtime.step app cfg s e
+  | _ => interaction cfg s e
 
 def desktopStep (cfg : Runtime.Config) := withMenuKeys (windowStep cfg)
 

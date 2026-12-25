@@ -410,6 +410,17 @@ enum ToolbarCheck {
         try once { try press(14) }
         try require(try node(16, 1).value == "511", "unchanged Return created undo step")
         try clickBar()
+        type("8", code: 28)
+        try singleKey("Z")
+        try settle()
+        try require(frame.textInput?.text == "5118" && node(16, 1).value == "511", "rapid Redo erased bar draft")
+        try singleKey("z")
+        try singleKey("Z")
+        try settle()
+        try require(frame.textInput?.text == "5118", "rapid bar Undo and Redo")
+        type("\u{1b}", code: 53)
+        try settle()
+        try clickBar()
         try once { try menu("^13") }
         try blank()
         print("toolbar · click then Undo, Shift-Left then Redo, arrows, unchanged Return and Clear")
@@ -537,6 +548,8 @@ enum ToolbarCheck {
         try resize(size)
         try capture(window, frame, "draft")
         try require(try button(14) === undo && undo.accessibilityIdentifier() == "^23", "draft slot")
+        try settle([.menuSelect(place: 9, .init(claim: 10)), .menuSelect(place: 9, .init(claim: 10, key: 1))])
+        try require(frame.effects.isEmpty && frame.textInput?.text == "67" && value() == "511", "retired history")
         try enabled(7, "Save", false)
         for stale in [heldOverflow, heldUndo] {
             try once { surfaces.bar?.choose(stale) }

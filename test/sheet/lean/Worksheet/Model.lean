@@ -236,17 +236,17 @@ def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
   let editing := field.marked.isSome || field.text != (readField s.book.current).text
   { s with field, editing, inField, inCell := s.inCell || (!s.inField && typing), notice := .ready }
 
-def overBudget (field : Text.Field) (op : TextOp) : Bool :=
-  match op with
-  | .insert str | .setMarked str .. | .paste str =>
-    str.utf8ByteSize > Workbook.maxSourceBytes ||
-      (Text.Field.apply op field).1.textString.utf8ByteSize > Workbook.maxSourceBytes
-  | _ => false
+def incomingBytes : TextOp → Nat
+  | .insert str | .setMarked str .. | .paste str => str.utf8ByteSize
+  | _ => 0
 
 def editField (s : Model) (op : TextOp) : Model × List Effect :=
-  if overBudget s.field op then ({ s with notice := .tooLong }, []) else
+  let bytes := incomingBytes op
+  if bytes > Workbook.maxSourceBytes then ({ s with notice := .tooLong }, []) else
   let (field, effects) := Text.Field.apply op s.field
-  (afterEdit s op field, effects)
+  if bytes != 0 && field.textString.utf8ByteSize > Workbook.maxSourceBytes then
+    ({ s with notice := .tooLong }, [])
+  else (afterEdit s op field, effects)
 
 def input (s : Model) (op : TextOp) : Model × List Effect :=
   match actionFor s op with
@@ -393,7 +393,7 @@ def direction : TextOp → Option (Key × Bool)
   | _ => none
 
 def fieldInput (s : Model) (k : Nat) (op : TextOp) : Model × List Effect :=
-  if k == 1 then worksheetInput { s with inCell := false, inField := true } op else
+  if k == 1 then worksheetInput s op else
   match direction op with
   | some (key, extend) =>
     if s.inField then input s op else

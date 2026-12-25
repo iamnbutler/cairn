@@ -184,6 +184,142 @@ enum GridCheck {
             try require(frame.size == Size(w: w, h: h), "offscreen window size \(frame.size)")
         }
 
+        // The passive value bar reports the real replacement range without
+        // drawing text focus. Edit the populated cell, then re-enter the bar.
+        func caretPainted() -> Bool {
+            frame.draws.contains { if case let .rect(r, _, _, _) = $0 { r == frame.textInput?.caret } else { false } }
+        }
+        func highlights() -> Int {
+            frame.draws.filter {
+                if case let .rect(_, fill, _, _) = $0 { fill?.a == 77 } else { false }
+            }.count
+        }
+        try paste("456")
+        try require(frame.textInput?.selection.start == 0 && frame.textInput?.selection.end == 3 &&
+                    highlights() == 0 && !caretPainted(), "passive bar selection")
+        try click(cell(2), 2)
+        try settle()
+        try require(highlights() == 1 && frame.textInput?.text == "456", "two text highlights")
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("７", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
+        try settle()
+        try require(try view.hasMarkedText() && node(17, 1).value == "７" && caretPainted(), "live mark")
+        view.insertText("7", replacementRange: replacement)
+        try settle()
+        try require(!view.hasMarkedText() && frame.textInput?.text == "7" && caretPainted(), "inline insertion")
+        type("\u{1b}", 53)
+        try settle()
+        try require(try cell(2).value == "456" && highlights() == 0 && !caretPainted(), "reverted passive bar")
+        try click(node(17))
+        try settle()
+        try require(caretPainted() && frame.textInput?.selection.start == 3, "bar caret")
+        type("\u{1b}", 53)
+        try menu("^14")
+        try settle()
+        try require(try cell(2).value.isEmpty && cell(2).selected, "passive re-entry added history")
+
+        // AppKit has several selectors for one Delete. A line command in
+        // text mode expands to extend-and-delete. Never extend a grid first.
+        try paste("11\t12\n21\t22\n31\t32\n41\t42")
+        let neighbors: [UInt32] = [2,3,10,11,18,19,26,27]
+        let original = ["11","12","21","22","31","32","41","42"]
+        func checkDelete(_ selectionKeys: [UInt32], _ command: String) throws {
+            if selectionKeys.count == 1 { try click(cell(10)) }
+            else { try drag(center(cell(19)), center(cell(10))) }
+            view.doCommand(by: NSSelectorFromString(command))
+            try settle()
+            let got = try neighbors.map { try cell($0).value }
+            try require(got == zip(neighbors, original).map { selectionKeys.contains($0.0) ? "" : $0.1 },
+                        "\(command) cleared wrong cells \(got)")
+            try selection(selectionKeys)
+            try menu("^14")
+            try settle()
+            try selection(selectionKeys)
+            try require(try neighbors.map { try cell($0).value } == original, "Undo after \(command)")
+        }
+        for selector in ["deleteToBeginningOfLine:", "deleteToEndOfLine:", "deleteWordBackward:",
+                         "deleteWordForward:", "deleteToBeginningOfParagraph:", "deleteToEndOfParagraph:"] {
+            try checkDelete([10], selector)
+            try checkDelete([10,11,18,19], selector)
+        }
+        for inline in [false, true] {
+            try click(cell(10), inline ? 2 : 1)
+            try settle()
+            if !inline { try click(node(17)) }
+            view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
+            view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+            view.doCommand(by: NSSelectorFromString(inline ? "deleteToBeginningOfLine:" : "deleteToEndOfLine:"))
+            try settle()
+            try require(frame.textInput?.text == (inline ? "1" : "2"), "editor line deletion")
+            type("\u{1b}", 53)
+            try settle()
+            try require(try neighbors.map { try cell($0).value } == original, "text Delete changed cells")
+        }
+        try menu("^14")
+        try settle()
+        try selection([2])
+
+        let nr = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("５", selectedRange: NSRange(location: 1, length: 0), replacementRange: nr)
+        try settle()
+        let live = frame.textInput
+        for phase in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            mouse(phase, Point(x: 895, y: 420))
+            try settle()
+            try require(frame.textInput == live && view.hasMarkedText(), "blank inspector lost composition")
+        }
+        for _ in 0..<2 {
+            try menu("^11")
+            try settle()
+            try require(try node(17).focused && node(17).label == "B1" && view.hasMarkedText() &&
+                        frame.textInput?.text == "５", "inspector moved active editor")
+        }
+        let oversized = String(repeating: "界", count: 342)
+        try paste(oversized)
+        try require(frame.textInput == live && view.hasMarkedText() && has("Entry exceeds 1,024 bytes."),
+                    "oversized composition destroyed mark")
+        // An explicit IME replacement makes an optimistic local prediction
+        // before Lean applies the byte limit. Expect exactly this refusal.
+        let prior = live.map(FieldState.init)
+        try require(view.shadowDivergences.isEmpty && view.textShadow.state == prior, "pre-refusal prediction")
+        view.setMarkedText(oversized, selectedRange: NSRange(location: 0, length: 1),
+                           replacementRange: NSRange(location: 0, length: 1))
+        let refusedSeq = engine.lastSeq
+        try settle()
+        let refusal = view.shadowDivergences.last
+        try require(try view.shadowDivergences.count == 1 && refusal?.throughSeq == refusedSeq &&
+                    refusal?.expected?.text == oversized && refusal?.expected?.marked == 0..<342 &&
+                    refusal?.actual == prior && view.textShadow.state == prior && view.hasMarkedText() &&
+                    frame.textInput == live && node(17).label == "B1" && node(17).focused,
+                    "refused IME replacement did not reconcile")
+        view.insertText("67", replacementRange: nr)
+        type("\u{7f}", 51)
+        try settle()
+        try require(try node(17).label == "B1" && frame.textInput?.text == "6", "inline Delete after retry")
+        try menu("^23")
+        try settle()
+        try menu("^23#1")
+        try settle()
+        try require(frame.textInput?.text == "6", "field history after retry")
+        type("\u{1b}", 53)
+        try settle()
+        try require(try cell(2).value.isEmpty && cell(2).selected && !view.hasMarkedText(), "Esc after retry")
+        try click(node(17))
+        try settle()
+        let almost = String(repeating: "4", count: 1023)
+        try paste(almost)
+        let limit = frame.textInput.map(FieldState.init)
+        try paste("é")
+        try require(frame.textInput.map(FieldState.init) == limit && has("Entry exceeds 1,024 bytes."), "bar cumulative byte limit")
+        try paste("7")
+        try require(frame.textInput?.text == almost + "7", "smaller retry")
+        try menu("^23")
+        try settle()
+        try require(frame.textInput?.text == almost, "retry undo")
+        type("\u{1b}", 53)
+        try settle()
+        print("grid · native deletion selectors, marked inspector, UTF-8 limits and retry")
+
         // Exercise actual Tab, Shift-Tab, Return and an invalid click without
         // forcing focus or calling the sheet machine.
         type("4", 21)
@@ -231,16 +367,16 @@ enum GridCheck {
         try require(try node(17, 1).value == "-6" && frame.textInput?.text == "-6", "editor paste")
         try click(node(17, 1))
         try settle()
-        try require(try node(17).focused && node(17).label == "Value at B2" && cell(10).value == "-2" &&
+        try require(try node(17, 1).focused && node(17, 1).label == "Value at B2" && node(17).value == "-6" &&
                     frame.textInput?.text == "-6", "bar lost shared draft")
         type("\u{7f}", 51)
         try settle()
-        try require(try cell(10).value == "-2" && frame.textInput?.text == "-", "bar Delete cleared grid")
+        try require(try node(17).value == "-" && frame.textInput?.text == "-", "bar Delete did not edit text")
         try menu("^23")
         try settle()
         try menu("^23#1")
         try settle()
-        try require(frame.textInput?.text == "-", "bar menu history")
+        try require(try frame.textInput?.text == "-" && node(17, 1).focused, "bar menu history")
         try settle([.key(.escape, Mods())])
         try require(try cell(10).value == "-2", "draft changed B2")
         print("grid · native edit, click veto, Tab, Return, editor clipboard, bar and field history")
@@ -299,6 +435,10 @@ enum GridCheck {
         mouse(.leftMouseUp, at(grab, 53))
         try settle()
         try require(try cell(1).rect.w == initialWidth + 53 && cell(2).rect.w != initialWidth, "retargeted grip")
+        type("7", 26)
+        try settle()
+        try require(try node(17).label == "C3" && frame.textInput?.text == "7", "typing directly after resize")
+        type("\u{1b}", 53)
         try menu("^11")
         try settle()
         try require(try cell(1).rect.w == initialWidth + 53 && cell(2).rect.w == initialWidth &&
@@ -473,6 +613,15 @@ enum GridCheck {
         try require(board.string(forType: .string) == "\n\n", "empty rows")
         try click(cell(1))
         try settle()
+        try send(#selector(NSText.paste(_:)))
+        try settle()
+        try require(try cell(1).value.isEmpty && cell(9).value.isEmpty, "two blank rows round-trip")
+        try menu("^14")
+        try settle()
+        try paste("\n")
+        try require(try cell(1).value.isEmpty && cell(9).value == "15", "one blank row")
+        try menu("^14")
+        try settle()
         try paste("\"7\n8\"")
         try require(try cell(1).value == "0" && cell(9).value == "15" && has("Nothing pasted. Use whole numbers."),
                     "multiline quote wrote cells")
@@ -497,11 +646,22 @@ enum GridCheck {
         try settle()
         try menu("^21")
         try settle()
-        try menu("^19")
+        try click(node(19, 1))
         try settle()
+        try require(try node(19, 1).checked == true && node(17).focused, "freeze checkbox")
         let first = try cell(1).rect
         let scroll = try center(cell(33))
-        try settle([.scroll(scroll, dx: 0, dy: 108)])
+        func wheel(_ p: Point, dx: Int32, dy: Int32) throws {
+            let whereInWindow = view.convert(NSPoint(x: CGFloat(p.x), y: CGFloat(p.y)), to: nil)
+            let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                             wheel1: -dy, wheel2: -dx, wheel3: 0)!
+            cg.location = CGPoint(x: whereInWindow.x, y: (NSScreen.screens.first?.frame.height ?? 0) - whereInWindow.y)
+            view.scrollWheel(with: NSEvent(cgEvent: cg)!)
+            try settle()
+        }
+        try wheel(center(node(12)), dx: 0, dy: 108)
+        try require(try cell(9).rect.h == 36, "scrolled from inspector")
+        try wheel(scroll, dx: 0, dy: 108)
         try require(try cell(1).rect == first && cell(9).rect.h == 0 && cell(33).rect.y == first.y + first.h + 1 &&
                     node(20, 12).rect.y == cell(33).rect.y, "freeze or vertical alignment")
         try menu("^19")
@@ -512,7 +672,7 @@ enum GridCheck {
         let b = try center(node(18, 1))
         drag(b, at(b, 88))
         try settle()
-        try settle([.scroll(scroll, dx: 5000, dy: 5000)])
+        try wheel(scroll, dx: 5000, dy: 5000)
         let h16 = try cell(128).rect
         try require(try h16.w == initialWidth && h16.h == 36 && cell(8).rect.x == h16.x &&
                     cell(8).rect.y == first.y && center(node(20, 7)).x == center(cell(128)).x &&
@@ -541,6 +701,14 @@ enum GridCheck {
         try require(try cell(1).rect == first && cell(128).rect.h == 0, "negative scroll")
         try settle([.key(.right, Mods()), .key(.right, Mods()), .key(.down, Mods())])
         try require(try cell(128).rect == h16 && cell(128).selected, "keyboard did not reveal H16")
+        view.doCommand(by: NSSelectorFromString("moveToBeginningOfDocumentAndModifySelection:"))
+        try settle()
+        try require(try has("Selected H16:A1") && cell(1).rect == first, "extend to A1")
+        view.doCommand(by: NSSelectorFromString("moveToEndOfDocumentAndModifySelection:"))
+        try settle()
+        try selection([128])
+        try require(try cell(128).rect == h16, "extend back to H16")
+        try require(view.shadowDivergences.count == 1, "extra shadow divergence")
         print("grid · scrolled frozen geometry, last cell, Shift arrows, reveal")
     }
     /// Precompute every input. Exclude setup, release, drawing and presentation.

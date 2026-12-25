@@ -204,10 +204,10 @@ theorem draft_path (s : Model) (k : Nat) (h : draftAvailable s k) :
   simp only [draftAvailable, draftOp] at *
   split at h
   · rename_i hk
-    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, editField, overBudget, Bool.false_eq_true]
+    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, bne_self_eq_false, Bool.false_and]
   · rename_i hk
     simp only [Bool.and_eq_true] at h
-    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, editField, overBudget, Bool.false_eq_true]
+    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, bne_self_eq_false, Bool.false_and]
 
 theorem draft_field_effects (s : Model) (k : Nat) (h : draftAvailable s k) :
     ((input s (draftOp k)).1.field, (input s (draftOp k)).2) =
@@ -371,7 +371,9 @@ theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
   · split
     · exact perform_bound _ h
     · exact h
-  · unfold editField; split <;> exact h
+  · unfold editField; dsimp only; split
+    · exact h
+    · split <;> exact h
 
 theorem write_bound (s : Model) (w : Worksheet) (n : Notice) : bounded (writeSheet s w n) := by
   simp only [bounded, writeSheet, List.length_cons, List.length_take, List.length_nil, historyLimit]

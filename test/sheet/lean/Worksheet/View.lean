@@ -111,23 +111,24 @@ def feedback (s : Model) : String × Color :=
 /-- The field names the top-left paste origin even for a reversed selection. -/
 def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
   let name := address s.book.current.selection.origin
-  let focus := ui.windowFocused && ui.focus == some editor
+  let bar := if s.inCell then mirrorBar else editor
+  let focus := ui.windowFocused && ui.focus == some bar
   let (message, color) := feedback s
   let detail := if color == red then message else if s.editing then guidance s else ""
   .box { axis := .row, width := .fill, height := .fixed 48, align := .center, gap := if detail.isEmpty then 0 else 14,
          padding := ⟨8, margin, 8, margin⟩, background := some paper } none [
     .box { axis := .row, width := .fill, height := .fill, align := .center, radius := 7,
            background := some paper, padding := ⟨2, 2, 2, 2⟩,
-           border := if focus && s.inField && !s.inCell then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
+           border := if focus && s.inField then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
       .box { width := .fixed 56, height := .fill, justify := .center, align := .center }
         none [label name 13 600 (if focus then accent else ink)],
       .box { height := .fixed 18 } none [separator],
       .field { width := .fill, height := .fill, padding := ⟨0, 10, 0, 10⟩ }
         { font := { size := 15, tabular := true }, color := ink }
-        { ref := if s.inCell then mirrorBar else editor, role := .textField, label := "Value at " ++ name }
-        { s.field.view (focus && !s.inCell) with
+        { ref := bar, role := .textField, label := "Value at " ++ name }
+        { s.field.view focus with
           placeholder := "Enter a whole number",
-          anchor := if s.inCell then s.field.caret else s.field.anchor } ],
+          paintSelection := s.inField && (!s.inCell || ui.focus == some mirrorBar) } ],
     .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
 
 def gridStroke (ui : UI) := if ui.windowFocused then accent else muted
@@ -137,7 +138,7 @@ def gridTint (ui : UI) : Color := if ui.windowFocused then apricot else ⟨232, 
 def cellText (n : Int) (width : Nat) (active : Bool) (color : Color) : Node :=
   let text := number n 1024
   let font := if width < 88 then 13 else 14
-  let budget := width - 10
+  let budget := width - (if width < 88 then 8 else 10)
   let display := if text != "######" && text.length * (font * 9 / 10) ≤ budget then text
     else if budget ≥ 36 then "###" else "##"
   label display font (if active then 650 else 400) color
@@ -153,7 +154,7 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
              background := some paper, border := some ⟨2, if s.notice == .invalidEdit then red else stroke⟩ }
       { font := { size := 14, tabular := true }, color := ink }
       { ref := editor, label := address p, selected := true, role := .textField }
-      { s.field.view (ui.focus == some editor) with placeholder := "" }
+      { s.field.view (ui.focus == some editor) with placeholder := "", paintSelection := ui.focus != some mirrorBar }
   else
   let ref := cellRef p
   let value := w.get p

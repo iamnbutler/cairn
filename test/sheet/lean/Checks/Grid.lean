@@ -47,6 +47,42 @@ def replay (seed : Nat) : Bool := Id.run do
 
 #guard (List.range 10).all fun i => replay (77 + i)
 
+def neighbors := send (click launch ⟨16,2⟩) #[.paste "11\t12\n21\t22\n31\t32\n41\t42"]
+def single := click neighbors ⟨16,10⟩
+def reversed := send (click neighbors ⟨16,19⟩) #[.key .up {shift := true}, .key .left {shift := true}]
+#guard selection single == [10] && selection reversed == [10,11,18,19]
+#guard [single, reversed].all fun before =>
+  [Key.backspace, .delete].all fun k =>
+    [({} : Mods), { command := true }, { option := true }].all fun mods =>
+      let after := send before #[.key k mods]
+      let w := before.app.book.current
+      after.app.book.current == clearedSheet w && (send after #[.undo]).app.book.current == w
+
+#guard [single, reversed].all fun before =>
+  [Key.home, .finish].all fun key =>
+    let p : Pos := if key == .home then ⟨0,0⟩ else ⟨15,7⟩
+    let jump := send before #[.key key { command := true }]
+    let extend := send before #[.key key { command := true, shift := true }]
+    jump.app.book.current.selection == ⟨p, p⟩ &&
+    extend.app.book.current.selection == ⟨before.app.book.current.selection.anchor, p⟩
+
+def visible (s : Screen) (k : Nat) := (find s.laid ⟨16,k⟩).any fun t =>
+  t.visible == t.node.rect && t.visible.nonempty
+
+def lastSheet : Worksheet := { selection := ⟨⟨15,7⟩, ⟨15,7⟩⟩ }
+def scrollable := send launch #[.clock {}, .menuSelect 9 ⟨21,0⟩, .menuSelect 9 freezeRef,
+  .menuSelect 9 ⟨22,2⟩, .menuSelect 9 ⟨22,2⟩]
+def loadedLast := send scrollable #[.reply 0 (.bytes (Codec.encode lastSheet))]
+def loading := send loadedLast #[.menuSelect 9 reopenRef]
+def loadedFirst := send loading #[.reply 1 (.bytes (Codec.encode opening))]
+#guard visible scrollable 1 && !visible scrollable 128 &&
+  visible loadedLast 128 && !visible loadedLast 1 && loadedLast.app.book.current == lastSheet &&
+  visible loadedFirst 1 && !visible loadedFirst 128 && loadedFirst.app.book.current == opening
+def busy := send loading #[.setMarked "７" 0 1 none]
+def refused := send busy #[.reply 1 (.bytes (Codec.encode opening))]
+#guard busy.app.editing && busy.app.field.marked.isSome && refused.app.field == busy.app.field &&
+  refused.app.book == busy.app.book && rect refused editor == rect loadedLast ⟨16,128⟩ && refused.app.fileNotice == .kept
+
 def markedLimit := String.ofList (List.replicate 341 '界') ++ "1"
 def atLimit := send launch #[.setMarked markedLimit 1 2 none]
 def refusedMark := send atLimit #[.setMarked (markedLimit ++ "界") 0 0 (some (0, 1))]
