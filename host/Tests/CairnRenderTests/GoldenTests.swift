@@ -1,5 +1,7 @@
+import AppKit
 import CairnFrame
 @testable import CairnRender
+import CoreText
 import Testing
 
 /// The fixed set of frames whose renders are checked into Goldens/. Each is small, exercises one
@@ -66,13 +68,15 @@ enum Scenes {
         text(20, 182, "Mono bold italic on dark", font: Font(family: 1, weight: 700, italic: true), color: rgb(0x8fd18f)),
     ])
 
+    static let cjk = "CJK: 你好世界 こんにちは 한국어"
+    static let mixed = "混合 mixed ✨"
     static let scripts = frame(320, 140, [
         rect(R(0, 0, 320, 140), rgb(0xffffff)),
         text(10, 24, "Emoji: 😀 🎉 👍🏽 👨‍👩‍👧 ✅"),
-        text(10, 52, "CJK: 你好世界 こんにちは 한국어", font: Font(size: 15)),
+        text(10, 52, cjk, font: Font(size: 15)),
         text(10, 80, "Accents: café naïve e\u{301}x Ångström"),
         text(10, 110, "Big emoji 🌍🚀", font: Font(size: 26)),
-        text(200, 110, "混合 mixed ✨", color: rgb(0xd94f3d)),
+        text(200, 110, mixed, color: rgb(0xd94f3d)),
     ])
 
     /// Paint order: later draws are on top, across rects and text.
@@ -110,7 +114,27 @@ enum Scenes {
     @Test func clips15x() throws { try expectGolden("clips@1.5x", Scenes.clips, scale: 1.5) }
     @Test func fonts() throws { try expectGolden("fonts@2x", Scenes.fonts, tolerance: Tolerance(channel: 24, fraction: 0.01)) }
     @Test func fonts1x() throws { try expectGolden("fonts@1x", Scenes.fonts, scale: 1, tolerance: Tolerance(channel: 24, fraction: 0.01)) }
-    @Test func scripts() throws { try expectGolden("scripts@2x", Scenes.scripts, tolerance: Tolerance(channel: 24, fraction: 0.01)) }
+
+    @Test func scripts() throws {
+        // Preferred languages change Core Text's CJK fallback. Measure both affected lines
+        // directly with the system font so Cairn's output cannot choose its own golden.
+        func width(_ text: String, _ size: CGFloat) -> Int {
+            let attr = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size)])
+            let line = CTLineCreateWithAttributedString(attr)
+            return Int(CTLineGetTypographicBounds(line, nil, nil, nil).rounded())
+        }
+        let widths = (width(Scenes.cjk, 15), width(Scenes.mixed, 13))
+        let name: String
+        switch widths {
+        case (208, 86): name = "scripts@2x"           // Hiragino
+        case (214, 88): name = "scripts-pingfang@2x"  // PingFang and CJK Symbols
+        default:
+            Issue.record("No scripts golden for Core Text line widths \(widths) pt")
+            return
+        }
+        try expectGolden(name, Scenes.scripts, tolerance: Tolerance(channel: 24, fraction: 0.01))
+    }
+
     @Test func order() throws { try expectGolden("order@2x", Scenes.order, tolerance: Tolerance(channel: 24, fraction: 0.01)) }
     @Test func tiles15x() throws { try expectGolden("tiles@1.5x", Scenes.tiles, scale: 1.5) }
 }
