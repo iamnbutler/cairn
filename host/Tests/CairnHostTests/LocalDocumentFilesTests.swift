@@ -521,4 +521,56 @@ import Testing
             #expect(throws: Failure.stale) { try registry.write([2], to: lease, for: owner) }
         }
     }
+
+    @Test func perOwnerLimitBeforeReadingOrReplacing() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let large = dir.appendingPathComponent("large")
+            let owner = files.begin(maxBytes: 2)
+            let other = files.begin(maxBytes: 3)
+            defer { files.end(owner); files.end(other) }
+            try Data([0, 1]).write(to: book)
+            try Data([2, 3, 4]).write(to: large)
+            #expect(throws: Failure.tooLarge) { try files.observe(large, for: owner) }
+            let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            #expect(throws: Failure.tooLarge) { try files.stage(large, for: owner, replacing: lease) }
+            #expect(try files.observe(large, for: other).bytes == [2, 3, 4])
+            #expect(throws: Failure.tooLarge) { try files.write([5, 6, 7], to: lease, for: owner) }
+            #expect(try Data(contentsOf: book) == Data([0, 1]))
+            try Data([0, 1, 2]).write(to: book)
+            #expect(throws: Failure.tooLarge) { try files.write([9], to: lease, for: owner) }
+            #expect(throws: Failure.tooLarge) { try files.reread(lease, for: owner) }
+            #expect(throws: Failure.tooLarge) { try files.recheck(lease, for: owner) }
+            #expect(try Data(contentsOf: book) == Data([0, 1, 2]))
+            #expect(try Data(contentsOf: large) == Data([2, 3, 4]))
+        }
+    }
+
+    @Test func uncertainOrdinarySaveRequiresFreshDecision() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            try Data([0]).write(to: book)
+            let initial = try files.observe(book, for: owner)
+            let lease = try files.accept(initial.lease, for: owner)
+            LocalDocumentPath.$interleave.withValue({ step in
+                if step == .afterRename {
+                    do { try Data([2]).write(to: book) }
+                    catch { Issue.record(error) }
+                }
+            }) {
+                #expect(throws: Failure.uncertain) { try files.write([1], to: lease, for: owner) }
+            }
+            #expect(throws: Failure.unaccepted) { try files.write([1], to: lease, for: owner) }
+            #expect(throws: Failure.unaccepted) { try files.accept(lease, for: owner) }
+            #expect(throws: Failure.changed) { try files.recheck(lease, for: owner) }
+            #expect(try Data(contentsOf: book) == Data([2]))
+            let actual = try files.reread(lease, for: owner)
+            #expect(actual.bytes == [2])
+            let authorized = try files.accept(actual.lease, for: owner)
+            _ = try files.write([3], to: authorized, for: owner)
+            #expect(try Data(contentsOf: book) == Data([3]))
+        }
+    }
 }

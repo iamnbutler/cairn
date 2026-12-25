@@ -52,8 +52,10 @@ struct LocalDocumentPath {
     private let directory: Handle
     private let name: String
     private let key: String
+    private let maxBytes: UInt32
 
-    init(_ url: URL) throws {
+    init(_ url: URL, maxBytes: UInt32) throws {
+        self.maxBytes = maxBytes
         guard url.isFileURL, url.baseURL == nil,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               (parts.host ?? "").isEmpty, parts.user == nil, parts.password == nil, parts.port == nil,
@@ -108,7 +110,7 @@ struct LocalDocumentPath {
               info.st_uid == geteuid(), info.st_mode & 0o7000 == 0 else { throw Failure.unsafe }
     }
 
-    func read(expected: Identity?, writable: Bool = false) throws -> Snapshot {
+    func read(expected: Identity?, verifying: [UInt8]? = nil, writable: Bool = false) throws -> Snapshot {
         try checkParent()
         guard let found = try inspect(name) else {
             guard expected == nil else { throw Failure.changed }
@@ -121,23 +123,32 @@ struct LocalDocumentPath {
         let before = try file.info()
         try validate(before)
         guard file.id == expected else { throw Failure.changed }
-        guard before.st_size >= 0, before.st_size <= UInt32.max else { throw Failure.unsafe }
+        guard before.st_size >= 0, before.st_size <= maxBytes else { throw Failure.tooLarge }
+        if let verifying, before.st_size != verifying.count { throw Failure.changed }
+        // During a write compare in chunks against bytes already held by the
+        // caller. Only a fresh observation needs another whole-file buffer.
         var bytes = [UInt8]()
-        var block = [UInt8](repeating: 0, count: 65536)
+        var offset = 0
+        var block = [UInt8](repeating: 0, count: min(65536, Int(before.st_size) + 1))
         while true {
             let n = block.withUnsafeMutableBytes { Darwin.read(file.fd, $0.baseAddress, $0.count) }
             guard n >= 0 else { throw Failure.io(errno) }
             if n == 0 { break }
-            guard bytes.count + n <= before.st_size else { throw Failure.changed }
-            bytes.append(contentsOf: block.prefix(n))
+            guard offset + n <= before.st_size else { throw Failure.changed }
+            if let verifying {
+                guard block.prefix(n).elementsEqual(verifying[offset..<(offset + n)]) else { throw Failure.changed }
+            } else {
+                bytes.append(contentsOf: block.prefix(n))
+            }
+            offset += n
         }
         let after = try file.info()
         try validate(after)
-        guard bytes.count == before.st_size, after.st_size == before.st_size,
+        guard offset == before.st_size, after.st_size == before.st_size,
               after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
               after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
               try identity() == expected else { throw Failure.changed }
-        return Snapshot(file: file, bytes: bytes)
+        return Snapshot(file: file, bytes: verifying ?? bytes)
     }
 
     private func copyMetadata(from source: Handle, to temp: Handle) throws {
@@ -168,9 +179,8 @@ struct LocalDocumentPath {
     @TaskLocal static var interleave: (@Sendable (Step) -> Void)?
 
     func replace(_ baseline: Snapshot, with bytes: [UInt8]) throws -> (snapshot: Snapshot, confirmed: Bool) {
-        guard bytes.count <= UInt32.max else { throw Failure.unsafe }
-        let source = try read(expected: baseline.id, writable: true)
-        guard source.bytes == baseline.bytes else { throw Failure.changed }
+        guard bytes.count <= maxBytes else { throw Failure.tooLarge }
+        let source = try read(expected: baseline.id, verifying: baseline.bytes, writable: true)
 
         let fd = directory.fd
         let scratch = ".cairn-" + UUID().uuidString
@@ -196,7 +206,7 @@ struct LocalDocumentPath {
         Self.interleave?(.prepared)
         guard let ready = try inspect(scratch), Identity(ready) == temp.id else { throw Failure.changed }
         try validate(ready)
-        guard try read(expected: baseline.id, writable: true).bytes == baseline.bytes else { throw Failure.changed }
+        _ = try read(expected: baseline.id, verifying: baseline.bytes, writable: true)
         // Pinned directory on both sides. Only a first save has a kernel
         // no-clobber guarantee. Existing files require cooperative writers.
         let flags = RENAME_NOFOLLOW_ANY | (baseline.id == nil ? RENAME_EXCL : 0)
@@ -208,7 +218,7 @@ struct LocalDocumentPath {
         installed = true
         Self.interleave?(.afterRename)
         let snapshot = Snapshot(file: temp, bytes: bytes)
-        let observed = try? read(expected: temp.id)
-        return (snapshot, observed?.bytes == bytes)
+        let observed = try? read(expected: temp.id, verifying: bytes)
+        return (snapshot, observed != nil)
     }
 }

@@ -25,7 +25,7 @@ public final class LocalDocumentFiles: Sendable {
 
     public enum Failure: Error, Equatable {
         case owned(Owner)
-        case stale, busy, unaccepted, changed, unsafe
+        case stale, busy, unaccepted, changed, unsafe, tooLarge
         case io(Int32)
         /// The rename succeeded but the result could not be confirmed.
         case uncertain
@@ -36,8 +36,11 @@ public final class LocalDocumentFiles: Sendable {
     private let sessions = Mutex<[Owner: Session]>([:])
 
     private final class Session {
+        let maxBytes: UInt32
         var current: Reservation?
         var candidate: Reservation?
+
+        init(maxBytes: UInt32) { self.maxBytes = maxBytes }
 
         func lookup(_ lease: Lease) throws -> Reservation {
             if let candidate, candidate.lease == lease { return candidate }
@@ -72,10 +75,11 @@ public final class LocalDocumentFiles: Sendable {
     }
 
     /// Allocate once per session. Copies refer to the same owner.
-    public func begin() -> Owner {
+    /// Choose a per-file byte budget before any observation or write.
+    public func begin(maxBytes: UInt32 = .max) -> Owner {
         sessions.withLock { table in
             let owner = Owner()
-            table[owner] = Session()
+            table[owner] = Session(maxBytes: maxBytes)
             return owner
         }
     }
@@ -105,7 +109,7 @@ public final class LocalDocumentFiles: Sendable {
             } else if session.current != nil {
                 throw Failure.busy
             }
-            let path = try LocalDocumentPath(url)
+            let path = try LocalDocumentPath(url, maxBytes: session.maxBytes)
             let entry = try Reservation(path, capture(path, table))
             if staged { session.candidate = entry } else { session.current = entry }
             return entry.observation
