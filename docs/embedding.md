@@ -72,6 +72,18 @@ close. The adapters must obey Lean 4.35.0's consuming calling convention.
   handle from the wrong thread return `CAIRN_WRONG_THREAD`. Recursive step, read or
   close during a step or read returns `CAIRN_BUSY`.
 
+## Direct Swift callers
+
+If you use `LeanCore` directly, close the session on the OS thread that started it.
+For example, put `defer { core.close() }` immediately after `core.start(...)` in the
+synchronous function that runs the session. Wait for close to finish before releasing
+the last Swift reference on another thread. Releasing a **live** core elsewhere
+violates the owner-thread precondition and traps even in release builds.
+
+`close()` is safe to repeat, including after a frame error. It clears the session
+and any stored error. Until you call `start` again, `step` does nothing and `frame()`
+throws `CodecError.noState`. A new start creates a fresh session.
+
 ## Buffers and errors
 
 1. Read the initial frame before stepping the first clock. The first clock runs

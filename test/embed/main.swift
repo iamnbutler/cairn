@@ -4,6 +4,7 @@ import CFixture
 import CLean
 import CairnFrame
 import Foundation
+import Synchronization
 
 final class TraceCodec: BoundaryCodec, @unchecked Sendable {
     // Confined to the session thread.
@@ -34,6 +35,38 @@ func clock(_ ms: UInt64) -> Event {
     .clock(Time(mono: ms, wall: Int64(ms), zone: 0))
 }
 
+func requireNoState(_ core: LeanCore) throws {
+    do {
+        _ = try core.frame()
+        require(false, "read a frame without a live session")
+    } catch CodecError.noState {}
+}
+
+// A direct caller can keep the Swift wrapper beyond the lifetime of the Lean thread.
+func releaseAfterClose(_ app: LeanApp, size: Size) {
+    let handoff = Mutex<LeanCore?>(nil)
+    let closed = DispatchSemaphore(value: 0)
+    let owner = Thread {
+        handoff.withLock { slot in
+            let core = LeanCore(app)
+            core.start(size: size, scalePercent: 200)
+            require((try? core.frame())?.size == size, "worker session failed")
+            core.close()
+            slot = core
+        }
+        closed.signal()
+    }
+    owner.stackSize = 64 << 20
+    owner.start()
+    require(closed.wait(timeout: .now() + 10) == .success, "worker did not close its session")
+    handoff.withLock { slot in
+        require(slot != nil && Thread.isMainThread, "missing main-thread handoff")
+        let released = { [weak core = slot] in core == nil }
+        slot = nil
+        require(released(), "main thread did not release the last reference")
+    }
+}
+
 func replay() throws {
     let codec = TraceCodec()
     let app = LeanApp(module: runtime_initialize_fixture_Fixture_Abi,
@@ -57,10 +90,7 @@ func replay() throws {
         f.ax.first { $0.control?.label == "^21#1" }?.checked
     }
 
-    do {
-        _ = try core.frame()
-        require(false, "frame before start succeeded")
-    } catch CodecError.noState {}
+    try requireNoState(core)
     core.start(size: size, scalePercent: 200)
     let initial = try read("initial")
     require(fixture_metrics_calls() > 0, "text callback was bypassed")
@@ -80,8 +110,15 @@ func replay() throws {
     require(checked(refused) == false && refused.effects.isEmpty && refused.ax.contains {
         $0.label == "Couldn't like post 1: the server said 429"
     }, "missing rollback")
+    core.close()
+    try requireNoState(core)
+    core.close()
+    core.step([clock(130)])
+    try requireNoState(core)
     core.start(size: size, scalePercent: 200)
     require(try read("restart") == initial, "restart retained state")
+    core.start(size: size, scalePercent: 200)
+    require(try core.frame() == initial, "restart of a live core failed")
 
     // A valid v13 header with a broken body must also fault the session.
     var broken = app
@@ -102,6 +139,10 @@ func replay() throws {
     invalid.step([clock(100)])
     require((try? invalid.frame()) == nil && codec.batch == previous,
             "continued after decoder rejection")
+    invalid.close()
+    try requireNoState(invalid)
+    releaseAfterClose(app, size: size)
+    print("Swift LeanCore: close, double close, noState, restart and final release on main passed")
 }
 
 do {

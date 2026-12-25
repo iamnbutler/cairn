@@ -84,8 +84,10 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   3. reconciles the text shadow;
   4. updates the AX mirror.
 - **Lean runtime.** `LeanCore.start` opens a [C session](embedding.md) on the Lean thread.
-  A restart closes it before opening a new one. The last release of the core closes its
-  session on that thread. C initializes the runtime and modules, registers threads and
+  A restart closes it before opening a new one. Direct callers must call
+  [`LeanCore.close()`](embedding.md#direct-swift-callers) on that thread before the last
+  reference can be released elsewhere. Otherwise `deinit` closes the live session and
+  requires the same thread. C initializes the runtime and modules, registers threads and
   owns the live Lean references. The thread has a 64 MB stack for structural recursion.
   Debug builds set `lean_set_exit_on_panic(true)`.
 - **Effects run once per step.** Each published frame follows exactly one `step`, or the

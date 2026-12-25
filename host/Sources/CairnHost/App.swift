@@ -137,12 +137,19 @@ public final class LeanCore: AppCore {
         return try result.get()
     }
 
-    private func close() {
+    /// Release the session on the OS thread that called `start`. Call this before
+    /// the last reference can be released on another thread. Otherwise `deinit`
+    /// must run on the owner thread, including in release builds.
+    ///
+    /// Safe to repeat. After close, `frame()` throws `CodecError.noState` until
+    /// the next `start` opens a fresh session.
+    public func close() {
         if let session {
             let result = cairn_session_close(session)
             precondition(result == CAIRN_OK, "Close the session on its Lean thread")
             self.session = nil
         }
+        status = CAIRN_OK
     }
 
     deinit { close() }
