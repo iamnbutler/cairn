@@ -317,12 +317,31 @@ enum ToolbarCheck {
         let heldUndo = history.items[undoIndex]
         try settle([.insertText("67")])
         let draft = frame.textInput
-        try click(12)
-        try once { try key("i") }
+        func element(_ id: String) throws -> NSAccessibilityElement {
+            let elements = view.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement } ?? []
+            guard let result = elements.first(where: { $0.accessibilityIdentifier() == id }) else {
+                throw SaveCheck.Failure("no AX element \(id)")
+            }
+            return result
+        }
+        let heldCheck = try element("^12"), heldCell = try element("^2#23")
+        try require(heldCheck.accessibilityPerformPress(), "idle checkbox AX press")
+        try settle()
+        try singleKey("i")
+        let hide = engine.lastSeq
+        let checkSent = heldCheck.accessibilityPerformPress()
+        let cellSent = heldCell.accessibilityPerformPress()
+        try settle()
+        try require(!checkSent && !cellSent && engine.lastSeq == hide &&
+                    !heldCheck.accessibilityPerformPress() && frame.textInput?.text == "67" &&
+                    frame.ax.filter(\.selected).compactMap { $0.control?.key } == [18],
+                    "stale AX press over draft, selected \(frame.ax.filter(\.selected).map(\.label))")
+        print("toolbar · stale checkbox and cell AX presses rejected while closing inspector")
         try require(frame.textInput?.text == "67" && !shown("Inspector") && value() == "511", "lost draft")
         try once { try menu("^11") }
         try require(try node(12).checked == false, "draft reset gridlines")
-        try click(12)
+        try require(try element("^12").accessibilityPerformPress(), "fresh AX retry")
+        try settle()
         try require(frame.textInput == draft && window.firstResponder === view, "draft focus or selection")
         try capture(window, frame, "draft")
         try require(try button(4) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")

@@ -192,3 +192,74 @@ final class TestRenderer: FrameRenderer {
         #expect(view.selectedRange() == NSRange(location: 0, length: 0))
     }
 }
+
+
+/// Hold the unnumbered step between versions 1 and 2. With automatic clocks
+/// disabled the step comes from the first frame's wake instead of startup.
+private final class AXClockCore: AppCore, @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let published = DispatchSemaphore(value: 0)
+    let boot: Bool
+    private var initial = true
+
+    init(boot: Bool) { self.boot = boot }
+    func start(size: Size, scalePercent: UInt32) {}
+    func step(_ events: [Event]) {
+        if initial {
+            started.signal()
+            _ = release.wait(timeout: .now() + 5)
+            initial = false
+        }
+    }
+    func frame() throws -> Frame {
+        let field = AxNode(control: .init(claim: 42), role: .textField,
+                           rect: Rect(x: initial ? 0 : 50, y: 0, w: 40, h: 20), label: "Name", menu: false)
+        return Frame(size: Size(w: 200, h: 100), draws: [], ax: [field],
+                     wake: initial && !boot ? HostClock.monoMs() : nil)
+    }
+}
+
+@MainActor @Suite(.serialized) struct AXAdmissionTests {
+    @Test(arguments: [false, true])
+    func unnumberedStep(boot: Bool) throws {
+        let core = AXClockCore(boot: boot)
+        let engine = Engine(size: Size(w: 200, h: 100), scalePercent: 200, world: World(devices: .inert),
+                            clock: boot) { core }
+        let view = HostView(engine: engine, renderer: TestRenderer(), size: NSSize(width: 200, height: 100))
+        engine.onPublish = { if $0.version == 2 { core.published.signal() } }
+        engine.start()
+        defer { core.release.signal(); view.shutDown(); _ = engine.waitUntilStopped() }
+        try #require(core.started.wait(timeout: .now() + 5) == .success)
+        view.applyLatestFrame()
+        let field = try #require(view.mirror.byKey["^42"])
+        func refused() {
+            #expect(!field.accessibilityPerformPress())
+            #expect(!field.accessibilityPerformShowMenu())
+            field.setAccessibilityFocused(true)
+            #expect(engine.lastSeq == 0)
+        }
+        refused()
+        core.release.signal()
+        try #require(core.published.wait(timeout: .now() + 5) == .success)
+        #expect(engine.latest?.throughSeq == view.shown?.throughSeq)
+        #expect(engine.latest?.version != view.shown?.version)
+        refused()
+        view.applyLatestFrame()
+        #expect(view.mirror.byKey["^42"] === field && field.node.rect.x == 50)
+        view.isHidden = true
+        refused()
+        view.isHidden = false
+        let real = field.node
+        field.node.rect = Rect(x: 0, y: 0, w: 40, h: 20)
+        refused()
+        field.node = real
+        #expect(field.accessibilityPerformPress())
+        #expect(engine.lastSeq == 3)
+        try #require(engine.wait(through: 3) != nil)
+        view.applyLatestFrame()
+        engine.stop()
+        #expect(!field.accessibilityPerformPress())
+        #expect(engine.lastSeq == 3)
+    }
+}
