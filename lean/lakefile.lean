@@ -56,7 +56,7 @@ def proofs : Array Lean.Name := #[`Cairn.Text.Proofs, `Cairn.Text.WrapProofs, `C
     `Cairn.Layout.Para, `Cairn.Layout.Grid, `Cairn.Layout.Tests, `Cairn.Layout.Scroll, `Cairn.Layout.VList,
     `Cairn.Runtime.Proofs, `Cairn.Runtime.ScrollProofs, `Cairn.Runtime.WorldProofs, `Cairn.Runtime.InFlight,
     `Cairn.Claims.Deliver, `Cairn.Optimistic.Server, `Cairn.Optimistic.Claims, `Cairn.DocumentSave.Tests,
-    `Cairn.DocumentSave.CloseTest,
+    `Cairn.DocumentSave.CloseTest, `Cairn.Document.Proofs,
     `Cairn.Frame.Layout, `Cairn.Frame.EventsTests, `Cairn.Frame.BuildTests, `Cairn.Abi.Tests]
 
 /-- Proofs and tests about `Cairn`'s code, and the umbrellas that import them (`CairnAll`). Never
