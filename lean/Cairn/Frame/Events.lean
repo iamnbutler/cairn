@@ -81,7 +81,7 @@ def fitsReply : Reply → Bool
   | .image w h => fu w && fu h
 
 def fitsEvent : Event → Bool
-  | .pointerMove p => fi p.x && fi p.y
+  | .pointerMove p | .pointerHover p => fi p.x && fi p.y
   | .pointerDown p _ clicks _ => fi p.x && fi p.y && fu clicks
   | .pointerUp p _ _ => fi p.x && fi p.y
   | .scroll p dx dy => fi p.x && fi p.y && fi dx && fi dy
@@ -127,6 +127,7 @@ def subEventBody : SubEvent → List UInt8
 
 def event : Event → List UInt8
   | .pointerMove p => head 0 0 0 ++ point p
+  | .pointerHover p => head 0 1 0 ++ point p
   | .pointerDown p b clicks m => head 1 (Button.code b) (Mods.code m) ++ point p ++ u32 clicks
   | .pointerUp p b m => head 2 (Button.code b) (Mods.code m) ++ point p
   | .pointerExit => head 3 0 0
@@ -239,7 +240,11 @@ def headed (k : UInt8 → UInt8 → UInt8 → Dec Event) : Dec Event := do
 /-- Every record but `surface`, after its head. -/
 def body (tag a b : UInt8) : Dec Event := do
   match tag with
-  | 0 => return .pointerMove (← point)
+  | 0 =>
+    match a, b with
+    | 0, 0 => return .pointerMove (← point)
+    | 1, 0 => return .pointerHover (← point)
+    | _, _ => fail
   | 1 =>
     let some btn := Button.ofCode a | fail
     let some m := Mods.ofCode b | fail
@@ -392,7 +397,7 @@ theorem plain_enc {e : Event} (h : fitsEvent e = true) (hs : e.isSurface = false
     plain (Enc.event e ++ r) = some (e, r) := by
   have hz : ∀ r', skip 1 ((0 : UInt8) :: r') = some ((), r') := fun r' => skip_pad 1 r'
   cases e with
-  | pointerMove p =>
+  | pointerMove p | pointerHover p =>
     simp only [fitsEvent, Bool.and_eq_true, fi_iff] at h
     simp only [plain, headed, body, Enc.event, Enc.head, List.cons_append, List.nil_append, bind_apply, byte_cons,
         hz, h, point_enc, pure_apply]

@@ -49,6 +49,34 @@ def editing := run [down 1 1] fieldApp
 #guard (route TextMetrics.mono editing (go 1000 1)).2 == [.edit (cellRef 0) (.setCaret 3 true)]
 #guard (route TextMetrics.mono editing (up 100 1)).2 == []
 
+def hover (x y : Int) := Event.pointerHover ⟨x, y⟩
+def interruptedField := (route TextMetrics.mono editing (hover 1000 1))
+#guard interruptedField.2 == [] && interruptedField.1.ui.focus == editing.ui.focus
+#guard (route TextMetrics.mono interruptedField.1 (go 1000 1)).2 == []
+#guard (route TextMetrics.mono interruptedField.1 (up 1 1)).2 == []
+
+-- Bare and window-addressed events share one press. Foreign hover cannot end
+-- it, and a local hover must not deliver a final sample or leave a click armed.
+def crossing := [.surface 9200 (down 99 98), .surface 42 (hover 309 164), go 204 98]
+#guard (run crossing).app.endpoint == 1
+#guard (run (crossing ++ [hover 309 164])).ui.hover == some (cellRef 18)
+#guard (run (crossing ++ [hover 309 164, up 99 98])).app == (run crossing).app
+#guard (run [down 99 98, .surface 9200 (hover 99 98), up 99 98]).app == {}
+
+-- Interrupting a drag by opening the focused control's menu from the keyboard
+-- must also work without a leading pointer event.
+def menuApp : App Grid :=
+  { app with surfaces := [.window 9200 "Menu" fun _ _ =>
+    .box { width := .fill, height := .fill, menu := some { items := [.info "Info"] } }
+      (some { ref := cellRef 0, label := "A1", drag := true }) []] }
+
+def byKey := [down 20 20, go 55 20, .key .tab {}, .key .menu {}]
+#guard (run byKey menuApp).ui.menu == some (cellRef 0)
+#guard (run byKey menuApp).ui.focus == some (cellRef 0)
+#guard (run byKey menuApp).capture == .idle && (run byKey menuApp).ui.pressed == none
+#guard (run (byKey ++ [.menuClose 9200, go 70 20, up 20 20]) menuApp).app ==
+  (run [down 20 20, go 55 20] menuApp).app
+
 -- Resize A through the lower bound and back. Up supplies a different final x.
 def resizePath := [down 146 64, go (-5) 80, go 156 64, up 178 64]
 #guard (run [down 146 64, go (-5) 80]).app.widths == #v[56,152,104,104,104,104,104,104]
@@ -76,6 +104,7 @@ def interrupted := [down 50 50, go 100 100, .resize ⟨400, 400⟩, .resize ⟨8
 #guard (run interrupted (changing true)).app == (run [down 50 50, go 100 100] (changing true)).app
 #guard (run interrupted (changing false)).app == (run [down 50 50, go 100 100] (changing false)).app
 #guard (run [down 50 50, go 100 100, up 100 100] (changing false false)).app == { presses := 1 }
+#guard (run [down 50 50, hover 60 60, up 50 50] (changing false false)).app == {}
 #guard (run [down 50 50, go 100 100, up 100 100] (changing false true 128)).app == {}
 #guard (run [down 50 50, .resize ⟨400, 400⟩, .resize ⟨886, 609⟩, go 150 80, up 50 50]
   (changing false)).app == {}

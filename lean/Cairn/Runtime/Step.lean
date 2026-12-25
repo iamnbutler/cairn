@@ -352,9 +352,13 @@ def selectMenu (s : State S) (p : ClaimId) : Option (List MenuItem) :=
   if Shown.windowPlace s.surfaces = some p then (openMenu s).map (·.2.items)
   else Shown.menuOf p s.surfaces
 
-/-- Open control `r`'s menu. -/
+/-- End the primary press without an up, a final sample or a focus change. -/
+def cancelPress (s : State S) : State S :=
+  { s with ui := { s.ui with pressed := none }, capture := .idle }
+
+/-- Opening a control menu interrupts a press even from the keyboard. -/
 def openAt (s : State S) (r : ControlRef) : State S :=
-  { s with ui := { s.ui with menu := some r } }
+  cancelPress { s with ui := { s.ui with menu := some r } }
 
 
 /-- The focused control, looked up in the tree on screen. -/
@@ -509,6 +513,7 @@ def dragActions (s : State S) (p : Point) (hit : Option ControlRef) (released : 
 /-- Read one event against the tree on screen. Returns the new interaction state (`app` and
 `laid` untouched) and the actions to deliver, in order. -/
 def route (m : TextMetrics) (s : State S) : Event → State S × List Action
+  | .pointerHover p => (cancelPress (withPointer s p), [])
   | .pointerMove p =>
     let s' := withPointer s p
     ({ s' with capture := s.capture.advance p },

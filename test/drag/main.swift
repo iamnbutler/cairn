@@ -13,6 +13,11 @@ func check(_ ok: Bool, _ reason: String) {
     }
 }
 
+// Make the AX pointer restore deterministic even when the real mouse is outside.
+final class TestWindow: NSWindow {
+    override var mouseLocationOutsideOfEventStream: NSPoint { NSPoint(x: 310, y: 445) }
+}
+
 @MainActor
 func exercise() throws {
     _ = NSApplication.shared
@@ -25,7 +30,7 @@ func exercise() throws {
     let size = NSSize(width: 886, height: 609)
     let view = HostView(engine: engine, renderer: MetalRenderer(), size: size)
     view.effectHook = { _ in true }
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+    let window = TestWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
                           backing: .buffered, defer: true)
     window.ignoresMouseEvents = true
     window.contentView = view
@@ -64,6 +69,10 @@ func exercise() throws {
         case .leftMouseDown: view.mouseDown(with: event)
         case .leftMouseDragged: view.mouseDragged(with: event)
         case .leftMouseUp: view.mouseUp(with: event)
+        case .mouseMoved: view.mouseMoved(with: event)
+        case .rightMouseDown: view.rightMouseDown(with: event)
+        case .rightMouseDragged: view.rightMouseDragged(with: event)
+        case .rightMouseUp: view.rightMouseUp(with: event)
         default: exit(4)
         }
     }
@@ -104,6 +113,159 @@ func exercise() throws {
     check(target?.accessibilityPerformPress() == true, "AXPress")
     selection([127])
     print("drag-check: native drag, reversed range, release, divider limits, relayout, focus loss and AXPress passed")
+    func reset() {
+        _ = engine.restart(size: Size(w: 886, h: 609), scalePercent: 200)
+        widths(104, 104)
+        selection([0])
+    }
+
+    // Check the effect *before* delivering any delayed physical up. Accumulate
+    // independent failures so a bad leading move cannot hide a lost release.
+    var errors: [String] = []
+    func beginResize() {
+        reset()
+        mouse(.leftMouseDown, 146, 64)
+        mouse(.leftMouseDragged, 166, 64)
+        widths(124, 84)
+        view.applyLatestFrame()
+    }
+    func expectResizeHeld(_ label: String) {
+        let w = frame().ax.first { $0.control == ControlRef(claim: 9201, key: 0) }?.rect.w
+        if w != 124 { errors.append("\(label) changed A from 124 to \(w ?? -1)") }
+    }
+    for menu in [false, true] {
+        beginResize()
+        let a1 = view.mirror.ordered.first { $0.node.control == ControlRef(claim: 9201, key: 0) }!
+        if menu {
+            // Advertise a menu only to the mirror. Exercise the actual AX action
+            // and restore, without opening a native menu in the test process.
+            a1.node.menu = false
+            check(a1.accessibilityPerformShowMenu(), "AXShowMenu")
+        } else {
+            check(a1.accessibilityPerformPress(), "AXPress during drag")
+        }
+        expectResizeHeld(menu ? "AXShowMenu" : "AXPress")
+        mouse(.leftMouseUp, 211, 64)
+        expectResizeHeld("late up after AX")
+    }
+
+    beginResize()
+    mouse(.leftMouseDown, 204, 98)
+    expectResizeHeld("new down")
+    mouse(.leftMouseUp, 204, 98)
+    selection([1])
+
+    reset()
+    mouse(.leftMouseDown, 204, 98)
+    mouse(.leftMouseUp, 204, 98)
+    selection([1])
+    // Release in the one-point gap, below threshold from down. If the engine
+    // coalesces the excursion away, the old B1 selection survives instead.
+    let edge = Point(x: 150, y: 98)
+    engine.send([.surface(place: 9200, .pointerDown(edge, .primary, clicks: 1, Mods())),
+                 .surface(place: 42, .pointerHover(edge)), .pointerMove(Point(x: 204, y: 98)),
+                 .pointerMove(edge), .pointerUp(Point(x: 151, y: 98), .primary, Mods())])
+    selection([0])
+
+    beginResize()
+    mouse(.rightMouseDragged, 309, 164) // tracking already in progress
+    expectResizeHeld("secondary tracking")
+
+    beginResize()
+    mouse(.rightMouseDown, 99, 98)
+    expectResizeHeld("right down")
+    mouse(.rightMouseDragged, 309, 164)
+    expectResizeHeld("secondary motion")
+    mouse(.rightMouseUp, 309, 164)
+    mouse(.leftMouseUp, 211, 64)
+    expectResizeHeld("late up after context click")
+
+    reset()
+    mouse(.leftMouseDown, 99, 98)
+    mouse(.leftMouseDragged, 204, 98)
+    selection([0, 1])
+    mouse(.mouseMoved, 309, 164)
+    let orphan = frame().ax.filter(\.selected).compactMap { $0.control?.key }
+    if orphan != [0, 1] { errors.append("buttonless move selected \(orphan)") }
+    mouse(.leftMouseUp, 99, 98)
+    if frame().ax.filter(\.selected).count != 2 { errors.append("late up changed selection") }
+
+    reset()
+    mouse(.leftMouseDown, 146, 64)
+    mouse(.leftMouseDragged, 148, 64)
+    widths(104, 104)
+    mouse(.leftMouseUp, 149, 64) // exact three-point threshold, up only
+    widths(107, 101)
+
+    mouse(.leftMouseDown, 149, 64)
+    mouse(.leftMouseDragged, 146, 64) // three points left while still held
+    widths(104, 104)
+    mouse(.leftMouseUp, 146, 64)
+    widths(104, 104)
+
+    func crossEdge(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+        let p = view.convert(NSPoint(x: x, y: y), to: nil)
+        let event = NSEvent.enterExitEvent(with: type, location: p, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 1, trackingNumber: 0, userData: nil)!
+        if type == .mouseExited { view.mouseExited(with: event) }
+        else { view.mouseEntered(with: event) }
+    }
+    // An enter may arrive before a real drag, up, or buttonless motion.
+    // Its displaced point alone must neither drag nor break the held stream.
+    for next in [NSEvent.EventType.mouseMoved, .leftMouseDragged, .leftMouseUp] {
+        reset()
+        crossEdge(.mouseEntered, 99, 98)
+        check(frame().cursor == .pointer, "entry hover when idle")
+        mouse(.leftMouseDown, 99, 98)
+        mouse(.leftMouseDragged, 204, 98)
+        crossEdge(.mouseExited, -10, 98)
+        check(frame().cursor == .arrow, "exit clears hover")
+        crossEdge(.mouseEntered, 309, 164)
+        selection([0, 1])
+        if next == .mouseMoved {
+            mouse(next, 309, 164)
+            selection([0, 1])
+            mouse(.leftMouseUp, 99, 98)
+            selection([0, 1])
+        } else {
+            if next == .leftMouseDragged {
+                mouse(next, 309, 98)
+                selection([0, 1, 2])
+            }
+            mouse(.leftMouseUp, 414, 98)
+            selection([0, 1, 2, 3])
+        }
+    }
+    check(errors.isEmpty, errors.joined(separator: "\n"))
+    print("drag-check: exact threshold, re-entry, buttonless move, replacement down, AX and context interruption passed")
+
+    if CommandLine.arguments.contains("--bench") {
+        var points: [Point] = []
+        for i in 0..<400 {
+            let x = Int32(100 + (i * 37) % 700)
+            let y = Int32(90 + (i * 53) % 500)
+            points.append(Point(x: x, y: y))
+        }
+        let motion = points.map(Event.pointerMove), hover = points.map(Event.pointerHover)
+        func burst(_ label: String, _ events: [Event]) {
+            _ = frame()
+            let start = hostNow()
+            let seq = engine.send(events)
+            check(engine.wait(through: seq, timeout: 60) != nil, "burst timeout")
+            print(label, events.count, "moves", (hostNow() - start) * 1000, "ms")
+        }
+        reset()
+        for _ in 0..<6 {
+            burst("hover", hover)
+            mouse(.leftMouseDown, 99, 98)
+            burst("cell", motion)
+            mouse(.leftMouseUp, 99, 98)
+            mouse(.leftMouseDown, 10, 10)
+            burst("blank", motion)
+            mouse(.leftMouseUp, 10, 10)
+        }
+    }
 }
 
 try exercise()

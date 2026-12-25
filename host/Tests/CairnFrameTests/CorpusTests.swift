@@ -212,6 +212,7 @@ enum SwiftEvents {
 
     static let edges: [Event] = [
         .pointerMove(Point(x: .min, y: .max)),
+        .pointerHover(Point(x: .max, y: .min)), .surface(place: 7, .pointerHover(Point(x: -1, y: 2))),
         .pointerDown(Point(x: 0, y: 0), .secondary, clicks: .max, Mods(shift: true, command: true, option: true, control: true)),
         .key(.char("\u{10FFFF}"), Mods()), .key(.char("👍🏽"), Mods(command: true)),
         .insertText("", replacing: nil), .insertText("é", replacing: ScalarRange(start: 0, end: .max)),

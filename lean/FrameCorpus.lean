@@ -396,6 +396,7 @@ def emptyFrame : Frame := { surfaces := #[] }
 
 def edgeEvents : Array Event := #[
   .pointerMove ⟨-2147483648, 2147483647⟩,
+  .pointerHover ⟨2147483647, -2147483648⟩, .surface 7 (.pointerHover ⟨-1, 2⟩),
   .pointerDown ⟨0, 0⟩ .primary 4294967295 ⟨true, true, true, true⟩,
   .key (.char (Char.ofNat 0x10FFFF)) {}, .key (.char (Char.ofNat 0)) { option := true },
   .insertText "" none, .insertText "é" (some (0, 4294967295)),

@@ -591,7 +591,10 @@ public enum Key: Equatable, Sendable {
 }
 
 public enum Event: Equatable, Sendable {
+    /// During a primary hold, a drag sample.
     case pointerMove(Point)
+    /// Only hover, ending any previous press without sending a release.
+    case pointerHover(Point)
     case pointerDown(Point, Button, clicks: UInt32, Mods)
     case pointerUp(Point, Button, Mods)
     case pointerExit

@@ -159,12 +159,12 @@ public final class HostView: NSView {
         hasMarkedText() && inputContext?.handleEvent(e) == true
     }
 
-    // Each press is preceded by a move to its point, so Lean's hover is right even when no
-    // mouseMoved arrived first (entering from another window, a click-through).
+    // Entering by click can skip mouseMoved. Supply hover first, never a drag
+    // sample for a previous press whose up was lost. AX clicks do the same.
     public override func mouseDown(with e: NSEvent) {
         if imeTakes(e) { return }
         let p = point(e)
-        sendEditing([.pointerMove(p), .pointerDown(p, .primary, clicks: UInt32(max(1, e.clickCount)), KeyMapping.mods(e.modifierFlags))], time: time(e))
+        sendEditing([.pointerHover(p), .pointerDown(p, .primary, clicks: UInt32(max(1, e.clickCount)), KeyMapping.mods(e.modifierFlags))], time: time(e))
     }
     public override func mouseUp(with e: NSEvent) {
         if imeTakes(e) { return }
@@ -173,12 +173,12 @@ public final class HostView: NSView {
     public override func rightMouseDown(with e: NSEvent) {
         let p = point(e)
         controlMenu.clickPoint = p
-        sendEditing([.pointerMove(p), .pointerDown(p, .secondary, clicks: UInt32(max(1, e.clickCount)), KeyMapping.mods(e.modifierFlags))], time: time(e))
+        sendEditing([.pointerHover(p), .pointerDown(p, .secondary, clicks: UInt32(max(1, e.clickCount)), KeyMapping.mods(e.modifierFlags))], time: time(e))
     }
     public override func rightMouseUp(with e: NSEvent) {
         sendEditing([.pointerUp(point(e), .secondary, KeyMapping.mods(e.modifierFlags))], time: time(e))
     }
-    public override func mouseMoved(with e: NSEvent) { send([.pointerMove(point(e))], time: time(e)) }
+    public override func mouseMoved(with e: NSEvent) { send([.pointerHover(point(e))], time: time(e)) }
     public override func mouseDragged(with e: NSEvent) {
         if imeTakes(e) { return }
         sendEditing([.pointerMove(point(e))], time: time(e))  // a drag can select text
@@ -187,8 +187,8 @@ public final class HostView: NSView {
         if hasMarkedText() { _ = inputContext?.handleEvent(e) }  // some IMEs commit on a modifier
         super.flagsChanged(with: e)
     }
-    public override func rightMouseDragged(with e: NSEvent) { send([.pointerMove(point(e))], time: time(e)) }
-    public override func mouseEntered(with e: NSEvent) { send([.pointerMove(point(e))], time: time(e)) }
+    public override func rightMouseDragged(with e: NSEvent) { send([.pointerHover(point(e))], time: time(e)) }
+    public override func mouseEntered(with e: NSEvent) { engine.entered(point(e), time: time(e)) }
     public override func mouseExited(with e: NSEvent) { send([.pointerExit], time: time(e)) }
 
     public override func scrollWheel(with e: NSEvent) {
@@ -202,10 +202,10 @@ public final class HostView: NSView {
     /// like any other click. The pointer is then put back where the mouse really is.
     func click(at rect: Rect) {
         let c = Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2)
-        var events: [Event] = [.pointerMove(c), .pointerDown(c, .primary, clicks: 1, Mods()), .pointerUp(c, .primary, Mods())]
+        var events: [Event] = [.pointerHover(c), .pointerDown(c, .primary, clicks: 1, Mods()), .pointerUp(c, .primary, Mods())]
         if let w = window {
             let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-            events.append(bounds.contains(p) ? .pointerMove(point(p)) : .pointerExit)
+            events.append(bounds.contains(p) ? .pointerHover(point(p)) : .pointerExit)
         }
         sendEditing(events)
     }
@@ -214,11 +214,11 @@ public final class HostView: NSView {
     /// a right click does, through Lean's hit testing. The pointer is then put back.
     func secondaryClick(at rect: Rect) {
         let c = Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2)
-        var events: [Event] = [.pointerMove(c), .pointerDown(c, .secondary, clicks: 1, Mods()),
+        var events: [Event] = [.pointerHover(c), .pointerDown(c, .secondary, clicks: 1, Mods()),
                                .pointerUp(c, .secondary, Mods())]
         if let w = window {
             let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-            events.append(bounds.contains(p) ? .pointerMove(point(p)) : .pointerExit)
+            events.append(bounds.contains(p) ? .pointerHover(point(p)) : .pointerExit)
         }
         sendEditing(events)
     }

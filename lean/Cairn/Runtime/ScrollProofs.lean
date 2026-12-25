@@ -457,6 +457,7 @@ theorem route_seen (m : TextMetrics) (s : State S) (e : Event) (h : e ≠ .frame
     (route m s e).1.seen = s.seen := by
   induction e with
   | frame => exact absurd rfl h
+  | pointerHover _ => rfl
   | surface p e ih =>
     simp only [route]; split
     · rename_i hc

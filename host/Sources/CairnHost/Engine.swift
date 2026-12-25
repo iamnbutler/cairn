@@ -19,12 +19,14 @@ public struct Published: Sendable {
 /// The Lean thread loops: wait for events (or the frame's `wake` deadline), take the whole
 /// queue, put the time in front of it (`Event.clock`, docs/effects.md), encode it, `step`,
 /// `frame`, decode, publish, and hand the frame's requests and subscription commands to the
-/// `World`. Events that arrive while Lean is busy form the next batch, so a slow step
-/// batches input instead of falling behind. Consecutive hover moves keep the last position.
+/// `World`. Events arriving while Lean is busy form the next batch. The queue can
+/// grow if processing retained samples costs more than the interval between them.
+/// Consecutive bare hover moves keep the last position unless one ends a press.
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
     private struct Pending {
         var event: Event
+        var entry: Bool
         var seq: UInt64
         var time: Double
     }
@@ -205,7 +207,13 @@ public final class Engine: @unchecked Sendable {
         enqueue(events, time: time, fromWorld: false)
     }
 
-    private func enqueue(_ events: [Event], time: Double, fromWorld: Bool) -> UInt64 {
+    /// AppKit can announce entry on mouse-up as well as ordinary motion.
+    /// Classify this hint in queue order, never by sampling global button state.
+    func entered(_ point: Point, time: Double) {
+        _ = enqueue([.pointerMove(point)], time: time, fromWorld: false, entry: true)
+    }
+
+    private func enqueue(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool = false) -> UInt64 {
         if Self.logEvents { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
@@ -220,7 +228,7 @@ public final class Engine: @unchecked Sendable {
                 last.seq = seq
                 queue[queue.count - 1] = last  // keeps the older time: latency counts from it
             } else {
-                queue.append(Pending(event: e, seq: seq, time: time))
+                queue.append(Pending(event: e, entry: entry, seq: seq, time: time))
             }
         }
         cond.broadcast()  // test waiters share the condition
@@ -326,11 +334,20 @@ public final class Engine: @unchecked Sendable {
     private func timed(_ batch: [Pending], held: Bool, window: UInt32?) -> [Event] {
         var events: [Event] = sendsClock && !held ? [.clock(HostClock.now())] : []
         for item in batch {
-            let event = item.event
+            // Entry alone is neither held motion nor evidence of a lost up.
+            // The next real sample, release or hover will supply the position.
+            if item.entry && primaryDown { continue }
+            var event = item.event
             let local: Event
             if case let .surface(place, inner) = event, place == window { local = inner }
             else { local = event }
             switch local {
+            case .pointerHover(let point):
+                // With no hold the two bare motions are equivalent. Keep the
+                // legacy click triple and coalesce only then. A hover ending
+                // a hold must survive between its last sample and any next down.
+                if !primaryDown, case .pointerHover = event { event = .pointerMove(point) }
+                primaryDown = false
             case .pointerDown(_, .primary, _, _): primaryDown = true
             case .pointerUp(_, .primary, _), .windowFocus(false): primaryDown = false
             default: break

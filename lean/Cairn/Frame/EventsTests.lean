@@ -85,7 +85,24 @@ private def guarded := encodeFrameWithClose (some .accept) frame
 -- The window accessors read the first window.
 #guard frame.size == ⟨800, -600⟩ && frame.ax.size == 2
 
+-- Freeze both tag-0 records and the pre-extension decoder's behavior. Its
+-- tag-0 branch skipped a and b, even inside a surface record.
+private def legacyMove : Dec Event := Dec.headed fun tag _ _ => do
+  if tag = 0 then return .pointerMove (← Dec.point)
+  else Dec.fail
+private def motionBytes := Enc.event (.pointerMove ⟨-1, 2⟩)
+private def hoverBytes := Enc.event (.pointerHover ⟨-1, 2⟩)
+#guard motionBytes == [0,0,0,0,255,255,255,255,2,0,0,0]
+#guard hoverBytes == motionBytes.set 1 1
+#guard legacyMove (hoverBytes ++ [99]) == some (.pointerMove ⟨-1, 2⟩, [99])
+#guard legacyMove ((Enc.event (.surface 7 (.pointerHover ⟨-1, 2⟩))).drop 8) ==
+  some (.pointerMove ⟨-1, 2⟩, [])
+#guard (Dec.event (motionBytes.set 1 2)).isNone
+#guard (Dec.event (hoverBytes.set 2 1)).isNone
+#guard (Dec.event ((Enc.event (.surface 7 (.pointerHover ⟨-1, 2⟩))).set 9 255)).isNone
+
 private def events : Array Event := #[.pointerMove ⟨-1, 2⟩,
+  .pointerHover ⟨2, -1⟩, .surface 7 (.pointerHover ⟨-1, 2⟩),
   .pointerDown ⟨3, 4⟩ .secondary 2 { shift := true, control := true }, .key (.char 'é') {},
   .key .pageDown { command := true }, .insertText "ü" (some (3, 4)), .setMarked "한" 0 1,
   .windowFocus false, .scale 200, .resize ⟨1, 1⟩, .scroll ⟨0, 0⟩ (-3) 5, .paste "",

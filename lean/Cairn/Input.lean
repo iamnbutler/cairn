@@ -36,7 +36,10 @@ deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- Host → Lean. Points are logical, in the window's content area. -/
 inductive Event where
+  /-- A motion sample. During a primary press it can drag a control or select text. -/
   | pointerMove (p : Point)
+  /-- Hover only. End any previous press silently, before updating the pointer. -/
+  | pointerHover (p : Point)
   | pointerDown (p : Point) (button : Button) (clicks : Nat) (mods : Mods)
   | pointerUp (p : Point) (button : Button) (mods : Mods)
   | pointerExit

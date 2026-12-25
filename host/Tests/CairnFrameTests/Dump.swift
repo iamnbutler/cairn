@@ -209,6 +209,7 @@ enum Dump {
     static func event(_ e: Event) -> String {
         switch e {
         case let .pointerMove(p): return "move \(p.x) \(p.y)"
+        case let .pointerHover(p): return "hover \(p.x) \(p.y)"
         case let .pointerDown(p, b, c, m): return "down \(p.x) \(p.y) \(b.rawValue) \(c) \(m.code)"
         case let .pointerUp(p, b, m): return "up \(p.x) \(p.y) \(b.rawValue) \(m.code)"
         case .pointerExit: return "exit"
@@ -279,6 +280,7 @@ enum DumpParser {
         }
         switch word {
         case "move": return .pointerMove(Point(x: try i(), y: try i()))
+        case "hover": return .pointerHover(Point(x: try i(), y: try i()))
         case "down":
             let p = Point(x: try i(), y: try i())
             let b = try button()

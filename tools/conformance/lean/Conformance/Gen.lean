@@ -302,6 +302,7 @@ def modNames (m : Mods) : List String :=
 
 def eventName : Event → String
   | .pointerMove p => s!"move {p.x} {p.y}"
+  | .pointerHover p => s!"hover {p.x} {p.y}"
   | .pointerDown p _ n m => s!"down {p.x} {p.y} clicks={n} {modNames m}"
   | .pointerUp p _ m => s!"up {p.x} {p.y} {modNames m}"
   | .pointerExit => "exit"
@@ -463,7 +464,7 @@ deriving Inhabited
 
 def Gesture.events (clipboard : String) : Gesture → List Event
   | .move p => [.pointerMove p]
-  | .down p n => [.pointerMove p, .pointerDown p .primary n {}]
+  | .down p n => [.pointerHover p, .pointerDown p .primary n {}]
   | .up p => [.pointerUp p .primary {}]
   | .exit => [.pointerExit]
   | .key k m => [.key k m]
@@ -480,7 +481,7 @@ def Gesture.events (clipboard : String) : Gesture → List Event
   | .menuOpen p => [.menuOpen p]
   | .menuClose p => [.menuClose p]
   | .menuSelect p r => [.menuSelect p r]
-  | .rightDown p => [.pointerMove p, .pointerDown p .secondary 1 {}]
+  | .rightDown p => [.pointerHover p, .pointerDown p .secondary 1 {}]
   | .rightUp p => [.pointerUp p .secondary {}]
   | .controlMenuSelect p r => [.menuSelect p r, .menuClose p]
   | .controlMenuClose p => [.menuClose p]

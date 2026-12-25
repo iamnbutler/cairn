@@ -22,6 +22,7 @@ extension Event {
 
         switch self {
         case let .pointerMove(p): head(0); point(p)
+        case let .pointerHover(p): head(0, 1); point(p)
         case let .pointerDown(p, b, clicks, m): head(1, b.rawValue, m.code); point(p); u32(clicks)
         case let .pointerUp(p, b, m): head(2, b.rawValue, m.code); point(p)
         case .pointerExit: head(3)

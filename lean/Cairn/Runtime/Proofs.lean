@@ -67,6 +67,7 @@ theorem route_laid (m : TextMetrics) (s : State S) (e : Event) :
     (route m s e).1.laid = s.laid ∧ (route m s e).1.app = s.app := by
   induction e with
   | surface p e ih => simp only [route]; split; exact ih; exact ⟨rfl, rfl⟩
+  | pointerHover _ => exact ⟨rfl, rfl⟩
   | _ =>
     rw [route.eq_def] <;> (try simp only [withPointer]) <;> (try split) <;> (try split) <;>
       (try split) <;> (try split) <;>
@@ -773,6 +774,16 @@ theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
   · exact idle _ _
   · exact armed _ _
 
+/-- A hover cannot drag, edit, blur or activate anything. Even a delayed primary
+up after it has no action, regardless of the hit at either point. -/
+theorem hover_cancels (m : TextMetrics) (s : State S) (p q : Point) (mods : Mods) :
+    let (next, actions) := route m s (.pointerHover p)
+    actions = [] ∧ next.ui.hover = hitRef s.laid p ∧ next.ui.focus = s.ui.focus ∧
+    next.ui.pressed = none ∧ next.capture = .idle ∧
+    (route m next (.pointerUp q .primary mods)).2 = [] := by
+  simp only [route, cancelPress, withPointer, Capture.consumes, Bool.false_eq_true,
+    ↓reduceIte, and_self]
+
 /-- Crossing the threshold on either axis (or any sample once active) sends exactly
 one drag to the original key. The hit may be another control or absent. In particular
 the release carries its own coordinates and can never also dispatch a press. -/
@@ -1133,6 +1144,7 @@ theorem route_surfaces (m : TextMetrics) (s : State S) (e : Event) :
     (route m s e).1.surfaces = s.surfaces := by
   induction e with
   | surface p e ih => simp only [route]; split; exact ih; rfl
+  | pointerHover _ => rfl
   | _ =>
     rw [route.eq_def] <;> (try simp only [withPointer]) <;> (try split) <;> (try split) <;>
       (try split) <;> (try split) <;>
