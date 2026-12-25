@@ -2,6 +2,31 @@ import AppKit
 import CairnFrame
 import CairnHost
 import CairnRender
+import Synchronization
+
+/// Observe only the separate, untimed pass, after engine coalescing.
+private final class GridTrace: BoundaryCodec {
+    let events = Mutex<[Event]>([])
+    let base: any BoundaryCodec
+
+    init(_ base: any BoundaryCodec) { self.base = base }
+
+    func encode(_ input: [Event]) -> [UInt8] {
+        events.withLock { $0.append(contentsOf: input) }
+        return base.encode(input)
+    }
+
+    func decodeFrame(_ bytes: UnsafeRawBufferPointer) throws -> Frame {
+        try base.decodeFrame(bytes)
+    }
+
+    func take() -> [Event] {
+        events.withLock { recorded in
+            defer { recorded.removeAll() }
+            return recorded.filter { if case .clock = $0 { false } else { true } }
+        }
+    }
+}
 
 /// Linked worksheet, native event delivery and private clipboard. Never show the window.
 @MainActor
@@ -19,6 +44,11 @@ enum GridCheck {
     static func run(app: LeanApp, size: Size) -> Int32 {
         do {
             try exercise(app, size)
+            if CommandLine.arguments.contains("--bench") {
+                var traced = app
+                traced.codec = GridTrace(app.codec)
+                try exercise(traced, size)
+            }
             print("worksheet grid PASS")
             return 0
         } catch {
@@ -96,7 +126,7 @@ enum GridCheck {
             try require(NSApp.sendAction(selector, to: view, from: nil), "edit action \(selector)")
         }
         if CommandLine.arguments.contains("--bench") {
-            try benchmark(engine, frame)
+            try benchmark(engine, frame, app.codec as? GridTrace)
             return
         }
         try ToolbarCheck.capture(window, frame, "grid-opening")
@@ -443,6 +473,93 @@ enum GridCheck {
             print("editor", ax.label, stage, "clip", clip.x, clip.x + clip.w, "caret", f.caret.x,
                   "IME", rc.minX, rc.maxX, "mark", mark.minX, mark.maxX)
         }
+        func wheel(_ p: Point, dx: Int32, dy: Int32) throws {
+            let whereInWindow = view.convert(NSPoint(x: CGFloat(p.x), y: CGFloat(p.y)), to: nil)
+            let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                             wheel1: -dy, wheel2: -dx, wheel3: 0)!
+            cg.location = CGPoint(x: whereInWindow.x, y: (NSScreen.screens.first?.frame.height ?? 0) - whereInWindow.y)
+            view.scrollWheel(with: NSEvent(cgEvent: cg)!)
+            try settle()
+        }
+        // Measure the pre-press text. Both points of a one-point move
+        // must hit exactly the same character boundary.
+        var misses = 0
+        func pressText(_ text: String, bar: Bool = false, pan: Int32 = 0) throws {
+            func index(_ p: Point) -> Int {
+                let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
+                return view.characterIndex(for: window.convertPoint(toScreen: view.convert(local, to: nil)))
+            }
+            if bar { try click(node(17, 1)) }
+            for framed in [false, true] {
+                for (from, to) in [(0,0), (1,1), (2,2), (0,2), (2,0)] {
+                    view.doCommand(by: pan == 0 ? #selector(NSResponder.moveToEndOfLine(_:)) :
+                        #selector(NSResponder.moveToBeginningOfLine(_:)))
+                    try settle()
+                    let full = try node(17, bar ? 1 : 0)
+                    let fieldRect = frame.textInput?.rect
+                    if pan != 0 { try wheel(wheelPoint, dx: pan, dy: 0) }
+                    let field = try node(17, bar ? 1 : 0), r = field.rect
+                    try require(field.focused && frame.textInput?.text == text &&
+                        (pan == 0 || frame.textInput?.rect != fieldRect), "expected focused field or partial pan \(r)")
+                    let points = (0...text.count).compactMap { i -> Point? in
+                        let slot = imeRect(NSRange(location: i, length: 0))
+                        let p = Point(x: Int32(slot.minX), y: r.y + r.h / 2)
+                        guard p.x >= r.x + 7 && p.x < r.x + r.w - 7 else { return nil }
+                        return index(p) == i && index(at(p, 1)) == i ? p : nil
+                    }
+                    try require(points.count >= 3, "need distinct visible digits in \(r)")
+                    let samples = [points[0], points[points.count / 2], points[points.count - 1]]
+                    let p = samples[from], q = at(samples[to], 1)
+                    let a = index(p), b = index(q), lo = min(a,b), hi = max(a,b)
+                    let expected = NSRange(location: lo, length: hi - lo)
+                    let edited = String(text.prefix(lo)) + "0" + text.dropFirst(hi)
+                    let before = frame.textInput?.textOrigin
+                    mouse(.leftMouseDown, p)
+                    if framed { try settle() }
+                    let stable = !framed || (frame.textInput?.textOrigin == before &&
+                        view.selectedRange() == NSRange(location: a, length: 0))
+                    if from != to {
+                        mouse(.leftMouseDragged, at(p, 0, -40))
+                        if framed { try settle() }
+                    }
+                    mouse(.leftMouseDragged, q)
+                    if framed { try settle() }
+                    mouse(.leftMouseUp, q)
+                    try settle()
+                    let actual = view.selectedRange()
+                    let revealed = try node(17, bar ? 1 : 0).rect == full.rect && frame.textInput?.rect == fieldRect
+                    if framed && from == 1 && pan == 0 {
+                        let selected = frame.textInput
+                        try paste(nil)
+                        try require(frame.textInput == selected, "empty board shifted the caret")
+                    }
+                    type("0", 29)
+                    try settle()
+                    let inserted = frame.textInput?.text == edited
+                    try menu("^23")
+                    try settle()
+                    try require(frame.textInput?.text == text, "wrong Undo after \(field.label) gesture")
+                    if !stable || !revealed || actual != expected || !inserted || view.selectedRange() != expected {
+                        print("press miss", field.label, "digits", text.count, "pan", pan, "framed", framed,
+                              "at", p.x, q.x, "wanted", expected, "got", actual, "insert", inserted)
+                        misses += 1
+                    }
+                }
+            }
+            // No up. A hover ends the hold. A subsequent drag sample alone
+            // must not extend the old selection or move its caret.
+            let target = try node(17, bar ? 1 : 0)
+            let mid = center(target), other = at(mid, 16)
+            mouse(.leftMouseDown, mid)
+            try settle()
+            let old = view.selectedRange()
+            mouse(.mouseMoved, other)
+            mouse(.leftMouseDragged, other)
+            mouse(.leftMouseUp, other)
+            try settle()
+            try require(old.length == 0 && view.selectedRange() == old, "lost up extended text")
+            print("text press", target.label, text.count, "characters pan", pan, "misses so far", misses)
+        }
         func verifyEditor(wide: Bool) throws {
             view.doCommand(by: #selector(NSResponder.moveToBeginningOfLine(_:)))
             try settle()
@@ -505,12 +622,39 @@ enum GridCheck {
                         "double click did not open partial cell")
             try require(try node(17).rect.x == frame.textInput?.rect.x &&
                         (left ? node(17).rect.w == 599 : node(17).rect.w == 74), "double-click failed to reveal")
+            try pressText(digits)
+            try pressText(digits, pan: left ? 41 : -30)
             try verifyEditor(wide: left)
             try menu("^14")
             try settle()
         }
         try partialEditor(1, 117)
         try partialEditor(2, 80)
+        for text in ["1234567", "-1234567890", digits] {
+            try paste(text)
+            if text == digits {
+                try click(node(17))
+                try settle()
+                try pressText(text)
+                type("\u{1b}", 53)
+                try settle()
+            }
+            try click(cell(2), 2)
+            try settle()
+            if text == "1234567" {
+                let r = try node(17).rect
+                let bounds = imeRect(NSRange(location: 0, length: 7))
+                try require(r.w == 74 && bounds.minX >= CGFloat(r.x + 6) && bounds.maxX <= CGFloat(r.x + r.w - 6),
+                            "seven digits scrolled unnecessarily \(bounds)")
+            } else {
+                try pressText(text, bar: text == digits)
+            }
+            type("\u{1b}", 53)
+            try settle()
+            try menu("^14")
+            try settle()
+        }
+        try require(misses == 0, "text press misses \(misses)")
         view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
         try settle()
         try menu("^22")
@@ -518,6 +662,16 @@ enum GridCheck {
         try click(cell(19))
         try settle([.pointerExit])
         try snapshot("grid-c3", small: true)
+        for scale in [1, 2] {
+            let image = try Renderer().image(frame, scale: Float(scale))
+            let first = try cell(1).rect, last = try cell(8).rect
+            let x = Int(first.x) * scale, end = Int(last.x + last.w) * scale
+            let y = Int(first.y) * scale - 1
+            let rule = image.pixel(x + 12 * scale, y), paper = image.pixel(end + 5 * scale, y)
+            try require(rule != paper && (x..<end).allSatisfy { image.pixel($0, y) == rule } &&
+                        (end..<(end + 5 * scale)).allSatisfy { image.pixel($0, y) == paper },
+                        "gap or overhang at sheet header endpoints \(scale)x")
+        }
         let grip = try center(node(18))
         let initialWidth = try cell(1).rect.w
         mouse(.mouseMoved, grip)
@@ -761,14 +915,6 @@ enum GridCheck {
         try require(try node(19, 1).checked == true && node(17).focused, "freeze checkbox")
         let first = try cell(1).rect
         let scroll = try center(cell(33))
-        func wheel(_ p: Point, dx: Int32, dy: Int32) throws {
-            let whereInWindow = view.convert(NSPoint(x: CGFloat(p.x), y: CGFloat(p.y)), to: nil)
-            let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                             wheel1: -dy, wheel2: -dx, wheel3: 0)!
-            cg.location = CGPoint(x: whereInWindow.x, y: (NSScreen.screens.first?.frame.height ?? 0) - whereInWindow.y)
-            view.scrollWheel(with: NSEvent(cgEvent: cg)!)
-            try settle()
-        }
         try wheel(center(node(12)), dx: 0, dy: 108)
         try require(try cell(9).rect.h == 36, "scrolled from inspector")
         try wheel(scroll, dx: 0, dy: 108)
@@ -852,7 +998,7 @@ enum GridCheck {
         print("grid · scrolled frozen geometry, last cell, Shift arrows, reveal")
     }
     /// Precompute every input. Exclude setup, release, drawing and presentation.
-    static func benchmark(_ engine: Engine, _ frame: Frame) throws {
+    private static func benchmark(_ engine: Engine, _ frame: Frame, _ trace: GridTrace?) throws {
         let cells = frame.ax.filter { $0.control?.claim == 16 }
         guard cells.count == 128, let grip = frame.ax.first(where: { $0.control == .init(claim: 18) }) else {
             throw SaveCheck.Failure("benchmark geometry")
@@ -862,12 +1008,12 @@ enum GridCheck {
         let blank = Point(x: 2, y: 2)
         let require = SaveCheck.require
         func burst(_ events: [Event]) throws -> (Frame, Double) {
-            let t = hostNow()
+            let t = trace == nil ? hostNow() : 0
             let seq = engine.send(events)
             guard let publication = engine.wait(through: seq, timeout: 60) else {
                 throw SaveCheck.Failure("burst timeout")
             }
-            let elapsed = (hostNow() - t) * 1000
+            let elapsed = trace == nil ? (hostNow() - t) * 1000 : 0
             try require(publication.throughSeq >= seq, "unpublished burst")
             return (publication.frame, elapsed)
         }
@@ -901,6 +1047,24 @@ enum GridCheck {
             let expected = cells.filter { center($0.rect).x <= end.x && center($0.rect).y <= end.y }.compactMap { $0.control?.key }
             var resized = columns(frame)
             resized[0] += Int32(4 + (n - 1) * 7 % 63)
+            if let trace {
+                if n != 400 { continue }
+                for (name, source, events) in [("hover", nil as Point?, hover), ("cell", a1, motion),
+                                              ("resize", divider, resize), ("blank", blank, motion)] {
+                    if let source { _ = try burst([.pointerDown(source, .primary, clicks: 1, Mods())]) }
+                    _ = trace.take()
+                    _ = try burst(events)
+                    let actual = trace.take()
+                    try require(actual == (source == nil ? [.pointerMove(end)] : events),
+                                "unexpected \(name) delivery or order, \(actual.count) records")
+                    if let source {
+                        let (released, _) = try burst([.pointerUp(source, .primary, Mods())])
+                        try require(atOrigin(released), "trace release")
+                    }
+                    print("delivered", name, n, actual.count)
+                }
+                continue
+            }
             for _ in 0..<6 {
                 let (start, _) = try burst([.pointerHover(a1), .pointerDown(a1, .primary, clicks: 1, Mods()),
                                             .pointerUp(a1, .primary, Mods())])

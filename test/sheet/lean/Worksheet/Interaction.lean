@@ -102,6 +102,25 @@ def staleRange (s : Window) : Event → Bool
     (focused s).any fun target => target.isField && (a > b || b > fieldLength target)
   | _ => false
 
+/-- Use the offset of the actual field whose pre-press text supplied
+`caretAt`. Keep that preference across samples, including a return from
+outside the field. Each new press reads its own laid field. -/
+def editorScroll (s : Window) (t : Model) (ui : UI) (e : Event) : Int :=
+  if !t.inField then 0 else
+  let offset := fun ref => match (find s.laid ref).map (·.node) with
+    | some (.field r _ style _ _ _ origin ..) => (r.inset style.padding).x - origin.x
+    | _ => 0
+  let keep := if s.ui.focus == ui.focus then s.app.fieldScroll else 0
+  match e with
+  | .pointerDown _ .primary .. =>
+    if ui.pressed == ui.focus then (ui.pressed.map offset).getD 0 else keep
+  | .key .left .. | .key .right .. => (s.ui.focus.map offset).getD 0
+  | .paste "" => keep
+  | .paste .. | .insertText .. | .setMarked .. =>
+    if t.notice == .tooLong || t.notice == .singleLine then keep else 0
+  | .key .. | .cut | .undo | .redo | .selectAll => 0
+  | _ => keep
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
@@ -131,13 +150,15 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   -- editing ends the primary editor is again the only text field.
   let bar := r.ui.focus == some mirrorBar
   let ui := if bar && !t.inCell then { r.ui with focus := some editor, pressed := none } else r.ui
+  let t := { t with fieldScroll := editorScroll s t ui e }
   let effects := if bar && t.inCell then c.effs.map fun
       | .focus ref => Effect.focus (if ref == editor then mirrorBar else ref)
       | effect => effect
     else c.effs
   let ui := match e with
-    | .pointerUp _ .primary _ | .pointerDown _ .primary .. =>
-      if t.inCell && (!s.app.inCell || r.ui.pressed == some editor) then
+    -- Moving the sheet on down would change the index under a held pointer.
+    | .pointerUp _ .primary _ | .pointerHover .. =>
+      if t.inCell && (!s.app.inCell || s.ui.pressed == some editor) then
         revealCell t ui t.book.current.selection.origin
       else ui
     | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>

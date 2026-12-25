@@ -293,6 +293,9 @@ structure FieldView where
   /-- A passive mirror can omit the caret and selection highlight. Layout,
   accessibility, focus and text input still use the actual field state. -/
   paintSelection : Bool := true
+  /-- Preferred leftward text offset in points, e.g. the scroll at a field
+  press. Layout keeps the caret visible and stops at the end of the text. -/
+  preferredScroll : Int := 0
 deriving Repr, BEq, Inhabited
 
 /-- Which lines a wrapped text keeps when it has more than `maxLines`: the first ones, or the

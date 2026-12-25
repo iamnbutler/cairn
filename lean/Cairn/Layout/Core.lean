@@ -298,10 +298,10 @@ def childRects (st : Style) (r : Rect) (items : List Item) : List Rect :=
 
 /-! ## Arrange: fields -/
 
-/-- How far a field's text is scrolled left so that a caret at offset `co` is visible in a
-content box `cw` wide: zero unless the caret would fall off the right edge, and then just
-enough to put it at the right edge. -/
-def scrollFor (co cw : Int) : Int := max 0 (co + 1 - cw)
+/-- Keep the one-point caret in view. By default scroll just enough to
+show it. A preferred scroll can also bring the caret up to the left edge. -/
+def scrollFor (co cw : Int) (preferred : Int := 0) : Int :=
+  max (max 0 (co + 1 - cw)) (min co preferred)
 
 /-- Lay out a field in `r`: text vertically centred in the content box, scrolled horizontally
 so the caret is visible. -/
@@ -312,7 +312,8 @@ def field (m : TextMetrics) (clip r : Rect) (st : Style) (ts : TextStyle) (ctl :
   let lh := m.lineHeight ts.font
   let top := content.y + (content.h - lh) / 2
   let co := offAt offs v.caret
-  let tx := content.x - scrollFor co content.w
+  let preferred := min v.preferredScroll (offs.back?.getD 0 + 1 - content.w)
+  let tx := content.x - scrollFor co content.w preferred
   let lo := min v.anchor v.caret
   let hi := max v.anchor v.caret
   .field r clip st ts ctl v ⟨tx, top + m.ascent ts.font⟩ ⟨tx + co, top, 1, lh⟩

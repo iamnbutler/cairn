@@ -10,16 +10,16 @@
 8	move	active	30c3da06369f4a2f	Reopen the worksheet
 9	place	active	-	Worksheet commands
 10	move	retired	c648549783c44213	Undo or redo in the entry field
-11	move	active	069fed4a41c5cdb8	Show or hide the inspector
-12	move	active	10fc5554ca74bdd6	Show or hide gridlines
+11	move	active	3d4d76f8b5c7f687	Show or hide the inspector
+12	move	active	f3485ff62375c522	Show or hide gridlines
 13	move	active	b1a9dfe942ffc68b	Clear contents
 14	move	active	f5702d0acf93d178	Undo a write
 15	move	active	419352ff3500d86b	Redo a write
-16	move	active	4c0f06229a2036d7	Select or edit cells
-17	move	active	be155d235b835348	Edit in place or paste cells
+16	move	active	17af1c3e6cb87690	Select or edit cells
+17	move	active	46c2fd7eac5a4268	Edit in place or paste cells
 18	move	active	1bd673bc519777e6	Resize a column
 19	move	active	d41d24578987aae7	Freeze or unfreeze the first row
-20	move	active	af3dbb42e002e8fa	Select rows or columns
+20	move	active	cdcca99bf036cdcd	Select rows or columns
 21	move	active	a0af487255f39995	Toggle large rows
 22	move	active	b5737f8ed1334dca	Adjust the focused column
-23	move	active	04932ba4f7ba7438	Undo or redo the shared draft
+23	move	active	c8ea49886b315699	Undo or redo the shared draft

@@ -42,6 +42,14 @@ centres. Resize points move back and forth relative to the initial divider.
 The 400-sample cost matters during a backlog, even with a single published
 frame. Keep intermediate boundary crossings and displaced releases.
 
+The current driver also checks every result before printing a timing. An
+unmeasured Right then Left first establishes the two arrow positions. A
+separate untimed session wraps the native boundary codec and checks the
+events handed to the encoder after engine coalescing. For the same 400-point
+paths it requires one final point for hover and all 400 points in order
+for each hold, including the blank control. The measured session uses the
+ordinary codec. These checks were added after the measurements above.
+
 In a prior run during development (`1a25f3d`, one-minute load 27.42), resize
 took 7.83 ms for 8 and 382.50 ms for 400. A sample often missed the **old**
 grip. The first layout moved the divider under the pointer and the hover

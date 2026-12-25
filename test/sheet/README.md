@@ -50,7 +50,9 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
   the cells. Keyboard navigation reveals the focus. Double-clicking a partly
   visible cell reveals its editor. For columns wider than the viewport,
   the field keeps the full column width and scrolls its text inside the
-  visible area. A long selection can still extend beyond that area.
+  visible area. Clicking text in a panned cell reveals the cell on release.
+  Both editors use the scroll offset from the start of a press, bounded to
+  keep the caret in the field. A long selection can extend beyond the viewport.
 - The inspector shows a committed value or range statistics. Count, sum,
   minimum and maximum include zero and ignore blanks. With the inspector
   hidden the bottom bar shows count and sum for a range. Gridlines, inspector
@@ -287,6 +289,13 @@ and jitter, interrupted holds, text versus grid deletion, IME, range clipboard
 round trips, focus and visible rects through H16. Look in `build/grid.log`
 and `build/toolbar-check/grid-*.png` inside this package. See the
 [interaction measurements](../../bench/sheet-grid.md) for the burst driver.
+
+The text replay uses the published character rectangles in AppKit to choose
+points in ordinary and wide cells and both forms of the bar. A one-point
+move must still hit the same pre-press boundary. A longer drag must select
+the intervening digits in either direction. The replay checks insertion and
+field Undo with and without frames between mouse events, including after
+panning. At both scales it checks the rendered header rule from A through H.
 
 The grid replay deliberately sends an oversized replacement mark (342 copies
 of 界) through `NSTextInputClient` in addition to rejecting a paste during

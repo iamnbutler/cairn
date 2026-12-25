@@ -155,4 +155,28 @@ def invalidTargets := [Event.insertText "7" (some (1,343)), .setMarked "7" 0 1 (
   check.ui.focus == some gridlinesRef && check.app == draft.app &&
     again.ui.focus == some editor && again.app == draft.app
 
+-- Mono metrics put the end at x+67 in a 74pt cell. Press four digits
+-- back, cross out of the row, re-enter and type. A fresh hover after
+-- a lost up or a window blur must also end extension.
+def fieldPress : Bool := Id.run do
+  let start := send launch #[.insertText "-1234567890"]
+  let r := rect start editor
+  let p : Point := ⟨r.x + 35, r.center.y⟩
+  let jitter := { p with x := p.x + 1 }
+  let q := { p with x := p.x + 24 }
+  let down := send start #[primary p]
+  let click := send down #[.pointerMove jitter, upAt jitter, .insertText "0"]
+  let dragged := send down #[.pointerExit, .pointerMove q, upAt q, .insertText "0"]
+  let restored := send dragged #[.undo]
+  let again := send restored #[.key .escape {}, .insertText "77", .key .home {}]
+  let lost := [Event.pointerHover q, .windowFocus false].all fun stop =>
+    let t := send down #[stop, .pointerMove q, upAt q, .windowFocus true]
+    t.ui.pressed.isNone && t.app.field.caret == 7 && t.app.field.anchor == 7
+  return r.w == 74 && down.ui.pressed == some editor && lost &&
+    click.app.field.textString == "-12345607890" && dragged.app.field.textString == "-12345600" &&
+    restored.app.field.textString == "-1234567890" && restored.app.field.anchor == 7 &&
+    restored.app.field.caret == 10 && again.app.fieldScroll == 0 && again.app.field.caret == 0
+
+#guard fieldPress
+
 end Sheet.Desktop.Tests.Grid

@@ -74,6 +74,8 @@ structure Model where
   largeRows : Bool := false
   /-- Original resolved width and override. Read only within a captured resize. -/
   basis : Nat × Option Nat := (0, none)
+  /-- Text offset of the active editor before pointer or arrow navigation. -/
+  fieldScroll : Int := 0
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/

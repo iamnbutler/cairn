@@ -128,6 +128,7 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
         { font := { size := 15, tabular := true }, color := ink }
         { ref := bar, role := .textField, label := "Value at " ++ name }
         { s.field.view focus with
+          preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
           placeholder := "Enter a whole number",
           paintSelection := s.inField && (!s.inCell || ui.focus == some mirrorBar) } ],
     .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
@@ -151,15 +152,17 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
   let width := g.width p.col
   let stroke := gridStroke ui
   if inlineAt s p then
-    -- Keep the authored column width and hit target. Layout.field scrolls
-    -- text inside the visible width, leaving space for one selected digit
-    -- immediately to the right of the caret after Shift-Left.
-    let trailing := width - g.viewport.w.toNat + 14
+    -- Keep the full hit target. A column wider than the viewport may
+    -- expose additional digits on the right when panned to the left.
+    let exposed := g.viewport.w.toNat + (ui.scrollOf xAxis).toNat - g.left p.col
+    let trailing := width - max g.viewport.w.toNat exposed + 6
     .field { width := .fixed width, height := .fill, padding := ⟨0, trailing, 0, 6⟩,
              background := some paper, border := some ⟨2, if s.notice == .invalidEdit then red else stroke⟩ }
       { font := { size := 14, tabular := true }, color := ink }
       { ref := editor, label := address p, selected := true, role := .textField }
-      { s.field.view (ui.focus == some editor) with placeholder := "", paintSelection := ui.focus != some mirrorBar }
+      { s.field.view (ui.focus == some editor) with
+        preferredScroll := if ui.focus == some editor then s.fieldScroll else 0
+        placeholder := "", paintSelection := ui.focus != some mirrorBar }
   else
   let ref := cellRef p
   let value := w.get p
@@ -208,12 +211,15 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
   let hot := ui.hover == some ref || ui.pressed == some ref
   let side := fun (w : Nat) (bg : Color) => Node.box
     { width := .fixed w, height := .fill, background := some (if hot then apricot else bg) } none []
-  .box { axis := .row, width := .fixed 10, height := .fill, background := some divider,
-         padding := ⟨0, 0, 1, 0⟩ }
+  -- The hit area continues five points past H. Its underline ends at H.
+  .box { width := .fixed 10, height := .fill }
     (some { ref, drag := true, label := "Resize column " ++ letter c }) [
-      side (if hot then 3 else 4) left,
-      .box { width := .fill, height := .fill, background := some (if hot then accent else ⟨176, 168, 158, 255⟩) } none [],
-      side (if hot then 4 else 5) right ]
+      .box { axis := .row, width := .fill, height := .fill } none [
+        side (if hot then 3 else 4) left,
+        .box { width := .fill, height := .fill, background := some (if hot then accent else ⟨176, 168, 158, 255⟩) } none [],
+        side (if hot then 4 else 5) right ],
+      .box { width := .fixed (if c.val + 1 == colCount then 5 else 10), height := .fixed 1,
+             background := some divider } none [] ]
 
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
@@ -228,7 +234,8 @@ def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
   let head := Node.box { axis := .row, width := .fill, height := .fixed 24 } none [
     .box { width := .fixed g.index, height := .fill, background := some wash } none [],
     .box (ui.scrolling xAxis { axis := .row, width := .fill, height := .fill }) none
-      (.box { width := .fixed 5, height := .fill, background := some (bg 0) } none [] :: headings) ]
+      (.box { width := .fixed 5, height := .fill, background := some (bg 0) } none
+        [.box { width := .fill, height := .fill } none [], line divider] :: headings) ]
   let rows := (List.finRange rowCount).map fun r =>
     let number := guide ui (colCount + r.val) g.index (toString (r.val + 1)) (sel.contains ⟨r, sel.origin.col⟩)
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [

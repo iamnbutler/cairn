@@ -303,9 +303,12 @@ Given the field's rect and content box `c`, with `offs := m.offsets font text`:
 
 - The line is centred vertically: `top = c.y + (c.h − lineHeight) / 2`.
 - `co := offs[caret]` (an out-of-range index reads as the text's width).
-- The text scrolls horizontally just enough for the caret to be visible:
-  `scroll = max 0 (co + 1 − c.w)`. Layout has no memory, so this is the least scroll that shows
-  the caret, which means the caret sits at the right edge once the text is longer than the box.
+- The least horizontal scroll that shows the caret is `lo = max 0 (co + 1 − c.w)`.
+  By default the field uses this offset. To keep the text stationary while selecting,
+  an app can set `FieldView.preferredScroll` to the previous `c.x − textOrigin.x`.
+  Layout uses `max lo (min preferredScroll (min co (textWidth + 1 − c.w)))`.
+  This keeps a visible caret in the box and stops scrolling when the final
+  insertion point fits. The preference defaults to zero and stays in Lean.
 - `textOrigin = ⟨c.x − scroll, top + ascent⟩` (left edge of the text, baseline).
 - `caret = ⟨textOrigin.x + co, top, 1, lineHeight⟩`.
 - `selection` is empty when `anchor = caret`, and otherwise one rect from the offset of

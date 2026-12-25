@@ -100,6 +100,19 @@ private def fld (text : String) (caret anchor : Nat) (w : Sizing := .hug) : Node
   | .field _ _ _ _ _ _ o caret _ => caret == ⟨3 + 19, 2, 1, 12⟩ && o.x == 3 + 19 - 77
   | _ => false
 
+-- Holding a scrolled field keeps the text under the pointer until the
+-- caret would leave the box. A stale preference can't overscroll short text.
+private def fieldScroll (text : String) (caret : Nat) (preferredScroll : Int) : Int :=
+  let n := Node.field { width := .fixed 20 } {} (ctl 9) { text, caret, anchor := 0, preferredScroll }
+  match layout m win n with
+  | .field _ _ _ _ _ _ o .. => -o.x
+  | _ => -1
+#guard fieldScroll "hello world" 6 32 == 32
+#guard fieldScroll "hello world" 6 (-100) == 23
+#guard fieldScroll "hello world" 6 100 == 42
+#guard fieldScroll "hello world" 10 100 == 58
+#guard fieldScroll "hi" 1 100 == 0
+
 -- Controls come out in paint order: a node before its children.
 private def withControls : Node :=
   .box { axis := .row } (some (ctl 1))
