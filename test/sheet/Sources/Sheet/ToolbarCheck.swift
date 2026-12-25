@@ -340,6 +340,49 @@ enum ToolbarCheck {
         try clearEnabled(false)
         try click(2, 1)
         try blank()
+        // Both committed directions are available. Moving the insertion
+        // point is not a change to the value.
+        try paste("511")
+        try paste("512")
+        try once { try key("z") }
+        func clickBar() throws {
+            let rect = try node(3).rect
+            let local = NSPoint(x: CGFloat(rect.x + rect.w / 2), y: CGFloat(rect.y + rect.h / 2))
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: kind, location: view.convert(local, to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 1)!
+                if kind == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+            }
+            try settle()
+        }
+        try clickBar()
+        try require(frame.textInput?.text == "511" && frame.textInput?.selection.start == 3, "caret after click")
+        try enabled(14, "Undo", true)
+        try enabled(15, "Redo", true)
+        try enabled(7, "Save", true)
+        try clearEnabled(true)
+        view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+        try settle()
+        try require(frame.textInput?.selection.end == 2 && node(2, 1).selected, "caret arrow left field")
+        try once { try key("z") }
+        try blank()
+        try once { try key("Z") }
+        view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        try settle()
+        try require(frame.textInput?.selection.end == 2 && node(2, 1).value == "511", "shift-left changed cell")
+        try enabled(15, "Redo", true)
+        try once { try key("Z") }
+        try require(try node(2, 1).value == "512", "redo after text selection")
+        try clickBar()
+        type("\r", code: 36)
+        try settle()
+        try once { try press(14) }
+        try require(try node(2, 1).value == "511", "unchanged Return created undo step")
+        try clickBar()
+        try once { try menu("^13") }
+        try blank()
+        print("toolbar · click then Undo, Shift-Left then Redo, arrows, unchanged Return and Clear")
         try paste(SaveCheck.fixture())
         try click(2, 18)
         try require(value() == "328", "fixture did not enter the sheet")
@@ -485,6 +528,8 @@ enum ToolbarCheck {
         try require(undo.accessibilityIdentifier() == "^14", "sheet history restored")
         print("toolbar · click, Edit and ⌘Z/⇧⌘Z dispatched once, draft took priority")
 
+        try clickBar()
+        try enabled(7, "Save", true)
         // Deliver ⌘S, then press the still-enabled native button before applying
         // its resulting frame. The runtime must reject this stale menuSelect.
         let seq = engine.lastSeq
@@ -540,11 +585,22 @@ enum ToolbarCheck {
             throw SaveCheck.Failure("toolbar Save")
         }
         try require(latest != snapshot, "missing new revision")
+        try clickBar()
+        let pendingCaret = frame.textInput
         try settle([.reply(id: 6, .done)])
+        try require(pendingCaret == frame.textInput && shown("Saved"), "pending acknowledgement lost caret")
+        view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        try settle()
+        try require(shown("Saved") && shown("All changes saved"), "selection dirtied a saved file")
+        try enabled(7, "Save", false)
+        try enabled(8, "Reopen", true)
         try once { try menu("^8") }
         try require(try request(7) == .readFile(path: DemoFile.name), "File Reopen")
         try settle([.reply(id: 7, .bytes(snapshot))])
         try require(value() == "511" && shown("All changes saved"), "File Reopen did not replace cells")
+        try settle([.key(.right, Mods())])
+        try require(try node(2, 19).selected, "reopen left arrows in field")
+        try click(2, 18)
         print("toolbar · ⌘R, toolbar Recheck, toolbar Save and File Reopen")
 
         let defaults = toolbar.itemIdentifiers

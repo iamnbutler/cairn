@@ -226,4 +226,52 @@ def refusedQuiet := send quietRead #[.reply 3 (.bytes .empty)]
 #guard summary reverse == { count := 4, sum := -63, low := some (-18446744073709551616),
                             high := some 18446744073709551617 }
 
+-- A caret or selection is not itself a draft. Reproduce with both history
+-- directions live, then move across dirty, pending, clean and refused states.
+def both := send fresh #[.paste "511", .paste "512", shortcut 'z']
+def pointed := click both editor
+def shiftedLeft := send both #[.key .left { shift := true }]
+def rightCell (rs : Screen) := selection (send rs #[.key .right {}])
+def sameStacks (rs : Screen) : Bool :=
+  rs.app.book == both.app.book && rs.app.doc == both.app.doc && !rs.app.editing &&
+  canUndo rs.app && canRedo rs.app && canClear rs.app && canSave rs.app
+#guard both.app.field.textString == "511" && sameStacks both && sameStacks pointed &&
+  sameStacks shiftedLeft && pointed.app.field.caret == 3 && shiftedLeft.app.field.caret == 2
+#guard (send pointed #[shortcut 'z']).app.book == (update both.app.book .undo).state &&
+  (send shiftedLeft #[shortcut 'z' true]).app.book == (update both.app.book .redo).state
+def caretLeft := send pointed #[.key .left {}]
+#guard sameStacks caretLeft && caretLeft.app.field.caret == 2 && selection caretLeft == [1] &&
+  rightCell caretLeft == [1]
+def submitSame := send caretLeft #[.key .enter {}]
+#guard sameStacks submitSame && rightCell submitSame == [2] &&
+  rightCell (send caretLeft #[.key .escape {}]) == [2] && rightCell (click caretLeft ⟨2, 3⟩) == [4]
+#guard rightCell (command caretLeft clear) == [2] && rightCell (command caretLeft undoRef) == [2] &&
+  rightCell (command caretLeft redoRef) == [2]
+#guard sameStacks (send both #[.insertText "0511", .key .enter {}])
+def composition := send both #[.setMarked "511" 0 3 none]
+#guard composition.app.editing && !canSave composition.app && !canClear composition.app &&
+  !canRedo composition.app && (send composition #[.key .enter {}]).app.doc == both.app.doc
+def draftUndoCaret := click (send both #[.insertText "35", shortcut 'z']) editor
+#guard !draftUndoCaret.app.editing && draftAvailable draftUndoCaret.app 1 &&
+  (send draftUndoCaret #[shortcut 'z' true]).app.field.textString == "35"
+def inFlight := command pointed saveRef
+def during := send inFlight #[.key .left {}]
+def cleanCaret := send during #[.reply 1 .done]
+#guard inFlight.app.doc.pending && during.app.doc == inFlight.app.doc &&
+  during.app.book == both.app.book && cleanCaret.app.field == during.app.field &&
+  cleanCaret.app.canClose && rightCell cleanCaret == [1]
+def cleanClick := click cleanCaret editor
+def cleanShift := send cleanClick #[.key .left { shift := true }]
+#guard [cleanClick, cleanShift, send cleanShift #[.key .enter {}]].all fun rs =>
+  rs.app.doc == cleanCaret.app.doc && rs.app.book == both.app.book &&
+  rs.app.canClose && canReopen rs.app && !canSave rs.app && shows rs "Saved"
+def readCaret := command cleanShift reopenRef
+def refusedCaret := send readCaret #[.reply 2 (.failed .denied "test")]
+#guard refusedCaret.app.field == cleanShift.app.field && rightCell refusedCaret == [1]
+#guard rightCell (send readCaret #[.reply 2 (.bytes (Codec.encode both.app.book.current))]) == [2]
+def pendingDraft := send during #[.insertText "4"]
+def ackDraft := send pendingDraft #[.reply 1 .done]
+#guard ackDraft.app.editing && ackDraft.app.field == pendingDraft.app.field &&
+  !ackDraft.app.canClose && rightCell ackDraft == [1]
+
 end Sheet.Desktop.Tests.Save
