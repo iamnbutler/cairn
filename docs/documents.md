@@ -62,6 +62,91 @@ The handler receives resolved selections, ordinary window input, clocks and
 both final frame events. Held motion and unpressed hover retain their distinct
 v2 spellings, including in surface wrappers.
 
+## Native document windows
+
+For a Mac document app, link the exports above and pass the same `LeanApp`
+to every incarnation through one configuration. In a main-actor entry point
+with `app` and the optional `toolbar` supplied by the executable, use
+
+```swift
+import CairnFrame
+import CairnHost
+import UniformTypeIdentifiers
+
+CairnDocumentApp.main(.init(
+    title: "Editor", size: Size(w: 880, h: 600), app: app,
+    limits: DocumentLimits(file: 524288, recovery: 528384),
+    toolbar: toolbar, contentType: UTType(filenameExtension: "txt"),
+    untitled: "Untitled"))
+```
+
+Omit `toolbar` for an ordinary window and `contentType` for unrestricted
+panels. The app owns type registration. Keep using `CairnApp.main` for
+a single window or a tray app. Its codec, flags, capture and debug socket
+continue to use the original session path.
+
+Each window owns a fresh Engine, DocumentSession, World, image store,
+renderer, view, accessibility mirror, input context, toolbar and sizer.
+Publish exactly one window and at most one menu bar per frame. Use File,
+Edit and View submenus with Lean-authored shortcuts and enabled flags.
+Use the usual toolbar configuration, including its initial display mode
+and stable customization identifier. The document host queues shortcuts
+automatically, even without a toolbar. The main document owns the installed
+menu while a sheet may be key. A retained command from an earlier owner
+is inert, even on returning to that document. Stock Edit actions use
+the responder chain. View keeps the current window's toolbar commands.
+
+The coordinator starts a blank document unless there are launch URLs.
+With no documents left, New, Open and recent items remain available.
+A New or Open issued by Lean gets its terminal result on the **originating**
+session. A file already reserved returns `owned` and the host brings its
+live owner forward when possible. The app must present any errors from
+its own requests. The host reports failures from Finder or Open Recent.
+
+### Installing a file
+
+Open observes a local file off Main. Absence fails with the I/O code for
+a missing file. An existing file, including an empty one, starts a hidden
+session. Lean must eventually decide its bootstrap observation.
+
+- Validate the bytes, request `accept` of that lease, then publish the
+  **returned** generation as the binding. Only then does the host install
+  the window, report `spawned` and add the observed URL to recents.
+- Reject invalid bytes by requesting `release` of the exact observation.
+  Release before installation rejects Open. The hidden session receives
+  the receipt before retirement and the origin receives `failed(.unaccepted)`.
+  A failed initial accept still needs cleanup. Do not offer interactive
+  editing in a hidden session.
+- During deferred validation the session is a pending participant. It
+  cannot consent to Quit. A profile that never accepts or releases can
+  leave the open pending indefinitely. A filename or title alone never
+  installs an open. Arrange validation without a native panel in that child.
+
+New and recovered documents start unbound. Save As stages a separate lease
+and retains the old window identity. Only a successful promotion followed by
+the matching binding changes the represented URL or adds the new recent item.
+All URLs come from the file adapter. Ordinary path-based file requests are
+denied in document mode. Recovery storage and automatic restoration are
+outside this host.
+
+### Offscreen integration
+
+The [child test](../test/document/Windows.swift) uses the same coordinator.
+In a dedicated executable with no live fallback, initialize NSApplication
+with prohibited activation and use `@_spi(Testing) import CairnHost`.
+Create `DocumentCoordinator(offscreen: config, presentation: doubles)` and
+assign it as the application delegate. Implement `DocumentPresentation`
+with private recents and callbacks. Its picker receives nil for Open and
+a name for Save As. Return a dismissal closure from each sheet method.
+Drive `newDocument()`, `open(_:)` or `recover(_:bytes:)`, and pump Main
+with a deadline. A member of `documents` can still be starting. Wait for
+its window before interacting, use `settled` after completing pending
+callbacks, and observe `committed` separately from a frame vote. Drive
+`quit()` through `finished` to release the private board and file owners.
+The coordinator uses real local file I/O, so supply only disposable URLs.
+Offscreen mode disables toolbar persistence, presentation, live devices
+and ordinary request handlers.
+
 ## Swift endpoint
 
 Import `CairnFrame` and `CairnHost`. Construct the usual `LeanApp` with the app's
@@ -200,6 +285,24 @@ others. Recheck if input or membership changed before committing. A window
 vote cannot satisfy application Quit. `DocumentFrame.requestsQuit` turns a
 bare quit effect into a request to start coordination. The embedded Swift
 frame passed to normal effect handling has that effect removed.
+
+In the native host, a new attempt replaces the previous one. A window
+close covers one incarnation. Quit snapshots all installed documents and
+withdraws provisional consent on membership changes. Main verifies the
+exact set and the absence of pending panel, child and file work. It then
+takes the engine admission locks in identity order. Each vote must refer
+to that attempt, incarnation and publication, through its barrier and
+every admitted input. A due wake, in-flight clock, restart or stale vote
+prevents the seal. No engine is stopped until all pass. The host drains
+published UI effects once, closes the windows, waits asynchronously for
+owner cleanup and reissues termination. A terminal fault cancels the
+attempt. Close the stopped window explicitly before retrying Quit.
+
+The owner splits input at 4,095 events plus the clock and subdivides
+further on a byte preflight failure. A single unrepresentable native
+input is refused with feedback and revokes a pending attempt. A malformed
+output after a step is terminal. The file service reserves 4 KiB below
+the envelope ceiling for local names and protocol overhead.
 
 ## Bytes and evidence
 

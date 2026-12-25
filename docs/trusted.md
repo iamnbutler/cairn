@@ -242,7 +242,29 @@ withdrawn panels, block retries after uncertain commits and check all fresh
 scoped votes before closing. The profile assumes trusted in-process producers
 and bounded inputs. Display strings do not grant file authority. The linked
 replay does not establish native picker behavior, OS-level event routing,
-crash recovery, atomic multiwindow shutdown or any application's save policy.
+crash recovery or any application's save policy.
+
+The opt-in [native coordinator](documents.md#native-document-windows) trusts
+AppKit to deliver main-window and key notifications, first-responder input,
+menu validation, sheet replies and termination on Main. It trusts the
+application to decide its initial observation and publish the matching
+accepted lease, and the local adapter to supply the corresponding URL.
+It assumes one coordinator per application, a common linked module and
+one ordinary window per session. Each image budget belongs to that window.
+The host denies legacy path requests in document sessions. This is not
+a sandbox for untrusted Lean code or other effects.
+
+The all-or-none close guarantee is a property of host admission. Main
+owns membership and native work. It holds that set fixed while Engine
+checks every vote and seals under the same locks used by input and wake
+admission. Trust also covers clocks, dispatch FIFO order and completion
+of owner cleanup. Events still outside the host, a process crash, forced
+termination and logout are beyond that guarantee. The opt-in host cancels
+native termination and reissues after commitment. A faulted document needs
+an explicit close. The offscreen child in `make document-check` uses actual
+AppKit windows, synthetic focus notifications and input, private file
+fixtures and panel and recent-item doubles. It tests the commit races
+without displaying panels or exercising a live system Quit.
 
 ## Host (Swift, AppKit): `host/Sources/CairnHost`
 
@@ -316,8 +338,16 @@ See [host.md](host.md) for how each piece works.
 - **Edit menu.** The default Undo, Redo, Cut, Copy, Paste and Select All are always enabled.
   Lean ignores commands that don't apply. In a toolbar window an app command with a matching
   Edit shortcut takes its own enabled flag from the frame.
-- **Paste.** The string read from `NSPasteboard.general` (plain text type) is passed to Lean
-  as is.
+- **Paste.** Native Paste reads plain text from the view's board. When a native Copy
+  or Cut is pending on the same named board, Paste reserves its sequence and the
+  host reads after the writer's published effects have run on Main. A later native
+  writer waits behind that read. The host trusts board names to identify shared
+  contents, AppKit to preserve the captured board and the main run loop to service
+  delivery. An intercepted or no-op writer leaves the actual board authoritative.
+  Other processes can still replace its contents. Raw driver paste events already
+  carry their bytes. Tools must pump Main when exercising native clipboard actions,
+  since a synchronous wait on Main can block the delivery they need. Private-board
+  tests cover crossing windows, interception, restart, board changes and teardown.
 - **Accessibility actions.** AXPress, a checkbox toggle and focusing a text field all become a
   real click at the centre of the node's rect: move, down, up, then the real pointer position
   again. This assumes the node's AX rect is inside its hit region and not covered by another
