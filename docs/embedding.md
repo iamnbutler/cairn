@@ -6,6 +6,9 @@ The session covers one synchronous transition at a time. Lean still owns applica
 behaviour. The host supplies input, decodes frames, schedules clocks, handles effects
 and provides text measurements.
 
+For independent desktop windows of the same linked application, the
+[document session opener](documents.md) selects a separate byte profile.
+
 ## Run the fixture
 
 Run `make embed-c` from the repository root. It runs the [C host](../test/embed/main.c)

@@ -1,5 +1,8 @@
 # Frame and event format: frames v13 and v14, events v2
 
+The opt-in [document profile](documents.md) wraps ordinary records in separate
+CADE and CADF envelopes. The versions below retain their existing readers.
+
 The [embedding session](embedding.md) exchanges two kinds of byte buffer. Text measurement
 uses a separate synchronous callback ([render.md](render.md)).
 

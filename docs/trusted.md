@@ -224,6 +224,26 @@ found the Swift decoder ignoring the reserved flags field (fixed).
   `Cairn.Text.Host.sat` clamps them for measurement (proved: `satU32_eq_host_sat`), so Swift
   paints at the size Lean measured.
 
+### Document sessions
+
+The [document profile](documents.md) also trusts the C mode and incarnation
+checks, Swift byte correspondence and limits in `CairnFrame/Document.swift`,
+and the owning-thread bootstrap and step discipline in
+`CairnHost/DocumentSession.swift`. Lean proves round trips for fitting values
+and that the vote and status project the final state. `make document-check`
+checks compiled parity, mixed input, malformed records and a claims editor
+against private [local files](local-document-files.md).
+
+The coordinator must capture event and panel origins, retire identifiers,
+serialize file completions and generation assignment, retain exact lease
+mappings and deliver one terminal response per issued request. It must
+honor the app's byte budgets, feed back refusals, run effects once, dismiss
+withdrawn panels, block retries after uncertain commits and check all fresh
+scoped votes before closing. The profile assumes trusted in-process producers
+and bounded inputs. Display strings do not grant file authority. The linked
+replay does not establish native picker behavior, OS-level event routing,
+crash recovery, atomic multiwindow shutdown or any application's save policy.
+
 ## Host (Swift, AppKit): `host/Sources/CairnHost`
 
 See [host.md](host.md) for how each piece works.
