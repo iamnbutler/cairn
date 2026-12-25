@@ -682,10 +682,59 @@ private extension Windows {
                 require(d.text == "1274", "fresh explicit retry failed")
             }
         }
+        taintedRange(d)
         d.window.performClose(nil)
         confirm(d)(.discard)
         until("range close") { d.committed }
         print("windows: stale explicit ranges refused in queued and published bursts, fresh retry delivered")
+    }
+
+    static func taintedRange(_ d: DocumentWindow) {
+        let v = d.view, e = d.engine
+        let board = v.pasteboard
+        board.clearContents()
+        board.setString("99", forType: .string)
+        let last = NSRange(location: 3, length: 1)
+        for published in [false, true] {
+            e.send([.selectAll, .insertText("1234"), .key(.home, Mods())])
+            d.settle()
+            func paste() { v.paste(nil) }
+            if published {
+                paste()
+                require(e.wait(through: e.lastSeq) != nil, "paste not published")
+            }
+            let gate = e.reserve(.pointerExit, copy: nil, blocked: true)!
+            if !published { paste() }
+            require(v.textShadow.tainted && !v.textShadow.predicted &&
+                    v.attributedSubstring(forProposedRange: last, actualRange: nil)?.string == "4",
+                    "expected old range before adoption")
+            v.insertText("7", replacementRange: last)
+            d.window.performClose(nil)
+            e.resolve(gate, .pointerExit)
+            d.settle()
+            require(d.text == "991234", "replacement hit the wrong digit after Paste")
+            until("tainted range crossed close") { host.attempt == nil && d.settled }
+
+            v.undo(nil)
+            v.setMarkedText("7", selectedRange: .init(location: 0, length: 0),
+                            replacementRange: .init(location: 5, length: 1))
+            d.settle()
+            require(d.text == "1234" && !v.hasMarkedText(), "stale mark after Undo")
+            e.send([.key(.finish, Mods())])
+            d.settle()
+            v.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+            v.insertText("7", replacementRange: last)
+            d.settle()
+            require(d.text == "123", "stale range after Backspace")
+            v.insertText("7", replacementRange: .init(location: 2, length: 1))
+            d.settle()
+            require(d.text == "127", "fresh retry lost")
+            d.click()
+            v.insertText("8", replacementRange: .init(location: 1, length: 1))
+            d.settle()
+            require(d.text == "187", "caret-only change refused valid range")
+        }
+        print("windows: tainted Paste, Undo and Backspace ranges refused, same-field click and retry preserved")
     }
 
     static func declinedBinding() throws {

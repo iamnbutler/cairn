@@ -16,6 +16,8 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
     var ignoreEdits = false
     var rejectedMark: String?
     var switchOnMark = false
+    var switchOnClick = false
+    private var clicked = false
     var guarded = false
 
     var events: [Event] { lock.withLock { received } }
@@ -44,6 +46,11 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
                     let len = s.unicodeScalars.count
                     marked = len == 0 ? nil : lo..<(lo + len)
                     sel = (lo + Int(a))..<(lo + Int(a + n))
+                case .pointerDown where switchOnClick:
+                    clicked = true
+                    text = Array("ABCD".unicodeScalars)
+                    sel = 4..<4
+                    marked = nil
                 case .unmark: marked = nil
                 default: break
                 }
@@ -56,7 +63,7 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
             var u = String.UnicodeScalarView(); u.append(contentsOf: text)
             var input = textInput(String(u), UInt32(sel.lowerBound), UInt32(sel.upperBound),
                                   marked: marked.map { (UInt32($0.lowerBound), UInt32($0.upperBound)) })
-            if switchOnMark && marked != nil { input.control = .init(claim: 2) }
+            if clicked || (switchOnMark && marked != nil) { input.control = .init(claim: 2) }
             var frame = Frame(size: Size(w: 200, h: 100), draws: [], ax: [], textInput: input, cursor: .text, effects: [])
             if guarded { frame.closeDecision = .accept }
             return frame
@@ -374,5 +381,38 @@ extension HostViewTextInputTests {
         e.send([.insertText("9", replacing: .init(start: 0, end: 1))])
         settle(v)
         #expect(v.textShadow.state?.text == "934")
+    }
+}
+
+extension HostViewTextInputTests {
+    @Test func clickChangesTheTargetOfImplicitTextOnly() {
+        for published in [false, true] {
+            let core = EchoFieldCore()
+            core.switchOnClick = true
+            let v = make(core), e = v.engine
+            let board = NSPasteboard(name: .init("cairn.click." + UUID().uuidString))
+            v.pasteboard = board
+            defer { v.shutDown(); board.releaseGlobally() }
+            e.send([.insertText("1234", replacing: .init(start: 0, end: 3))])
+            settle(v)
+            let gate = published ? nil : e.reserve(.pointerExit, copy: nil, blocked: true)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [],
+                    timestamp: hostNow(), windowNumber: 0, context: nil, eventNumber: 1,
+                    clickCount: 1, pressure: 1)!
+                if type == .leftMouseDown { v.mouseDown(with: event) } else { v.mouseUp(with: event) }
+            }
+            if published { #expect(e.wait(through: e.lastSeq) != nil) }
+            let last = NSRange(location: 3, length: 1)
+            #expect(v.attributedSubstring(forProposedRange: last, actualRange: nil)?.string == "4")
+            v.insertText("7", replacementRange: last)
+            v.insertText("!", replacementRange: .init(location: NSNotFound, length: 0))
+            if let gate { e.resolve(gate, .pointerExit) }
+            settle(v)
+            #expect(v.textShadow.state?.text == "ABCD!")
+            v.insertText("7", replacementRange: last)
+            settle(v)
+            #expect(v.textShadow.state?.text == "ABC7!")
+        }
     }
 }

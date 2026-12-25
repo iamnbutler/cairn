@@ -24,7 +24,7 @@ public struct Published: Sendable {
 /// Consecutive bare hover moves keep the last position unless one ends a press.
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
-    // Only native explicit ranges computed from outstanding predictions
+    // Only native explicit ranges with unacknowledged field changes
     // need a snapshot. The string shares storage with the shadow until
     // AppKit's next edit. No field comparisons under the admission lock.
     private final class RangeBasis {

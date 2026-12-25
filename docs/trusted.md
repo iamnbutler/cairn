@@ -380,16 +380,21 @@ See [host.md](host.md) for how each piece works.
   - line breaks (LF, CR, VT, FF, U+0085, U+2028, U+2029) become spaces, as `Field.clean` makes
     them.
 
-  A native explicit range based on an outstanding prediction retains its field
-  until the engine drains that event. It steps separately against the preceding
+  A native explicit range based on an outstanding prediction or an unapplied
+  edit-capable input (including click, Paste or Undo) retains its field until
+  the engine drains that event. It steps separately against the preceding
   publication. The host checks control, secure mode, exact UTF-8 bytes and absence
   of an intervening restart. Canonically equivalent strings can have different
   scalar indices. A mismatch consumes the sequence without applying the range,
   invalidates pending close and lets the published field reconcile the shadow.
-  This depends on stable field ids. The secure case can compare only the displayed
-  bullets. Many queued explicit replacements can temporarily retain several
-  complete field versions. Raw events and implicit replacements keep their usual
-  routing.
+  This deliberately refuses even an in-bounds range after Backspace changes
+  the bytes. AppKit can retry once the field has been adopted. Apps must reject
+  explicit replacements atomically, including preparatory caret moves. Give
+  distinct editing targets distinct stable control refs. Reusing one ref for
+  different cells with identical bytes makes them indistinguishable. The secure
+  case can compare only the displayed bullets. Many queued explicit replacements
+  can temporarily retain several complete field versions. Raw events and implicit
+  replacements keep their usual routing.
 
   Lean's frame always replaces the copy. Any prediction that disagrees is recorded in
   `HostView.shadowDivergences` for the conformance driver. The default stderr
