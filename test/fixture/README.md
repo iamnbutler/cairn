@@ -31,8 +31,9 @@ What it covers, in one window (lean/Fixture.lean):
   when a reply is lost, with Refresh (^23) fetching each post's count. `cairn fuzz` checks ^22
   (a post at rest shows what the server holds) and ^24 (its count is the server's) against a
   fake server whose replies fail before it acts and are lost after, and whose other accounts
-  like and unlike (lean/Fixture/Fuzz.lean). [Like sensitivity](#like-sensitivity) tests the
-  first press and the lost-reply check against deliberately broken copies of the app;
+  like and unlike (lean/Fixture/Fuzz.lean). [The Like press proof](#the-like-press-proof)
+  covers one dispatch. [Like sensitivity](#like-sensitivity) tests the first press and the
+  lost-reply check against deliberately broken copies of the app;
 - menus (docs/surfaces.md): each item's ⋯ button (`^25#k`, a menu button) and its checkbox's
   secondary click open the item's menu, Mark Done (`^26#k`) and Delete (`^27#k`, greyed until the
   item is done); the app's own menus in the menu bar (^28): Clear Done (^29) in the app menu and a
@@ -55,6 +56,42 @@ the app's window).
 
 Changing the fixture never moves a Cairn claim. Its own ids follow the usual rules all the same:
 `cd lean && lake exe ledger update --scope fixture --root Checks --lock ../claims.lock`.
+
+## The Like press proof
+
+What would still pass if Like dropped its PUT? The generated `like.press.post` of
+[`fixture^21`](lean/Fixture.lean) says the item list and next item id stay the same.
+It sees only the returned state. [Checks/Like.lean](lean/Checks/Like.lean) keeps that
+claim intact and proves more about the pair of state and effects. `make fixture-ledger`
+builds and audits the named theorems through [Checks](lean/Checks.lean).
+
+Start with `app.update s (.press ⟨21, k⟩)`. For any state and `1 ≤ k ≤ Like.posts` (1 to 4),
+`Fixture.Like.press_dispatch` reduces that call to the generated `like.press.emit s k`.
+
+| Theorem in `Fixture.Like` | Additional hypotheses | Result before any reply |
+|---|---|---|
+| `press_shown`, `press_checked` | None | Only k's shown bit flips. The laid-out window contains the keyed control with that new checked bit for any UI, size and metrics. |
+| `press_open` | `Like.Ok s.likes` and k is idle or checking a view | Exactly one PUT. `StartsWrite` spells out the address and body independently of the app's builders. The old `nextReq` maps to a write ticket for k with its sequence incremented. The app advances `nextReq` once and records the new bit in flight. |
+| `press_pending` | k is writing, in doubt or waiting for a retry | Intent toggles. No effects, no new id, the same request map, phase and sequence. |
+
+Why require `Ok`? An open entry must show its last confirmed bit and compare booleans by
+equality. Otherwise the toggle could already equal the server bit and require no write.
+For a reachable state, `likesShowServer.reachableAll s h` supplies `Ok` from ^22.
+
+`Fixture.LikeMutant.dropPut_breaks` uses the [same fault](lean/Fixture/LikeFault.lean)
+as the `drop PUT` row below. On every supported first press the faulty app satisfies
+`like.press.post`. The original satisfies `StartsWrite` and the faulty app fails it.
+To reproduce the proof failure in a scratch lane, change only ^21's `emit` to
+`((likePress s k).1, [])` and run `lake build Checks` from `test/fixture/lean`.
+The old proof compiles. `press_open` would need to equate an empty list with one request.
+Restore the line and rerun.
+
+The proof stops at the app's effects and the control's checked bit. It proves the exact
+map insertion even if an id was reused. Global id freshness, runtime delivery and pixel
+visibility under clipping remain outside it. For refusal and recovery see the
+[reply tests](lean/Fixture/Tests.lean), [optimistic table proofs](../../docs/optimistic.md)
+and the ^22 and ^24 server checks. Agreement of this app with a server for every reply
+history remains open.
 
 ## Like sensitivity
 

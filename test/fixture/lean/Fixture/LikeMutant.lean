@@ -1,4 +1,5 @@
 import Fixture.Fuzz
+import Fixture.LikeFault
 import Cairn.Fuzz.Shrink
 
 /-! # Do the checks catch a broken Like?
@@ -64,17 +65,9 @@ def pressFailures (a : App State) (k : Nat) : IO (List Ran) := do
     failed := (action.claim, "ticket") :: failed
   return failed
 
-/-- Change only the result of a dispatched Like. -/
-def afterPress (change : Nat → State → List Effect → State × List Effect) : App State :=
-  { app with update := fun s a =>
-    let (s', es) := app.update s a
-    match a with
-    | .press ⟨21, k⟩ => change k s' es
-    | _ => (s', es) }
-
 /-- Fault, sole expected failure, test app. The stale view leaves the model intact. -/
 def twins : List (String × Ran × App State) :=
-  [("drop PUT", (21, "putCount"), afterPress fun _ s _ => (s, [])),
+  [("drop PUT", (21, "putCount"), dropPut),
    ("duplicate PUT", (21, "putCount"), afterPress fun _ s es => (s, es ++ es)),
    ("misaddress PUT", (21, "put"), afterPress fun k s _ =>
      (s, [.request 0 (Like.writeReq (k % 4 + 1) true)])),
