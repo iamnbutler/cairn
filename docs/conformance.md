@@ -101,6 +101,10 @@ This holds even when a timer failed after the last input was published. The driv
 can still inspect the last applied `frame`, query the host and send `quit`. Direct
 Swift callers can still use `Engine.wait(through:)` to inspect a past publication.
 
+A command or `wait` can fail after Engine accepted the input. **Do not retry
+automatically.** The action may already have run. Once the session ends, unread
+effects and text-shadow divergences may be unavailable.
+
 ### How input arrives
 
 Input is not posted to the window server. The socket builds real `NSEvent`s (mouse events with
