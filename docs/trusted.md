@@ -376,6 +376,13 @@ See [host.md](host.md) for how each piece works.
     synthetic text measurements. It checks restart, buffer copies, rejected frames,
     wrong-thread calls and incompatible modules. It does not establish native text
     fidelity, queue ordering, delivery of requests, or completion of work at shutdown.
+  - [Engine](host.md#engine-lifetime) must stop on the first failure, wake waiters
+    before teardown and close on the Lean thread. `EngineFailureTests` gates a bad
+    read ahead of a queued write and blocks subscription teardown while waiters
+    return. It also checks startup, restart and stop. `Fixture --selftest` exercises
+    C open, step and frame failures and checks that a retained `LeanCore` is closed
+    after Engine termination. Reset prevents late replies, but an already dispatched
+    write can still finish.
   - The Lean thread's 64 MB stack is assumed to be enough for the app's recursion depth.
   - Release builds keep Lean's default panic behaviour, where `panic!` returns a default value
     and execution continues. Debug builds abort on panic.

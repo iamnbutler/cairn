@@ -57,7 +57,8 @@ in flight; both are part of `make check` (`make selftest`). `Fixture --bench` is
 (`make bench`). Binary sizes are `bench/size.md` (`make size`). Each example's self test runs in
 cairn_examples' `make check`.
 
-`AppCore` is the seam: `start(size:scalePercent:)`, `step([Event])`, `frame() -> Frame`.
+`AppCore` provides `start(size:scalePercent:)`, `step([Event])`, `frame() throws -> Frame`
+and `close()`. The default close does nothing.
 `LeanCore` implements it over a `LeanApp`. `CairnFixture` implements it in Swift, as a test
 double for checking IME and accessibility by hand before a Lean app has a text field. It is not
 product code.
@@ -77,7 +78,7 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   target and clamps its offset for each event. The Lean thread drains the queue in one batch
   and publishes one frame for the batch. Each publish is
   a `Published{frame, version, throughSeq, inputTime}`. Other threads read the latest one under
-  a lock and never wait for Lean. `wait(through:)` is for tests only.
+  a lock. Only explicit waits block on Lean. The app waits for the first frame at launch.
 - **Main thread.** A `MainHop` coalesces Lean→main notifications into one hop. The hop runs
   `applyLatestFrame()`, which does four things in order:
   1. runs the effects (`setClipboard` → NSPasteboard, `beep` → NSSound.beep);
@@ -95,6 +96,43 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   initial `start`. The Lean thread appends that frame's effects to a queue when it publishes,
   and the main thread takes the queue (`takeEffects`). Repaints and re-reads of `latest` never
   re-run effects.
+
+### Engine lifetime
+
+An `Engine` starts once. It accepts input and restart requests before `start()` too.
+A healthy `restart` opens a fresh session on the same Lean thread. Each restart separates
+the events before it from those after it, even in one drain. Engine reads the retiring
+batch's frame and the new initial frame before any further step. Only the final frame of
+that restart batch is published and delivers effects. With the clock held and no following
+input, this is the initial frame. Replies and subscription events from the retiring World
+cannot enter behind the restart.
+
+The first failed open, step or frame read ends the Engine, including during startup or a
+restart. Read `engine.failure` from any thread for `SessionFailure.open(status)`,
+`.step(status)` or `.frame` (including decoder rejection). A normal stop leaves it nil.
+The error survives cleanup. To recover, create a **new Engine** with a fresh World and
+core. The [process-wide module and initialization limits](embedding.md#link-and-start)
+still apply.
+
+- A failure stops the clock and wake timer, drops queued input, restarts and untaken
+  effects, and ends publication. `latest` stays at the last good frame, or nil if none
+  decoded. A view can still show the last picture. Engine chooses no error UI or retry.
+- `wait(through:timeout:)` returns the latest frame covering the sequence, including
+  one already published before termination. It returns nil on timeout or as soon as the
+  sequence can no longer publish, even for sequence zero on failed startup. Check
+  `failure` to distinguish a session fault. After failure or stop, a nonempty `send` or
+  a `restart` returns `lastSeq + 1` without advancing `lastSeq`. This number can never
+  succeed. An empty send still returns `lastSeq`.
+- `stop()` is asynchronous, final and safe to repeat. It wakes waiters and prevents
+  further publication. An in-progress core call can finish. A committed frame may
+  finish delivery. The Lean thread calls `close()` even if a client keeps the core,
+  then resets the World outside Engine's lock. Stopping before start opens no session.
+  For tools, `waitUntilStopped(timeout:)` reports whether teardown finished. Wait
+  off the Lean thread and keep callbacks free to return. A timeout cannot interrupt
+  a blocked call. No cleanup is guaranteed if the process exits first.
+- Reset stops subscriptions and drops old replies. It **does not cancel requests**
+  already handed to the World. In particular, a file write can complete after reset
+  or after `waitUntilStopped` succeeds. Effects already taken by the host can also run.
 
 ### Closing the window
 
@@ -142,7 +180,7 @@ transaction-synchronised present that waits with a short timeout would then be a
 The C session copies the encoded events. `LeanCore.frame` decodes the session's bytes
 inside a synchronous read and returns an owned Swift `Frame`. A reader error faults
 the session. `AppCore.start` and `step` cannot throw, so `LeanCore` reports their failures
-at the next `frame`. The engine logs a failed read and keeps its last publication.
+at the next `frame`. See [Engine lifetime](#engine-lifetime) for the terminal error path.
 
 Every app exports `cairn_app_init(w, h, scalePercent)`, `cairn_app_step(state, events :
 ByteArray)` and `cairn_app_frame(state) : ByteArray` ([runtime.md](runtime.md)), with the

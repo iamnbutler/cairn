@@ -50,7 +50,8 @@ milliseconds, with zone zero. Each row names the output to compare.
 
 The test answers the PUT locally. No network request runs. The trace covers the
 synchronous boundary. Swift's `Engine` owns batching, wake timers, publication and
-asynchronous stop. Closing a session has no effect on external work in flight.
+asynchronous stop. See [Engine lifetime](host.md#engine-lifetime) for failure, restart
+and shutdown. Closing a session has no effect on external work in flight.
 
 ## Link and start
 
@@ -96,6 +97,13 @@ violates the owner-thread precondition and traps even in release builds.
 `close()` is safe to repeat, including after a frame error. It clears the session
 and any stored error. Until you call `start` again, `step` does nothing and `frame()`
 throws `CodecError.noState`. A new start creates a fresh session.
+
+`LeanCore` reports a failed open or step on the next `frame()` as
+`SessionFailure.open(status)` or `.step(status)`. Even `CAIRN_BAD_EVENTS`, which C allows
+a caller to correct, ends delivery through this adapter. A failed frame read throws
+`.frame` or, on the rejecting read, the decoder's specific error. Further steps do
+nothing and reads keep failing until close or a fresh start. When Engine owns the
+core, leave all of these calls to its Lean thread, including close.
 
 ## Buffers and errors
 
