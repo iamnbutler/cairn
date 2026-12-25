@@ -27,11 +27,13 @@ structure Model where
   job : Option Snapshot := none
   blocked : Bool := false
   next : UInt64 := 1
+  published : UInt64 := 0
   outbox : List Document.Request := []
   active : Option Attempt := none
   asked : Option Nat := none
   discard : Option Nat := none
   declined : Bool := false
+  tooLarge : Bool := false
   appearing : Nat := 0
   drags : Nat := 0
 
@@ -54,8 +56,31 @@ def save (s : Model) (asNew : Bool) (closing : Option Attempt) : Model :=
     | _, _ => .destination s.binding closing s.name
   enqueue { s with job := some job } cmd
 
+/-- This format has one line. Leave room for the same text in the draw,
+AX node, text input and a possible write. Also bound user-facing metadata. -/
+def lineLimit : Nat := 524288
+
+def displayName (n : String) := if n.utf8ByteSize ≤ 4096 then n else "Untitled"
+
+def proposed (field : Text.Field) (op : TextOp) : Option Text.Field := do
+  match op with
+  | .insert text | .paste text | .setMarked text .. => guard (text.utf8ByteSize ≤ lineLimit)
+  | _ => pure ()
+  let next := (Text.Field.apply op field).1
+  guard (next.textString.utf8ByteSize ≤ lineLimit)
+  return next
+
 def edit (s : Model) (op : TextOp) : Model :=
-  { s with field := (Text.Field.apply op s.field).1, revision := s.revision + 1 }
+  match proposed s.field op with
+  | none => { s with tooLarge := true, declined := true, discard := none, asked := none }
+  | some field =>
+    { s with field, tooLarge := false,
+             revision := if field.text == s.field.text then s.revision else s.revision + 1 }
+
+theorem refused_edit (s : Model) (op : TextOp) (h : proposed s.field op = none) :
+    (edit s op).field = s.field ∧ (edit s op).revision = s.revision ∧
+    (edit s op).tooLarge = true ∧ (edit s op).declined = true ∧ (edit s op).discard = none := by
+  simp only [edit, h, and_self]
 
 place ^9300 editor "Document" where
   does "Edit one line."
@@ -68,8 +93,14 @@ move ^9302 line (s : Model) "Edit" in ^9300 where
   sees "The draft becomes the current revision."
   on edit (op : TextOp)
     apply := edit s op
-    post t := t.revision = s.revision + 1 ∧ t.outbox = s.outbox ∧ t.saved = s.saved
-    sound := by intro s op; exact ⟨rfl,rfl,rfl⟩
+    post t := t.outbox = s.outbox ∧ t.saved = s.saved ∧
+      (t.tooLarge = true → t.field = s.field ∧ t.revision = s.revision)
+    sound := by
+      intro s op
+      unfold apply edit
+      split
+      · exact ⟨rfl, rfl, fun _ => ⟨rfl, rfl⟩⟩
+      · exact ⟨rfl, rfl, by intro h; contradiction⟩
   on submit
     apply := { s with committed := s.revision }
     post t := t.committed = s.revision
@@ -147,7 +178,8 @@ def view (s : Model) (ui : UI) : Node :=
       (some { ref := ⟨9307,0⟩, label := s!"Samples {s.drags}", drag := true }) [],
     .box { width := .fill, height := .fixed 40 }
       (if s.appearing == 0 then none else
-        some { ref := ⟨9306, s.appearing⟩, label := "Late", appear := true }) []]
+        some { ref := ⟨9306, s.appearing⟩, label := "Late", appear := true })
+      (if s.tooLarge then [.text {} "Edit too large"] else [])]
 
 def machine : Machine Model := { init := {}, moves := moves% }
 
@@ -156,23 +188,41 @@ def app : App Model :=
     initEffects := [.setTimer "init" 100], subscriptions := fun _ => [.every 500] }
 
 def parse (b : ByteArray) : Option Text.Field := do
+  guard (b.size ≤ lineLimit)
   let text ← String.fromUTF8? b
   let f := Text.Field.ofString text
   guard (f.textString.toUTF8 == b)
   return f
 
 def seed : Bootstrap → Model
-  | .new n => { name := n }
+  | .new n => { name := displayName n }
   | .open n o =>
     match o.bytes.bind parse with
-    | some field => enqueue { name := n, field, baseline := o.bytes } (.accept o.lease)
+    | some field => enqueue { name := displayName n, field, baseline := o.bytes } (.accept o.lease)
     | none => enqueue { name := "Invalid", blocked := true } (.release o.lease)
   | .recovered _ b =>
     match parse b with
     | some field => { field, revision := 1, committed := 1 }
     | none => { name := "Invalid", blocked := true }
 
+/-- The editor serializes saves. A close-only accept or write still in this
+batch can be withdrawn. Preserve a published job until its terminal reply.
+Promotion finishes a write that has already succeeded. -/
+def withdraw (s : Model) : Model := Id.run do
+  let some job := s.job | return s
+  if job.closing.isNone then return s
+  for r in s.outbox do
+    match r.command with
+    | .destination .. => return { s with job := none }
+    | .accept l | .write l _ =>
+      if r.id > s.published then
+        let t := { s with job := none, outbox := s.outbox.filter (·.id != r.id) }
+        return if job.candidate.isSome then enqueue t (.release l) else t
+    | _ => pure ()
+  return s
+
 def beginClose (s : Model) (a : Option Attempt) : Model :=
+  let s := withdraw s
   let old := s.outbox.filter fun r => r.command.target.attempt.isNone
   let t := { s with active := a, discard := none, declined := false, asked := none, outbox := old }
   match a with
@@ -201,7 +251,7 @@ def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
     | some job =>
       -- This example never overwrites an existing Save As destination.
       if obs.bytes.isSome then enqueue (fail t) (.release obs.lease)
-      else enqueue { t with job := some { job with candidate := some n } } (.accept obs.lease)
+      else enqueue { t with job := some { job with candidate := some (displayName n) } } (.accept obs.lease)
     | none => enqueue (fail t) (.release obs.lease)
   | .file .accept _, .advanced l =>
     match t.job with
@@ -218,6 +268,15 @@ def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
     | some job => finish t job l
     | none => fail t
   | .file .release _, .released => t
+  | .file .release _, .failed _ => fail t true
+  | .file .accept l, .failed _ =>
+    -- An open observation still owns its reservation even after refusal.
+    -- Retain the decoded draft and any intervening edits without a binding.
+    if t.job.isNone then
+      let recovered := { fail t with name := "Untitled", baseline := none,
+                                      revision := max 1 t.revision }
+      enqueue recovered (.release l)
+    else enqueue (fail t) (.release l)
   | _, .failed .uncertain => fail t true
   | .file _ l, .failed _ =>
     if (t.job.bind (·.candidate)).isSome then enqueue (fail t) (.release l) else fail t
@@ -259,7 +318,8 @@ def appInit (w h sc : UInt32) := Runtime.initDocument app {} w h sc
 
 @[export cairn_app_step]
 def appStep (s : Session Model) (events : ByteArray) :=
-  Runtime.stepDocumentBytes app {} profile s events
+  let model := { s.state.app with published := s.world.issued }
+  Runtime.stepDocumentBytes app {} profile { s with state := { s.state with app := model } } events
 
 @[export cairn_app_frame]
 def appFrame (s : Session Model) := Runtime.documentFrameBytes profile s

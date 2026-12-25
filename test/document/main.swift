@@ -341,6 +341,109 @@ func replayLimits() throws {
     print("document-check: independent file and recovery bounds, missing versus empty, invalid UTF-8 and no oversize dispatch")
 }
 
+func publication() throws {
+    let s = DocumentSession(app: app, id: 28, limits: limits)
+    defer { s.close() }
+    let a = only(try start(s, .open("Note", .init(lease: 1, bytes: []))), .accept(1))
+    let w = only(try s.step([a.reply(.advanced(2)), .input(.insertText("v")), .close(win)]),
+                 .confirm(win, name: "Note"))
+    let revoked = try s.step([w.reply(.choice(.save)), .revoke(win)])
+    check(revoked.requests.isEmpty && revoked.vote == nil && revoked.edited, "unissued write escaped")
+    let q = only(try s.step([.close(quit)]), .confirm(quit, name: "Note"))
+    let issued = only(try s.step([q.reply(.choice(.save))]), .write(2, [118]))
+    let done = try s.step([.revoke(quit), issued.reply(.advanced(3))])
+    check(done.vote == nil && !done.edited && done.binding == 3, "published write lost")
+    print("document-check: revoked unissued close write, acknowledged already published write")
+}
+
+func editorBudget() throws {
+    let s = DocumentSession(app: app, id: 25, limits: limits)
+    defer { s.close() }
+    let accept = only(try start(s, .open("Line", .init(lease: 1, bytes: [65]))), .accept(1))
+    _ = try s.step([accept.reply(.advanced(2)), .input(.paste("B")), .close(win)])
+    let ask = only(try s.step([.close(quit)]), .confirm(quit, name: "Line"))
+    check(try s.step([ask.reply(.choice(.discard))]).vote?.decision == .accept, "prime discard")
+    let million = String(repeating: "x", count: 1_000_000)
+    func refused(_ event: DocumentEvent, _ expected: String, line: Int = #line) throws {
+        let f = try s.step([event])
+        check(f.frame.textInput?.text == expected && f.frame.ax.contains { $0.label == "Edit too large" } &&
+              f.vote?.decision != .accept && f.requests.isEmpty && f.edited, "oversize edit committed", line: line)
+    }
+    for _ in 0..<6 { try refused(.input(.insertText(million)), "AB") }
+    try refused(.input(.paste(million)), "AB")
+    try refused(.input(.setMarked(million, selStart: 0, selLen: 0)), "AB")
+    let undo = try s.step([.revoke(quit), .input(.undo)])
+    check(undo.frame.textInput?.text == "A", "refusal changed undo history")
+    let redo = try s.step([.input(.redo)])
+    check(redo.frame.textInput?.text == "AB", "refusal changed redo history")
+
+    let cap = Int(limits.file)
+    let almost = String(repeating: "a", count: cap - 2)
+    let exact = almost + "é"
+    let pasted = try s.step([.input(.selectAll), .input(.paste(almost))])
+    check(pasted.frame.textInput?.text == almost, "within-bound paste")
+    try refused(.input(.insertText("文")), almost)
+    let full = try s.step([.input(.insertText("é"))])
+    check(full.frame.textInput?.text == exact, "exact byte limit refused")
+    try refused(.input(.paste("!")), exact)
+    let w = only(try s.step([enter,save]), .write(2, Array(exact.utf8)))
+    let saved = try s.step([w.reply(.advanced(3))])
+    check(!saved.edited && saved.binding == 3, "exact cap save")
+    let small = only(try s.step([.input(.selectAll), .input(.insertText("ok")), enter, save]),
+                     .write(3, Array("ok".utf8)))
+    check(try !s.step([small.reply(.advanced(4))]).edited, "small save after refusal")
+    let bound = DocumentSession(app: app, id: 26, limits: limits)
+    defer { bound.close() }
+    let opening = try start(bound, .open("Full", .init(lease: 1, bytes: [UInt8](repeating: 97, count: cap))))
+    _ = only(opening, .accept(1))
+    check(opening.frame.textInput?.text.utf8.count == cap, "exact file cap")
+    print("document-check: six 1M edits, paste, IME, discard invalidation, undo/redo, 524288 UTF-8 bytes, smaller save")
+}
+
+func initialFailure() throws {
+    let s = DocumentSession(app: app, id: 27, limits: limits)
+    defer { s.close() }
+    let files = LocalDocumentFiles.shared
+    let owner = files.begin(maxBytes: 8)
+    defer { files.end(owner) }
+    let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let source = root.appendingPathComponent("refused"), target = root.appendingPathComponent("recovered")
+    try Data("ab".utf8).write(to: source, options: .withoutOverwriting)
+    let obs = try files.observe(source, for: owner)
+    let first = try start(s, .open("Refused", .init(lease: 1, bytes: obs.bytes)))
+    let accept = only(first, .accept(1))
+    // An oversized reread freezes the observation without retiring it.
+    // The real service now refuses acceptance of the same lease.
+    try Data("zzzzzzzzz".utf8).write(to: source)
+    do {
+        _ = try files.reread(obs.lease, for: owner)
+        check(false, "read oversized file")
+    } catch LocalDocumentFiles.Failure.tooLarge {}
+    do {
+        _ = try files.accept(obs.lease, for: owner)
+        check(false, "accepted blocked observation")
+    } catch LocalDocumentFiles.Failure.unaccepted {}
+    let failed = try s.step([accept.reply(.failed(.unaccepted)), .input(.insertText("c")), press(9304)])
+    let drop = only(failed, .release(1))
+    check(failed.binding == nil && failed.edited && failed.frame.textInput?.text == "abc", "failed initial accept")
+    try files.release(obs.lease, for: owner)
+    let picker = only(try s.step([drop.reply(.released), press(9304)]),
+                      .destination(current: nil, attempt: nil, suggestion: "Untitled"))
+    let fresh = try files.stage(target, for: owner, replacing: nil)
+    let a = only(try s.step([picker.reply(.staged("Recovered", .init(lease: 2, bytes: fresh.bytes)))]), .accept(2))
+    let ready = try files.accept(fresh.lease, for: owner)
+    let w = only(try s.step([a.reply(.advanced(3))]), .write(3, Array("abc".utf8)))
+    guard case let .write(_, bytes) = w.command else { exit(1) }
+    let written = try files.write(bytes, to: ready, for: owner)
+    let promote = only(try s.step([w.reply(.advanced(4))]), .promote(4))
+    _ = try files.promote(written, for: owner)
+    let done = try s.step([promote.reply(.advanced(5))])
+    let old = try Data(contentsOf: source), new = try Data(contentsOf: target)
+    check(old == Data("zzzzzzzzz".utf8) && new == Data("abc".utf8) && done.binding == 5 && !done.edited,
+          "recovered binding")
+    print("document-check: initial accept failed, exact reservation released, original preserved and Save As succeeded")
+}
+
 func run() throws {
     let s = DocumentSession(app: app, id: 11, limits: limits)
     defer { s.close() }
@@ -356,6 +459,9 @@ func run() throws {
     try replayFiles()
     try replayHover()
     try replayLimits()
+    try initialFailure()
+    try publication()
+    try editorBudget()
 }
 
 let worker = Thread {

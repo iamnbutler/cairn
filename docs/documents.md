@@ -43,6 +43,9 @@ The [single-line example](../lean/Cairn/DocumentTest.lean) uses
   earlier entries. Remove withdrawn panel intents on replacement or revoke.
   Keep issued file jobs. The document World publishes only fresh ids in order,
   stores the corresponding keys and consumes each valid response once.
+  Order is a precondition. With ids `[2, 1]`, World issues 2, then skips 1
+  as old. It cannot distinguish that mistake from repetition of an old entry.
+  Keep one increasing sequence across all commands, including panel requests.
 - `decideClose : S → Attempt → CloseDecision` computes the current vote. It and
   `present` see the same state as the renderer, after both appearance passes.
   A vote exists only for World's current attempt. Tie any consent to the
@@ -135,6 +138,10 @@ cannot confer authority. Never wrap or reuse any counter.
    Release only an exact live reservation. An uncertain commit blocks retry.
    Map owned(owner) to the owner's session number and preserve every other
    failure, including signed I/O codes (`unsafe` is `unsafeFile` in Lean).
+   If the initial accept fails, the observation can still hold a reservation.
+   The example keeps the draft dirty and untitled, requests release of that
+   exact lease and waits for success before offering another destination.
+   A failed release blocks further saves until teardown.
 4. On teardown stop admission, drain outstanding work, deliver terminal results,
    end the owner off the main thread and retire the table.
 
@@ -151,9 +158,20 @@ on the originating stream, alongside the other completions. Never run such a
 write. Validate the app's encoded size in Lean before requesting it too.
 
 The transport ceiling is 16 MiB per envelope and 4,096 events or requests.
-Leave space for the rendered frame and metadata. Envelope overflow is a
-protocol error. Keep pending inputs and edits intact, split batches only at
-valid boundaries and never infer consent from a failed step.
+Oversized input is refused before stepping. **Oversized output is fatal to
+the session.** Lean has already transitioned when the reader faults. There
+is no rollback, access to that draft or opportunity to return a typed refusal
+at that point. Never infer consent from a failed step.
+
+Bound all projected data in Lean before committing changes. Include repeated
+text in drawing, accessibility and text input, command payloads, ordinary
+effects, subscriptions, titles and other metadata. Budget for the aggregate
+over a batch as well as the largest individual edit. The single-line example
+limits text to 524,288 UTF-8 bytes and display names to 4,096 bytes. It checks
+both incoming edits and the resulting field. Refusal preserves text, history,
+revision and queued work, invalidates previous consent and shows “Edit too
+large”. The adapter's separate per-file refusal still applies when the host
+selects a smaller limit.
 
 ## Close coordination
 
@@ -166,6 +184,14 @@ World delivers a late successful stage for a withdrawn attempt solely as
 `.abandoned lease`. Lean requests release of that exact candidate. Late
 confirmation choices cannot authorize a save or discard. A write already
 issued remains a file operation and its terminal result must still reach Lean.
+
+File commands carry no close consent. The application must withdraw a
+close-only write that is **still unissued** if a revoke or replacement follows
+the Save answer in the very same batch. The example copies `s.world.issued`
+into its model at batch entry. Its `withdraw` removes an unpublished close
+write or accept and releases any candidate. An id at or below the previous
+publication boundary stays pending until delivery. Promotion for a successful
+write can still finish, with no authority to close on an obsolete attempt.
 
 The coordinator drains ordered input and requires a fresh vote for the
 current attempt from every participating session before committing Quit.
