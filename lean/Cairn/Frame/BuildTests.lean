@@ -62,6 +62,23 @@ private def paused := ofLaid inactive mark
   let before := ofLaid live tree
   restored.ax == before.ax && restored.draws == before.draws && restored.textInput == before.textInput
 
+-- A mirror paints neither selection nor caret, even on a focused surface.
+-- The actual text, mark, replacement range, AX focus and geometry survive.
+private def mirror (showSelection selected : Bool) : Laid :=
+  .field ⟨10, 40, 200, 24⟩ win {} {} field
+    { text := "héllo", caret := 5, anchor := if selected then 2 else 5,
+      marked := some (2, 5), paintSelection := showSelection }
+    ⟨14, 57⟩ caret (if selected then [⟨24, 44, 20, 16⟩] else [])
+#guard [true, false].all fun selected =>
+  let before := ofLaid live (mirror true selected)
+  let passive := ofLaid live (mirror false selected)
+  let other := ofLaid inactive (mirror false selected)
+  let decoration := if selected then blue else bar
+  before.draws.contains decoration && !passive.draws.contains decoration &&
+    passive.draws == other.draws && !other.draws.contains muted &&
+    passive.ax == before.ax && passive.textInput == before.textInput &&
+    passive.textInput.any fun t => t.caret == caret && t.marked == some (2, 5)
+
 end Frame.Examples
 
 

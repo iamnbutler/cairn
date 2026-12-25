@@ -142,6 +142,11 @@ matters later, the host can send boundaries the way it sends text metrics, as an
 placeholder and focus. Layout places the caret and selection from `TextMetrics.offsets`; the
 indices it receives are in bounds (`view_wf`) and the text has no newline (`view_no_newline`).
 
+`FieldView.paintSelection` defaults to true. A passive copy of a field can set
+it to false to hide the selection highlight and caret while the user edits
+elsewhere. The field still reports its real text, selection, caret geometry
+and marked range. Layout, focus routing and accessibility are unchanged.
+
 ## Secure fields
 
 A password field is a `Text.SecureField` (`lean/Cairn/Text/Field.lean`): a `Field` wrapped, not

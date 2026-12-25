@@ -130,11 +130,11 @@ def halfAlpha (c : Color) : Color := { c with a := c.a / 2 }
 /-- What a field paints inside its clip. -/
 def fieldDraws (focus : Option ControlRef) (ts : TextStyle) (c : Control) (v : FieldView)
     (origin : Point) (caret : Rect) (sel : List Rect) : List Draw :=
-  sel.map (fun s => .rect s (some (if focus == some c.ref then selectionColor else inactiveSelectionColor)) 0 none) ++
+  (if v.paintSelection then sel else []).map (fun s => .rect s (some (if focus == some c.ref then selectionColor else inactiveSelectionColor)) 0 none) ++
     (if v.text.isEmpty then
       (if v.placeholder.isEmpty then [] else [.text origin ts.font (halfAlpha ts.color) v.placeholder])
     else [.text origin ts.font ts.color v.text]) ++
-    (if focus == some c.ref && v.anchor == v.caret then [.rect caret (some ts.color) 0 none] else [])
+    (if v.paintSelection && focus == some c.ref && v.anchor == v.caret then [.rect caret (some ts.color) 0 none] else [])
 
 mutual
 /-- Draw commands for a laid tree, back to front. -/

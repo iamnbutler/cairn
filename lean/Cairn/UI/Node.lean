@@ -290,6 +290,9 @@ structure FieldView where
   marks it so the accessibility mirror shows an `AXSecureTextField` with no value and the host
   turns on secure event input while it has focus (docs/text.md, "Secure fields"). -/
   secure : Bool := false
+  /-- A passive mirror can omit the caret and selection highlight. Layout,
+  accessibility, focus and text input still use the actual field state. -/
+  paintSelection : Bool := true
 deriving Repr, BEq, Inhabited
 
 /-- Which lines a wrapped text keeps when it has more than `maxLines`: the first ones, or the
