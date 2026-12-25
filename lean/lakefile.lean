@@ -154,18 +154,19 @@ open Lean System
 
 /-- Build the Lean artifacts of *all* libraries and executables. Get the module list from
 Lake's globs and import graph, never from the contents of a warm build directory. -/
-def buildModules (ws : Workspace) : IO (Array Lake.Module) := do
+def buildModules (ws : Workspace) : IO (Array (Lake.Module × ModuleOutputArtifacts)) := do
   let mut roots := ws.root.leanExes.map (·.root)
   for lib in ws.root.leanLibs do
     roots := roots ++ (← lib.getModuleArray)
   ws.runBuild (cfg := {verbosity := .quiet, outLv := .error}) do
     let mut mods := OrdModuleSet.empty
-    let mut jobs := Job.nil
     for m in roots do
       mods := mods.insert m
       mods := mods.appendArray (← (← m.transImports.fetch).await)
-      jobs := jobs.mix (← m.leanArts.fetch)
-    return jobs.map fun _ => mods.toArray.filter (·.pkg.keyName == ws.root.keyName)
+    let localMods := mods.toArray.filter (·.pkg.keyName == ws.root.keyName)
+    let jobs ← localMods.mapM fun m => do
+      return (← m.leanArts.fetch).map fun arts => (m, arts)
+    return Job.collectArray jobs
 
 /-- Compare paths as well as names. A module in a dependency or another source tree
 cannot stand in for this file. -/
@@ -187,13 +188,30 @@ def checkSources (ws : Workspace) (dirs : List FilePath) (mods : Array Lake.Modu
     throw <| IO.userError s!"not built: {name} ({file})"
   if mods.isEmpty then throw <| IO.userError "empty package"
 
-/-- leanchecker takes module prefixes. Confirm that it actually replayed every input. -/
-def replayModules (ws : Workspace) (mods : Array Lake.Module) : IO Unit := do
+/-- leanchecker scans every object under each prefix, including deleted modules. When
+Lake has left old objects behind, substitute a temporary tree of just this build's outputs.
+Keep dependencies on the search path. Symlinks would resolve back outside the tree. -/
+def withReplayPath (ws : Workspace) (built : Array (Lake.Module × ModuleOutputArtifacts))
+    (run : Lean.SearchPath → IO Unit) : IO Unit := do
+  let dir := ws.root.leanLibDir
+  let live := built.map (·.1.oleanFile)
+  if (← Lean.SearchPath.findAllWithExt [dir] "olean").all live.contains then
+    return ← run ws.leanPath
+  IO.FS.withTempDir fun tmp => do
+    for (m, arts) in built do
+      IO.FS.createDirAll (m.filePath tmp "olean").parent.get!
+      for art in [some arts.olean, arts.oleanServer?, arts.oleanPrivate?, arts.irSig?, arts.ir?].reduceOption do
+        copyFile art.path (m.filePath tmp art.ext)
+    run (ws.leanPath.map fun path => if path == dir then tmp else path)
+
+/-- Confirm that the kernel replay actually reached every input. -/
+def replayModules (ws : Workspace) (mods : Array Lake.Module) (search : Lean.SearchPath) : IO Unit := do
   let roots := (mods.map (·.name.getRoot.toString)).toList.eraseDups.toArray
   -- Bound memory use. Each replay worker imports a module's entire environment.
   let output ← IO.Process.run {
     cmd := "leanchecker", args := #["-v"] ++ roots
-    env := ws.augmentedEnvVars ++ #[("LEAN_NUM_THREADS", some "4")]}
+    env := ws.augmentedEnvVars.filter (·.1 != "LEAN_PATH") ++
+      #[("LEAN_PATH", some search.toString), ("LEAN_NUM_THREADS", some "4")]}
   let lines := output.splitOn "\n"
   for m in mods do
     unless lines.contains s!"replaying {m.name}" do
@@ -207,7 +225,8 @@ script verify args do
   let some exe := (ws.findPackageByName? `cairn).bind (·.findLeanExe? `audit)
     | throw <| IO.userError "missing cairn/audit"
   let audit ← ws.runBuild exe.fetch
-  let mods ← Verification.buildModules ws
+  let built ← Verification.buildModules ws
+  let mods := built.map Prod.fst
   Verification.checkSources ws ("." :: args.map System.FilePath.mk) mods
   let roots := ws.root.leanExes.map (·.root.name)
   let (exes, libs) := mods.partition (fun m => roots.contains m.name)
@@ -217,6 +236,6 @@ script verify args do
       cmd := audit.toString, env := ws.augmentedEnvVars
       args := #["--verify-modules"] ++ group.map (·.name.toString) }
     IO.print report
-  Verification.replayModules ws mods
+  Verification.withReplayPath ws built (Verification.replayModules ws mods)
   IO.println s!"verify {ws.root.prettyName}: audited and replayed {mods.size} modules"
   return 0

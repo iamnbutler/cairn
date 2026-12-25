@@ -45,7 +45,7 @@ verify: export LAKE_ARTIFACT_CACHE = false
 verify: audit-tool
 	cd lean && lake run cairn/verify ../tools/conformance/lean
 	@set -e; for pkg in $(VERIFY_PACKAGES); do (cd "$$pkg" && lake run cairn/verify); done
-	python3 tools/verify/test.py
+	python3 tools/verify/test.py lean $(VERIFY_PACKAGES)
 
 # Keep Lake's independent default-target export and kernel checks as well.
 kernel: verify

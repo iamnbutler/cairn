@@ -68,7 +68,9 @@ From [research/lean/](research/lean/), measured on our toolchain:
 
 `make check` runs `make kernel`, including `make verify`. The gate covers the framework
 (`lean/` and `tools/conformance/lean/`), fixture (`test/fixture/lean/`, including `Checks/`),
-both `test/fuzz-scope/` packages and `test/sheet/lean/`.
+both `test/fuzz-scope/` packages and `test/sheet/lean/`. Add new packages to `VERIFY_PACKAGES`
+in the Makefile. The regression checks that list against tracked and non-ignored untracked
+`lakefile.lean` and `lakefile.toml` files outside `research/` (build directories are ignored).
 
 - Compare every `.lean` path except the package lakefile and `.lake/` outputs with Lake's
   library globs, executable roots and their local imports. Build their Lean artifacts, including
@@ -78,9 +80,10 @@ both `test/fuzz-scope/` packages and `test/sheet/lean/`.
   `lake exe audit [--json PATH] [Module…]` still reports non-internal theorems and axioms
   in the selected import closure under `Cairn` and the roots' first name components.
 - Run the pinned `leanchecker` on the compiled modules, including private data, and verify
-  each module appears in the replay. Matching module prefixes can also replay stale objects.
-  Lean's replay skips unsafe and partial constants.
-  The existing `lake check` default-target exports remain separate checks.
+  each module appears in the replay. If the package still has objects for deleted modules,
+  replay reads a temporary copy of the current outputs with dependencies available as usual.
+  Lean's replay skips unsafe and partial constants. The existing `lake check` default-target
+  exports remain separate checks.
 
 Anonymous `example` commands elaborate during the build but leave no persistent theorem for
 either pass. Use a named theorem for evidence. The proof primer also makes warnings errors
