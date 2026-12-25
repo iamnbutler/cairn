@@ -33,24 +33,24 @@ move ^16 selectCell (s : Model) (k : Nat) "Select or edit cells" in ^1 where
   sees "A valid entry commits first. Invalid entries stay editable. A drag retains its starting corner."
   enabled := (position k).any (fun p => !inlineAt s p)
   on press
-    emit := (choose s k false, [.focus editor])
+    emit := focusEditor (choose s k false)
     post t := ∀ p, position k = some p → picked s t p p
     sound := by intro s k _; exact choose_selects s k false
   on doublePress
-    emit := (choose s k true, [.focus editor])
+    emit := focusEditor (choose s k true)
     post t := ∀ p, position k = some p → picked s t p p ∧ ((submit s).editing = false → t.inCell = true)
     sound := by
       intro s k _ p hp
       refine ⟨choose_selects s k true p hp, ?_⟩
       intro h
-      simp only [emit, choose, hp, selectRange, h, Bool.false_eq_true, ↓reduceIte]
+      simp only [emit, focusEditor, choose, hp, selectRange, h, Bool.false_eq_true, ↓reduceIte]
       rfl
   on drag (d : Drag)
-    emit := (rangeDrag s k d, [.focus editor])
+    emit := focusEditor (rangeDrag s k d)
     post t := ∀ a i f, position k = some a → d.hit = some ⟨16, i⟩ → position i = some f → picked s t a f
     sound := by
       intro s k d _ a i f ha h hf
-      simp only [emit, rangeDrag, ha, h, hf, Option.getD_some]
+      simp only [emit, focusEditor, rangeDrag, ha, h, hf, Option.getD_some]
       exact picked_range s a f
 
 /-- State the contract at the raw text boundary, including malformed and overflowing
@@ -104,13 +104,13 @@ theorem input_only (s : Model) (op : TextOp) (field : actionFor s op = none) :
   · exact ⟨rfl, rfl⟩
   · split <;> exact ⟨rfl, rfl⟩
 
-theorem draft_preserves_document (s : Model) (k : Nat) (op : TextOp)
+theorem draft_preserves_document (s : Model) (op : TextOp)
     (text : textOperation s op = true) (field : actionFor s op = none) :
-    sameDocument s (fieldInput s k op).1 := by
+    sameDocument s (fieldInput s op).1 := by
   have kept := input_only s op field
   cases op <;> simp only [textOperation] at text <;>
     simp only [fieldInput, direction, worksheetInput, text, ↓reduceIte,
-      Bool.not_true, Bool.false_eq_true, ite_self]
+      Bool.not_true, Bool.false_eq_true]
   all_goals first
     | exact kept
     | split
@@ -122,21 +122,21 @@ theorem draft_preserves_document (s : Model) (k : Nat) (op : TextOp)
 move ^17 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 where
   does "Type a whole number in the cell or entry bar. Paste into the grid to write a rectangle."
   sees "A grid paste writes numbers and blanks in one step. Rejections retain the original values."
-  enabled := k == 0 || (k == 1 && s.inCell)
+  enabled := k == (editor s).key || (k == (mirrorBar s).key && s.inCell)
   on edit (op : TextOp)
-    emit := fieldInput s k op
-    post t := (k = 0 → s.inField = false → ∀ text, op = .paste text → pasteResult s t text) ∧
-      (op = .paste "" → k = 0 → t = s)
+    emit := followEditor s (fieldInput s op)
+    post t := (s.inField = false → ∀ text, op = .paste text → pasteResult s t text) ∧
+      (op = .paste "" → t = s)
     sound := by
       intro s k op _
       constructor
-      · intro hk h text he
-        subst k op
-        simp only [emit, fieldInput, direction, worksheetInput, h, Bool.not_false, ↓reduceIte, show (0 == 1) = false by rfl, Bool.false_eq_true]
+      · intro h text he
+        subst op
+        simp only [emit, followEditor, fieldInput, direction, worksheetInput, h, Bool.not_false, ↓reduceIte]
         split
         · next empty => simp only [pasteResult, empty, ↓reduceIte]
         · exact grid_paste s text
-      · intro he hk; subst k op; rfl
+      · intro he; subst op; rfl
   on submit
     apply := submit s
     post t := s.editing = true →
@@ -173,7 +173,7 @@ move ^14 undoWrite (s : Model) "Undo a write" in ^1 where
   sees "The previous values and selection return. Redo can restore the whole sheet."
   enabled := canUndo s
   on press
-    emit := (perform s .undo, [.focus editor])
+    emit := focusEditor (perform s .undo)
     post t := t.book.current :: t.book.past = s.book.past ∧ (update t.book .redo).state = s.book
     sound := by
       intro s h
@@ -189,7 +189,7 @@ move ^15 redoWrite (s : Model) "Redo a write" in ^1 where
   sees "The values and selection from the next snapshot return."
   enabled := canRedo s
   on press
-    emit := (perform s .redo, [.focus editor])
+    emit := focusEditor (perform s .redo)
     post t := t.book.current :: t.book.future = s.book.future ∧ t.book.past = s.book.current :: s.book.past
     sound := by
       intro s h
@@ -205,7 +205,7 @@ move ^7 saveWorksheet (s : Model) "Save the worksheet" in ^1 where
   sees "The request records the current revision and selection. The sheet stays editable."
   enabled := canSave s
   on press
-    emit := let (t, es) := saveFile s; (t, .focus editor :: es)
+    emit := let (t, es) := saveFile s; (t, .focus (editor s) :: es)
     post t := t.book = s.book ∧ t.nextReq = s.nextReq + 1 ∧
       t.doc = ((snapshot s).save Codec.encode s.nextReq).1
     sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
@@ -215,7 +215,7 @@ move ^8 reopenWorksheet (s : Model) "Reopen the worksheet" in ^1 where
   sees "Wait for the file without changing the current sheet."
   enabled := canReopen s
   on press
-    emit := let (t, es) := readFile s; (t, .focus editor :: es)
+    emit := let (t, es) := readFile s; (t, .focus (editor s) :: es)
     post t := t.book = s.book ∧ t.reading = some s.nextReq ∧ t.nextReq = s.nextReq + 1
     sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
 
@@ -260,7 +260,7 @@ move ^23 draftHistory (s : Model) (k : Nat) "Undo or redo the shared draft" in ^
   sees "Only the draft changes. The worksheet and its history stay intact."
   enabled := draftAvailable s k
   on press
-    emit := let (t, es) := input s (draftOp k); (t, .focus editor :: es)
+    emit := let (t, es) := input s (draftOp k); (t, .focus (editor s) :: es)
     post t := t = (input s (draftOp k)).1 ∧ t.book = s.book
     sound := by intro s k h; exact ⟨rfl, draft_only s k h⟩
 
@@ -268,7 +268,7 @@ move ^11 toggleInspector (s : Model) "Show or hide the inspector" in ^9 where
   does "Toggle the inspector from View or the window toolbar."
   sees "Only the inspector visibility changes. The entry field receives focus."
   on press
-    emit := ({ s with inspector := !s.inspector }, [.focus editor])
+    emit := ({ s with inspector := !s.inspector }, [.focus (editor s)])
     post t := t = { s with inspector := !s.inspector }
     sound := by intro s; rfl
 
@@ -293,7 +293,7 @@ move ^13 clearContents (s : Model) "Clear contents" in ^9 where
   sees "Selected cells become blank. The range stays selected and Undo restores its values."
   enabled := canClear s
   on press
-    emit := (clearCells s, [.focus editor])
+    emit := (clearCells s, [.focus (editor s)])
     post t := (∀ p, t.book.current.get p =
         if s.book.current.selection.contains p then none else s.book.current.get p) ∧
       t.book.current.selection = s.book.current.selection ∧
@@ -347,19 +347,19 @@ move ^20 selectHeader (s : Model) (k : Nat) "Select rows or columns" in ^1 where
   sees "Select complete rows or columns, bounded by the sheet."
   enabled := k < colCount + rowCount
   on press
-    emit := (chooseHeader s k none, [.focus editor])
+    emit := focusEditor (chooseHeader s k none)
     post t := ∀ sel, headerSelection k none = some sel → picked s t sel.anchor sel.focus
     sound := by
       intro s k _ sel h
-      simp only [emit, chooseHeader, Option.bind_none, h]
+      simp only [emit, focusEditor, chooseHeader, Option.bind_none, h]
       exact picked_range _ _ _
   on drag (d : Drag)
-    emit := (chooseHeader s k d.hit, [.focus editor])
+    emit := focusEditor (chooseHeader s k d.hit)
     post t := ∀ i p sel, d.hit = some ⟨16, i⟩ → position i = some p →
       headerSelection k (some p) = some sel → picked s t sel.anchor sel.focus
     sound := by
       intro s k d _ i p sel h hp hs
-      simp only [emit, chooseHeader, h, Option.bind_some, BEq.rfl, ↓reduceIte, hp, hs]
+      simp only [emit, focusEditor, chooseHeader, h, Option.bind_some, BEq.rfl, ↓reduceIte, hp, hs]
       exact picked_range _ _ _
 
 move ^21 rowSize (s : Model) "Toggle large rows" in ^9 where
@@ -474,7 +474,7 @@ theorem receive_bound (s : Model) (m : Msg) (h : bounded s) :
     bounded (receive s m).1 := by
   cases m with
   | reply id r =>
-    simp only [receive]
+    simp only [receive, followEditor]
     split
     · unfold finishRead
       split
@@ -512,15 +512,13 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
         · exact h
         · exact range_bound _ _ _ h))
     (Move.all_cons (enterValue.preserves _ (fun s k op _ h => by
-        change bounded (fieldInput s k op).1
+        change bounded (fieldInput s op).1
         unfold fieldInput
         split
-        · exact field_bound _ _ h
         · split
-          · split
-            · exact input_bound _ _ h
-            · exact perform_bound _ h
-          · exact field_bound _ _ h)
+          · exact input_bound _ _ h
+          · exact perform_bound _ h
+        · exact field_bound _ _ h)
       (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
     (Move.all_cons (resize.preserves _ (fun s k _ h => by
         change bounded (setWidth s k none)
@@ -564,7 +562,7 @@ def menuBar (s : Model) : List MenuItem :=
         (some { key := .char 'i', mods := { command := true, option := true } }) ] ]
 
 def app : App Model :=
-  { machine.toApp [.window 1 "Untitled" view, .menuBar 9 menuBar] claimInfos (some editor) with
+  { machine.toApp [.window 1 "Untitled" view, .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
     retainField := fun target => target.isNone || target == some gridlinesRef || target == some freezeBox ||
       target.any (fun r => [16, 18, 20].contains r.claim)

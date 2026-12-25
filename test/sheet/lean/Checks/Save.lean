@@ -12,7 +12,7 @@ open Cairn
 theorem save_dispatch (s : Model) (enabled : canSave s = true)
     (fresh : s.doc.nextTicket ≤ s.nextReq) :
     (app.update s (.press saveRef)).2 =
-      [.focus editor, .request s.nextReq (.writeFile s.doc.path (Codec.encode s.book.current))] ∧
+      [.focus (editor s), .request s.nextReq (.writeFile s.doc.path (Codec.encode s.book.current))] ∧
     Codec.decode (Codec.encode s.book.current) = some s.book.current := by
   have route : app.update s (.press saveRef) = saveWorksheet.press.emit s := by
     change (if canSave s then saveWorksheet.press.emit s else (s, [])) = _
@@ -28,7 +28,7 @@ theorem save_dispatch (s : Model) (enabled : canSave s = true)
     rw [DocumentSave.save, dite_eq_left ok]
     exact List.cons_ne_nil _ _
   rw [route]
-  exact ⟨congrArg (List.cons (Effect.focus editor)) (save_roundtrip s sent).1, Codec.decode_encode _⟩
+  exact ⟨congrArg (List.cons (Effect.focus (editor s))) (save_roundtrip s sent).1, Codec.decode_encode _⟩
 
 /-- Undo while a write is pending advances the live revision. Even if all
 cells happen to match an old revision, its success cannot authorize close. -/
@@ -231,7 +231,7 @@ def refusedQuiet := send quietRead #[.reply 3 (.bytes .empty)]
 -- A caret or selection is not itself a draft. Reproduce with both history
 -- directions live, then move across dirty, pending, clean and refused states.
 def both := send fresh #[.paste "511", .paste "512", shortcut 'z']
-def pointed := click both editor
+def pointed := click both (editor both.app)
 def shiftedLeft := send pointed #[.key .left { shift := true }]
 def rightCell (rs : Screen) := selection (send rs #[.key .right {}])
 def sameStacks (rs : Screen) : Bool :=
@@ -253,7 +253,7 @@ def submitSame := send caretLeft #[.key .enter {}]
 def composition := send both #[.setMarked "511" 0 3 none]
 #guard composition.app.editing && !canSave composition.app && !canClear composition.app &&
   !canRedo composition.app && (send composition #[.key .enter {}]).app.doc == both.app.doc
-def draftUndoCaret := click (send both #[.insertText "35", shortcut 'z']) editor
+def draftUndoCaret := click (send both #[.insertText "35", shortcut 'z']) (editor both.app)
 #guard !draftUndoCaret.app.editing && draftAvailable draftUndoCaret.app 1 &&
   (send draftUndoCaret #[shortcut 'z' true]).app.field.textString == "35"
 def inFlight := command pointed saveRef
@@ -262,7 +262,7 @@ def cleanCaret := send during #[.reply 1 .done]
 #guard inFlight.app.doc.pending && during.app.doc == inFlight.app.doc &&
   during.app.book == both.app.book && cleanCaret.app.field == during.app.field &&
   cleanCaret.app.canClose && rightCell cleanCaret == [1]
-def cleanClick := click cleanCaret editor
+def cleanClick := click cleanCaret (editor cleanCaret.app)
 def cleanShift := send cleanClick #[.key .left { shift := true }]
 #guard [cleanClick, cleanShift, send cleanShift #[.key .enter {}]].all fun rs =>
   rs.app.doc == cleanCaret.app.doc && rs.app.book == both.app.book &&
@@ -301,7 +301,7 @@ def roomyType : TextMetrics where
 
 def fitsMinimum (s : Model) : Bool :=
   let size := app.minSize s
-  let l := Layout.layout roomyType size (view s { size, focus := some editor })
+  let l := Layout.layout roomyType size (view s { size, focus := some (editor s) })
   Layout.checkPressable size l && Layout.controlsNonempty l
 
 def largeRange := (send (click fresh ⟨16, 119⟩)

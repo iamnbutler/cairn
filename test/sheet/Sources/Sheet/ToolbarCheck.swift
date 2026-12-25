@@ -122,7 +122,8 @@ enum ToolbarCheck {
         }
         func shown(_ text: String) -> Bool { frame.ax.contains { $0.label == text } }
         func request(_ id: UInt32) throws -> Request {
-            guard frame.effects.count == 2, frame.effects[0] == .focus(.init(claim: 17)),
+            guard let field = frame.textInput?.control, field.claim == 17,
+                  frame.effects.count == 2, frame.effects[0] == .focus(field),
                   case .request(id, let request) = frame.effects[1] else {
                 throw SaveCheck.Failure("expected only request \(id), got \(frame.effects)")
             }
@@ -182,7 +183,7 @@ enum ToolbarCheck {
                         && cells.allSatisfy { $0.rect.w >= 72 && $0.rect.h >= 23 && $0.rect.x >= 0 &&
                             $0.rect.y >= 0 && $0.rect.x + $0.rect.w <= frame.size.w && $0.rect.y + $0.rect.h <= frame.size.h },
                         "clipped grid or wrong AX range")
-            try require(try node(17).label == "Value at D6" && frame.textInput?.text == "145" &&
+            try require(try node(17, 86).label == "Value at D6" && frame.textInput?.text == "145" &&
                         shown("Pasted D6:E7") && (open ? shown("Count") && shown("Sum") && shown("4") &&
                         !shown("Count  4") && !shown("Sum  480") : shown("Count  4") && shown("Sum  480")), "selection and totals")
             try require(shown("Inspector") == open && (lines != nil) == open && (!open ||
@@ -367,7 +368,10 @@ enum ToolbarCheck {
         try paste("512")
         try once { try key("z") }
         func clickBar() throws {
-            let rect = try node(17).rect
+            guard let field = frame.textInput?.control, field.claim == 17 else {
+                throw SaveCheck.Failure("missing entry bar")
+            }
+            let rect = try node(17, field.key).rect
             let local = NSPoint(x: CGFloat(rect.x + rect.w / 2), y: CGFloat(rect.y + rect.h / 2))
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: kind, location: view.convert(local, to: nil),
@@ -534,7 +538,7 @@ enum ToolbarCheck {
                     frame.ax.filter(\.selected).map(\.label) == ["B3"],
                     "stale AX press over draft, selected \(frame.ax.filter(\.selected).map(\.label))")
         print("toolbar · stale checkbox and cell AX presses rejected while closing inspector")
-        try require(try frame.textInput?.text == "67" && !shown("Inspector") && node(17).label == "B3", "lost draft")
+        try require(try frame.textInput?.text == "67" && !shown("Inspector") && node(17, 34).label == "B3", "lost draft")
         try once { try menu("^11") }
         try require(try node(12).checked == false, "draft reset gridlines")
         try require(try element("^12").accessibilityPerformPress(), "fresh AX retry")

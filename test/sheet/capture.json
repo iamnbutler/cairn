@@ -7,10 +7,10 @@
         {"trigger":"edit",   "claim":17,"key":0,"op":{"kind":"insert","text":"360"}},
         {"trigger":"submit", "claim":17,"key":0},
         {"trigger":"press",  "claim":16,"key":44},
-        {"trigger":"edit",   "claim":17,"key":0,"op":{"kind":"paste","text":"145\t69\r\n188\t78\r\n"}},
-        {"trigger":"edit",   "claim":17,"key":0,"op":{"kind":"paste","text":"9\t8\n7"}},
-        {"trigger":"edit",   "claim":17,"key":0,"op":{"kind":"undo"}},
-        {"trigger":"edit",   "claim":17,"key":0,"op":{"kind":"redo"}}
+        {"trigger":"edit",   "claim":17,"key":86,"op":{"kind":"paste","text":"145\t69\r\n188\t78\r\n"}},
+        {"trigger":"edit",   "claim":17,"key":86,"op":{"kind":"paste","text":"9\t8\n7"}},
+        {"trigger":"edit",   "claim":17,"key":86,"op":{"kind":"undo"}},
+        {"trigger":"edit",   "claim":17,"key":86,"op":{"kind":"redo"}}
       ]
     }
   ]

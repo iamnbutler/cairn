@@ -94,6 +94,14 @@ enum GridCheck {
             }
             return n
         }
+        func entry(_ role: UInt32 = 0) throws -> AxNode {
+            let fields = frame.ax.filter { item in
+                guard let ref = item.control else { return false }
+                return ref.claim == 17 && ref.key % 2 == role
+            }
+            guard fields.count == 1 else { throw SaveCheck.Failure("editor role \(role)") }
+            return fields[0]
+        }
         func cell(_ key: UInt32) throws -> AxNode { try node(16, key) }
         func center(_ node: AxNode) -> Point {
             let r = node.rect
@@ -164,7 +172,7 @@ enum GridCheck {
                 let copied = board.string(forType: .string)
                 print("no-gap cut=\(cut) destination=\(value) board=\(copied.debugDescription)")
                 try require(try cell(1).value == (cut ? "" : "67") && value == "67" && copied == "67\n" &&
-                    node(17).label == "C1" && frame.textInput?.text == "8", "clipboard ordering")
+                    entry().label == "C1" && frame.textInput?.text == "8", "clipboard ordering")
                 try settle([.key(.escape, Mods())])
             }
             return
@@ -214,6 +222,89 @@ enum GridCheck {
             try require(frame.size == Size(w: w, h: h), "offscreen window size \(frame.size)")
         }
 
+        if CommandLine.arguments.contains("--editor-identity") {
+            // The old A1 range is legal for B1 and the bytes are identical.
+            // The actual control ref is what distinguishes these targets.
+            let last = NSRange(location: 3, length: 1)
+            func replace(_ value: String, mark: Bool) {
+                if mark {
+                    view.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0), replacementRange: last)
+                } else {
+                    view.insertText(value, replacementRange: last)
+                }
+            }
+            var stale = 0
+            for published in [false, true] {
+                for mark in [false, true] {
+                    try click(cell(1))
+                    try settle([.paste("1234\t1234")])
+                    try click(cell(1))
+                    try settle()
+                    try require(try cell(1).value == "1234" && cell(2).value == "1234" &&
+                        frame.textInput?.control == .init(claim: 17) && frame.textInput?.text == "1234", "A1 basis")
+                    try click(cell(2))
+                    let seq = engine.lastSeq
+                    if published { try require(engine.wait(through: seq) != nil, "pending B1 publication") }
+                    try require((view.shown?.throughSeq ?? 0) < seq, "B1 already adopted")
+                    replace("7", mark: mark)
+                    type("\r", 36)
+                    try settle()
+                    let a = try cell(1).value, b = try cell(2).value
+                    print("unadopted B1", "published", published, "mark", mark, "after Return", a, b)
+                    guard a == "1234", b == "1234", !view.hasMarkedText() else {
+                        stale += 1
+                        continue
+                    }
+                    try selection([10])
+                    try click(cell(2))
+                    try settle()
+                    try require(frame.textInput?.control == .init(claim: 17, key: 2), "B1 identity")
+                    replace("9", mark: mark)
+                    try settle()
+                    try require(frame.textInput?.text == "1239" && view.hasMarkedText() == mark, "fresh correction")
+                    if mark { view.insertText("9", replacementRange: NSRange(location: NSNotFound, length: 0)) }
+                    type("\r", 36)
+                    try settle()
+                    try require(try cell(2).value == "1239" && cell(1).value == "1234", "fresh commit")
+                    try menu("^14")
+                    try settle()
+                    try require(try cell(2).value == "1234" && frame.textInput?.control == .init(claim: 17, key: 2),
+                                "Undo must restore B1 focus")
+                }
+            }
+            try require(stale == 0, "\(stale) stale corrections committed to B1")
+            // Valid predictions at the same editor can build on one another.
+            // Rendering the inline editor must not change B1's primary ref.
+            try click(cell(2), 2)
+            try settle()
+            try require(frame.textInput?.control == .init(claim: 17, key: 2), "inline B1")
+            replace("6", mark: true)
+            replace("8", mark: true)
+            try settle()
+            try require(frame.textInput?.text == "1238" && view.hasMarkedText() &&
+                        frame.textInput?.control == .init(claim: 17, key: 2), "consecutive explicit marks")
+            view.insertText("8", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try click(node(17, 3))
+            try settle()
+            try require(frame.textInput?.text == "1238" && frame.textInput?.control == .init(claim: 17, key: 3),
+                        "B1 entry bar")
+            try click(node(17, 2))
+            try settle()
+            try require(frame.textInput?.control == .init(claim: 17, key: 2), "return to B1")
+            type("\u{1b}", 53)
+            try settle()
+            try click(cell(1))
+            try settle()
+            try click(cell(2))
+            type("9", 25)
+            type("\r", 36)
+            try settle()
+            try require(try cell(1).value == "1234" && cell(2).value == "9", "implicit typing after click")
+            try require(view.shadowDivergences.isEmpty, "unexpected replacement divergence")
+            print("grid · stale insert and mark blocked, fresh explicit and rapid implicit accepted")
+            return
+        }
+
         // The passive value bar reports the real replacement range without
         // drawing text focus. Edit the populated cell, then re-enter the bar.
         func caretPainted() -> Bool {
@@ -233,14 +324,14 @@ enum GridCheck {
         let replacement = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText("７", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
         try settle()
-        try require(try view.hasMarkedText() && node(17, 1).value == "７" && caretPainted(), "live mark")
+        try require(try view.hasMarkedText() && entry(1).value == "７" && caretPainted(), "live mark")
         view.insertText("7", replacementRange: replacement)
         try settle()
         try require(!view.hasMarkedText() && frame.textInput?.text == "7" && caretPainted(), "inline insertion")
         type("\u{1b}", 53)
         try settle()
         try require(try cell(2).value == "456" && highlights() == 0 && !caretPainted(), "reverted passive bar")
-        try click(node(17))
+        try click(entry())
         try settle()
         try require(caretPainted() && frame.textInput?.selection.start == 3, "bar caret")
         type("\u{1b}", 53)
@@ -275,7 +366,7 @@ enum GridCheck {
         for inline in [false, true] {
             try click(cell(10), inline ? 2 : 1)
             try settle()
-            if !inline { try click(node(17)) }
+            if !inline { try click(entry()) }
             view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
             view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
             view.doCommand(by: NSSelectorFromString(inline ? "deleteToBeginningOfLine:" : "deleteToEndOfLine:"))
@@ -301,7 +392,7 @@ enum GridCheck {
         for _ in 0..<2 {
             try menu("^11")
             try settle()
-            try require(try node(17).focused && node(17).label == "B1" && view.hasMarkedText() &&
+            try require(try entry().focused && entry().label == "B1" && view.hasMarkedText() &&
                         frame.textInput?.text == "５", "inspector moved active editor")
         }
         let oversized = String(repeating: "界", count: 342)
@@ -320,12 +411,12 @@ enum GridCheck {
         try require(try view.shadowDivergences.count == 1 && refusal?.throughSeq == refusedSeq &&
                     refusal?.expected?.text == oversized && refusal?.expected?.marked == 0..<342 &&
                     refusal?.actual == prior && view.textShadow.state == prior && view.hasMarkedText() &&
-                    frame.textInput == live && node(17).label == "B1" && node(17).focused,
+                    frame.textInput == live && entry().label == "B1" && entry().focused,
                     "refused IME replacement did not reconcile")
         view.insertText("67", replacementRange: nr)
         type("\u{7f}", 51)
         try settle()
-        try require(try node(17).label == "B1" && frame.textInput?.text == "6", "inline Delete after retry")
+        try require(try entry().label == "B1" && frame.textInput?.text == "6", "inline Delete after retry")
         try menu("^23")
         try settle()
         try menu("^23#1")
@@ -334,7 +425,7 @@ enum GridCheck {
         type("\u{1b}", 53)
         try settle()
         try require(try cell(2).value.isEmpty && cell(2).selected && !view.hasMarkedText(), "Esc after retry")
-        try click(node(17))
+        try click(entry())
         try settle()
         let almost = String(repeating: "4", count: 1023)
         try paste(almost)
@@ -366,7 +457,7 @@ enum GridCheck {
         type("-", 27)
         try click(cell(11))
         try settle()
-        try require(try node(17).label == "B2" && frame.textInput?.text == "-" &&
+        try require(try entry().label == "B2" && frame.textInput?.text == "-" &&
                     has("Enter a whole number, such as 125 or -10."), "invalid click")
         try snapshot("grid-invalid")
         type("2", 19)
@@ -375,7 +466,7 @@ enum GridCheck {
         try require(try cell(10).value == "-2" && cell(11).selected, "invalid retry")
         try click(cell(10), 2)
         try settle()
-        try require(try node(17).label == "B2" && node(17).focused && node(17, 1).value == "-2", "double click")
+        try require(try node(17, 18).label == "B2" && node(17, 18).focused && node(17, 19).value == "-2", "double click")
         view.doCommand(by: #selector(NSResponder.moveRight(_:)))
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
         try settle()
@@ -394,19 +485,19 @@ enum GridCheck {
         try settle()
         try require(frame.textInput?.text == "-2", "field undo")
         try paste("6")
-        try require(try node(17, 1).value == "-6" && frame.textInput?.text == "-6", "editor paste")
-        try click(node(17, 1))
+        try require(try entry(1).value == "-6" && frame.textInput?.text == "-6", "editor paste")
+        try click(entry(1))
         try settle()
-        try require(try node(17, 1).focused && node(17, 1).label == "Value at B2" && node(17).value == "-6" &&
+        try require(try node(17, 19).focused && node(17, 19).label == "Value at B2" && entry().value == "-6" &&
                     frame.textInput?.text == "-6", "bar lost shared draft")
         type("\u{7f}", 51)
         try settle()
-        try require(try node(17).value == "-" && frame.textInput?.text == "-", "bar Delete did not edit text")
+        try require(try entry().value == "-" && frame.textInput?.text == "-", "bar Delete did not edit text")
         try menu("^23")
         try settle()
         try menu("^23#1")
         try settle()
-        try require(try frame.textInput?.text == "-" && node(17, 1).focused, "bar menu history")
+        try require(try frame.textInput?.text == "-" && entry(1).focused, "bar menu history")
         try settle([.key(.escape, Mods())])
         try require(try cell(10).value == "-2", "draft changed B2")
         print("grid · native edit, click veto, Tab, Return, editor clipboard, bar and field history")
@@ -441,10 +532,10 @@ enum GridCheck {
             type("-", 27)
             type(back ? "\u{19}" : "\t", 48, back ? .shift : [])
             try settle()
-            try require(try node(12).focused && node(17).value == "-" && frame.textInput == nil, "boundary Tab")
+            try require(try node(12).focused && entry().value == "-" && frame.textInput == nil, "boundary Tab")
             type("\t", 48)
             try settle()
-            try require(try node(17).focused && node(17).label == (back ? "A1" : "H16") &&
+            try require(try entry().focused && entry().label == (back ? "A1" : "H16") &&
                         frame.textInput?.text == "-", "missing draft after boundary Tab")
             type("\u{1b}", 53)
             try settle()
@@ -461,7 +552,7 @@ enum GridCheck {
         }
         func inspectCaret(_ stage: String, wide: Bool) throws {
             guard let f = frame.textInput else { throw SaveCheck.Failure("missing text input") }
-            let ax = try node(17), clip = ax.rect
+            let ax = try entry(), clip = ax.rect
             let rc = imeRect(view.selectedRange())
             let mark = view.hasMarkedText() ? imeRect(view.markedRange()) : rc
             let ok = f.caret.x >= clip.x && f.caret.x + f.caret.w <= clip.x + clip.w &&
@@ -489,16 +580,16 @@ enum GridCheck {
                 let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
                 return view.characterIndex(for: window.convertPoint(toScreen: view.convert(local, to: nil)))
             }
-            if bar { try click(node(17, 1)) }
+            if bar { try click(entry(1)) }
             for framed in [false, true] {
                 for (from, to) in [(0,0), (1,1), (2,2), (0,2), (2,0)] {
                     view.doCommand(by: pan == 0 ? #selector(NSResponder.moveToEndOfLine(_:)) :
                         #selector(NSResponder.moveToBeginningOfLine(_:)))
                     try settle()
-                    let full = try node(17, bar ? 1 : 0)
+                    let full = try entry(bar ? 1 : 0)
                     let fieldRect = frame.textInput?.rect
                     if pan != 0 { try wheel(wheelPoint, dx: pan, dy: 0) }
-                    let field = try node(17, bar ? 1 : 0), r = field.rect
+                    let field = try entry(bar ? 1 : 0), r = field.rect
                     try require(field.focused && frame.textInput?.text == text &&
                         (pan == 0 || frame.textInput?.rect != fieldRect), "expected focused field or partial pan \(r)")
                     let points = (0...text.count).compactMap { i -> Point? in
@@ -527,7 +618,7 @@ enum GridCheck {
                     mouse(.leftMouseUp, q)
                     try settle()
                     let actual = view.selectedRange()
-                    let revealed = try node(17, bar ? 1 : 0).rect == full.rect && frame.textInput?.rect == fieldRect
+                    let revealed = try entry(bar ? 1 : 0).rect == full.rect && frame.textInput?.rect == fieldRect
                     if framed && from == 1 && pan == 0 {
                         let selected = frame.textInput
                         try paste(nil)
@@ -548,7 +639,7 @@ enum GridCheck {
             }
             // No up. A hover ends the hold. A subsequent drag sample alone
             // must not extend the old selection or move its caret.
-            let target = try node(17, bar ? 1 : 0)
+            let target = try entry(bar ? 1 : 0)
             let mid = center(target), other = at(mid, 16)
             mouse(.leftMouseDown, mid)
             try settle()
@@ -618,10 +709,10 @@ enum GridCheck {
                         "expected a partially visible column \(partial.rect)")
             click(partial, 2)
             try settle()
-            try require(try node(17).label == (left ? "A1" : "B1") && frame.textInput?.text == digits,
+            try require(try entry().label == (left ? "A1" : "B1") && frame.textInput?.text == digits,
                         "double click did not open partial cell")
-            try require(try node(17).rect.x == frame.textInput?.rect.x &&
-                        (left ? node(17).rect.w == 599 : node(17).rect.w == 74), "double-click failed to reveal")
+            try require(try entry().rect.x == frame.textInput?.rect.x &&
+                        (left ? entry().rect.w == 599 : entry().rect.w == 74), "double-click failed to reveal")
             try pressText(digits)
             try pressText(digits, pan: left ? 41 : -30)
             try verifyEditor(wide: left)
@@ -633,7 +724,7 @@ enum GridCheck {
         for text in ["1234567", "-1234567890", digits] {
             try paste(text)
             if text == digits {
-                try click(node(17))
+                try click(entry())
                 try settle()
                 try pressText(text)
                 type("\u{1b}", 53)
@@ -642,7 +733,7 @@ enum GridCheck {
             try click(cell(2), 2)
             try settle()
             if text == "1234567" {
-                let r = try node(17).rect
+                let r = try entry().rect
                 let bounds = imeRect(NSRange(location: 0, length: 7))
                 try require(r.w == 74 && bounds.minX >= CGFloat(r.x + 6) && bounds.maxX <= CGFloat(r.x + r.w - 6),
                             "seven digits scrolled unnecessarily \(bounds)")
@@ -701,7 +792,7 @@ enum GridCheck {
         try require(try cell(1).rect.w == initialWidth + 53 && cell(2).rect.w != initialWidth, "retargeted grip")
         type("7", 26)
         try settle()
-        try require(try node(17).label == "C3" && frame.textInput?.text == "7", "typing directly after resize")
+        try require(try entry().label == "C3" && frame.textInput?.text == "7", "typing directly after resize")
         type("\u{1b}", 53)
         try menu("^11")
         try settle()
@@ -711,7 +802,7 @@ enum GridCheck {
         type("7", 26)
         type("8", 28)
         try settle()
-        try require(try node(17).focused && node(17).label == "C3" && frame.textInput?.text == "78", "lost resize focus")
+        try require(try entry().focused && entry().label == "C3" && frame.textInput?.text == "78", "lost resize focus")
         try snapshot("grid-resized-edit", small: true)
         type("\r", 36)
         try settle()
@@ -912,7 +1003,7 @@ enum GridCheck {
         try settle()
         try click(node(19, 1))
         try settle()
-        try require(try node(19, 1).checked == true && node(17).focused, "freeze checkbox")
+        try require(try node(19, 1).checked == true && entry().focused, "freeze checkbox")
         let first = try cell(1).rect
         let scroll = try center(cell(33))
         try wheel(center(node(12)), dx: 0, dy: 108)
@@ -972,7 +1063,7 @@ enum GridCheck {
         try settle([.windowFocus(true)])
         try click(cell(128), 2)
         try settle()
-        try require(try node(17).label == "H16" && frame.textInput?.rect == h16, "scrolled editor geometry")
+        try require(try node(17, 254).label == "H16" && frame.textInput?.rect == h16, "scrolled editor geometry")
         try snapshot("grid-frozen-editor")
         try settle([.key(.escape, Mods())])
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))

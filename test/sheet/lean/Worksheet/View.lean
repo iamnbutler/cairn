@@ -112,7 +112,7 @@ def feedback (s : Model) : String × Color :=
 /-- The field names the top-left paste origin even for a reversed selection. -/
 def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
   let name := address s.book.current.selection.origin
-  let bar := if s.inCell then mirrorBar else editor
+  let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
   let (message, color) := feedback s
   let detail := if color == red then message else if s.editing then guidance s else ""
@@ -130,7 +130,7 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
         { s.field.view focus with
           preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
           placeholder := "Enter a whole number",
-          paintSelection := s.inField && (!s.inCell || ui.focus == some mirrorBar) } ],
+          paintSelection := s.inField && (!s.inCell || ui.focus == some (mirrorBar s)) } ],
     .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
 
 def gridStroke (ui : UI) := if ui.windowFocused then accent else muted
@@ -159,10 +159,10 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
     .field { width := .fixed width, height := .fill, padding := ⟨0, trailing, 0, 6⟩,
              background := some paper, border := some ⟨2, if s.notice == .invalidEdit then red else stroke⟩ }
       { font := { size := 14, tabular := true }, color := ink }
-      { ref := editor, label := address p, selected := true, role := .textField }
-      { s.field.view (ui.focus == some editor) with
-        preferredScroll := if ui.focus == some editor then s.fieldScroll else 0
-        placeholder := "", paintSelection := ui.focus != some mirrorBar }
+      { ref := editor s, label := address p, selected := true, role := .textField }
+      { s.field.view (ui.focus == some (editor s)) with
+        preferredScroll := if ui.focus == some (editor s) then s.fieldScroll else 0
+        placeholder := "", paintSelection := ui.focus != some (mirrorBar s) }
   else
   let ref := cellRef p
   let value := w.get p

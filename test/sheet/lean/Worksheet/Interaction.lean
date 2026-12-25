@@ -25,15 +25,25 @@ def revealCell (s : Model) (ui : UI) (p : Pos) : UI :=
 inspector keyboard focus. The next Tab returns to the active editor. -/
 def traverseCells (s : Window) (back : Bool) : Window × List Cairn.Action :=
   if s.ui.focus == some gridlinesRef then
-    ({ s with ui.focus := some (if back then freezeBox else editor) }, [])
+    ({ s with ui.focus := some (if back then freezeBox else editor s.app) }, [])
   else if s.ui.focus == some freezeBox then
-    ({ s with ui.focus := some (if back then editor else gridlinesRef) }, [])
+    ({ s with ui.focus := some (if back then editor s.app else gridlinesRef) }, [])
   else
     let k := cellKey s.app.book.current.selection.origin
     let next := if back then k - 1 else k + 1
     if (position next).isSome then (s, [.press ⟨16, next⟩])
     else if s.app.inspector then ({ s with ui.focus := some gridlinesRef }, [])
     else (s, [.press ⟨16, if back then rowCount * colCount else 1⟩])
+
+/-- A document jump expands to ordinary Shift-arrow actions. A reversed
+extension changes the write origin (and thus the next enabled ref) en route. -/
+def extendActions (sel : Selection) : List TextOp → List Cairn.Action
+  | [] => []
+  | op :: rest =>
+    let focus := match direction op with
+      | some (key, _) => arrow sel.focus key
+      | none => sel.focus
+    .edit (editorAt sel.origin) op :: extendActions { sel with focus } rest
 
 /-- A keyboard command or pointer release can settle the current draft. A new
 press or document replacement must never inherit capture from another layout. -/
@@ -47,14 +57,15 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
     ({ s with ui }, [])
   | .key .tab mods => traverseCells s mods.shift
   | .key .enter mods =>
-    if (s.ui.focus != some editor && s.ui.focus != some mirrorBar) || (s.app.inField && (!s.app.editing || sameValue s.app)) then
+    let onField := s.ui.focus == some (editor s.app) || s.ui.focus == some (mirrorBar s.app)
+    if !onField || (s.app.inField && (!s.app.editing || sameValue s.app)) then
       route cfg.metrics s e
     else
       let p := s.app.book.current.selection.origin
       let f := arrow p (if mods.shift then .up else .down)
-      if p == f then (s, [.submit editor]) else (s, [.press (cellRef f)])
+      if p == f then (s, [.submit (editor s.app)]) else (s, [.press (cellRef f)])
   | .key k mods =>
-    if s.ui.focus != some editor || s.app.inField then route cfg.metrics s e else
+    if s.ui.focus != some (editor s.app) || s.app.inField then route cfg.metrics s e else
     -- Resolve grid meaning before lowering to text. In particular, line
     -- deletion would first extend to Home/End and then erase that range.
     match k with
@@ -72,8 +83,10 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
       -- Keep the anchor through both axes of a document jump.
       let dx := (target.col.val : Int) - p.col.val
       let dy := (target.row.val : Int) - p.row.val
-      (s, List.replicate dx.natAbs (.edit editor (if dx < 0 then .moveLeft true else .moveRight true)) ++
-          List.replicate dy.natAbs (.edit editor (if dy < 0 then .moveHome true else .moveEnd true)))
+      let horizontal := if dx < 0 then TextOp.moveLeft true else .moveRight true
+      let vertical := if dy < 0 then TextOp.moveHome true else .moveEnd true
+      (s, extendActions s.app.book.current.selection
+        (List.replicate dx.natAbs horizontal ++ List.replicate dy.natAbs vertical))
     | _ => route cfg.metrics s e
   | _ => route cfg.metrics s e
 
@@ -148,17 +161,17 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   -- The two views share the draft. Keep their refs stable, including while
   -- selecting text in the bar or using a history command there. Once inline
   -- editing ends the primary editor is again the only text field.
-  let bar := r.ui.focus == some mirrorBar
-  let ui := if bar && !t.inCell then { r.ui with focus := some editor, pressed := none } else r.ui
+  let bar := r.ui.focus == some (mirrorBar s.app)
+  let ui := if bar && !t.inCell then { r.ui with focus := some (editor t), pressed := none } else r.ui
   let t := { t with fieldScroll := editorScroll s t ui e }
   let effects := if bar && t.inCell then c.effs.map fun
-      | .focus ref => Effect.focus (if ref == editor then mirrorBar else ref)
+      | .focus ref => Effect.focus (if ref == editor t then mirrorBar t else ref)
       | effect => effect
     else c.effs
   let ui := match e with
     -- Moving the sheet on down would change the index under a held pointer.
     | .pointerUp _ .primary _ | .pointerHover .. =>
-      if t.inCell && (!s.app.inCell || s.ui.pressed == some editor) then
+      if t.inCell && (!s.app.inCell || s.ui.pressed == some (editor s.app)) then
         revealCell t ui t.book.current.selection.origin
       else ui
     | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>

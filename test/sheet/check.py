@@ -30,7 +30,7 @@ def check_audit():
     theorems = report("audit.json")["theorems"]
     for name in ("Sheet.Codec.decode_encode", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
-                 "Sheet.Desktop.Tests.Save.refused_bytes",
+                 "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
                  "Sheet.Desktop.draft_preserves_document", "Sheet.Desktop.grid_paste",
                  "Sheet.Desktop.unchanged_return", "Sheet.Desktop.draft_field_effects",
                  "Sheet.Desktop.refused_candidate", "Sheet.Desktop.draft_path",
@@ -44,7 +44,7 @@ def check_capture():
     require(len(sequences) == 1 and sequences[0]["name"] == "worksheet", "missing worksheet replay")
     steps = sequences[0]["steps"]
     require([step["outcome"] for step in steps] == ["ok"] * 7, f"incomplete worksheet replay {steps}")
-    require([step["ref"] for step in steps] == ["^17", "^17", "^16#44", "^17", "^17", "^17", "^17"],
+    require([step["ref"] for step in steps] == ["^17", "^17", "^16#44", "^17#86", "^17#86", "^17#86", "^17#86"],
             "worksheet replay lost the field or D6 target")
     require([step["step"].get("op", {}).get("kind") for step in steps] ==
             ["insert", None, None, "paste", "paste", "undo", "redo"], "worksheet actions changed")
@@ -61,6 +61,9 @@ def check_capture():
         first = 2 if i == 1 else 1
         require([c["key"] for c in cells] == list(range(first, 129)), "missing or reordered cells")
         require({c["claim"] for c in controls} == {12, 16, 17, 18, 19, 20}, "duplicate commands or missing inspector")
+        keys = [c["key"] for c in controls if c["claim"] == 17]
+        require(sorted(keys) == [[0], [0, 1], [16], [86], [86], [86], [86], [86]][i],
+                "editor identity did not follow the selected cell")
         field = [c["label"] for c in controls if c["claim"] == 17 and c["label"].startswith("Value at ")]
         require(field == ["Value at " + ("A1" if i < 2 else "A2" if i == 2 else "D6")], "entry and selection disagree")
         require([c["label"] for c in cells] == [f"{chr(65 + k % 8)}{k // 8 + 1}" for k in range(first - 1, 128)],

@@ -219,6 +219,15 @@ scalar endpoints before the runtime can clamp it. A range that still fits
 cannot, by itself, identify the draft it came from. After rejection the
 user can retry with a valid range in the published text.
 
+The host can distinguish equal values in different cells by the real
+`ControlRef` on the field. For the one-based cell key `n`, the primary
+`sheet^17` editor key is `2 * (n - 1)`. It stays the same as typing opens
+the inline field. While both fields are visible the bar uses the next odd
+key. Only the current write origin's keys can edit the draft. The theorem
+`editor_identity` proves that equal refs imply equal coordinates and roles.
+This identifies cells within this worksheet. Additional sheets or documents
+in one session need their own identities or a session change.
+
 ## Checks and evidence
 
 The root `make check` includes the worksheet's lint, ledger, axiom audit, kernel
@@ -313,6 +322,13 @@ Paste, another click and typing without intervening frames. It pumps main
 until the final sequence is shown. On the original host at `d444f6d3` this
 separate probe exposes stale board text (9988). The normal gate on that base
 exercises settled Copy, Cut and Paste.
+
+The companion `--grid-check --editor-identity` invocation needs the host's
+explicit replacement guard. It clicks from A1 to B1 with both values set to
+1234, sends an explicit insert or mark before adopting the B1 frame, then
+presses Return. Both cells must retain 1234. It covers both immediate input
+and a published but unapplied frame, a fresh correction, Undo and rapid
+implicit typing. The original host lacks this guard.
 
 Ordinary Cairn.Fuzz runs the standard runtime with move-presence and
 per-direction history-slot checks at seeds 0 and 77. Separately,

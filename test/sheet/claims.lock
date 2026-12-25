@@ -16,7 +16,7 @@
 14	move	active	f5702d0acf93d178	Undo a write
 15	move	active	419352ff3500d86b	Redo a write
 16	move	active	17af1c3e6cb87690	Select or edit cells
-17	move	active	46c2fd7eac5a4268	Edit in place or paste cells
+17	move	active	320089f22dcbb14b	Edit in place or paste cells
 18	move	active	1bd673bc519777e6	Resize a column
 19	move	active	d41d24578987aae7	Freeze or unfreeze the first row
 20	move	active	cdcca99bf036cdcd	Select rows or columns

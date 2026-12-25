@@ -18,8 +18,6 @@ def position (k : Nat) : Option Pos :=
   if k = 0 then none else Pos.ofNat? ((k - 1) / colCount) ((k - 1) % colCount)
 
 def cellRef (p : Pos) : ControlRef := ⟨16, cellKey p⟩
-def editor : ControlRef := ⟨17, 0⟩
-def mirrorBar : ControlRef := ⟨17, 1⟩
 def grip (c : Fin colCount) : ControlRef := ⟨18, c.val⟩
 def freezeRef : ControlRef := ⟨19, 0⟩
 def clearRef : ControlRef := ⟨13, 0⟩
@@ -77,6 +75,34 @@ structure Model where
   /-- Text offset of the active editor before pointer or arrow navigation. -/
   fieldScroll : Int := 0
 deriving BEq, Repr
+
+/-- The primary editor follows the write origin, even when two cells
+contain identical bytes. Its concurrent bar has the next key. -/
+def editorAt (p : Pos) (mirror : Bool := false) : ControlRef :=
+  ⟨17, 2 * (cellKey p - 1) + (if mirror then 1 else 0)⟩
+
+def editor (s : Model) := editorAt s.book.current.selection.origin
+def mirrorBar (s : Model) := editorAt s.book.current.selection.origin true
+
+theorem editor_identity (p q : Pos) (a b : Bool)
+    (h : editorAt p a = editorAt q b) : p = q ∧ a = b := by
+  obtain ⟨r, c⟩ := p
+  obtain ⟨i, j⟩ := q
+  have hc : c.val < 8 := c.isLt
+  have hj : j.val < 8 := j.isLt
+  have same := congrArg ControlRef.key h
+  cases a <;> cases b <;>
+    simp only [editorAt, cellKey, colCount, Bool.false_eq_true, ↓reduceIte] at same <;>
+    simp only [Pos.mk.injEq, Fin.ext_iff, and_true, Bool.false_eq_true, Bool.true_eq_false,
+      and_false, eq_self] <;> omega
+
+def focusEditor (t : Model) : Model × List Effect := (t, [.focus (editor t)])
+
+/-- Grid arrows, history, paste and a file reply can change the origin
+without a pointer press. Request focus on the resulting field. -/
+def followEditor (s : Model) (result : Model × List Effect) : Model × List Effect :=
+  let (t, es) := result
+  (t, if editor s == editor t then es else .focus (editor t) :: es)
 
 /-- Select all for replacement on the next keystroke. -/
 def readField (w : Worksheet) : Text.Field :=
@@ -167,7 +193,7 @@ theorem keep_unsaved (s : Model) (r : Reply) (busy : replaceable s = false) :
 
 def receive (s : Model) : Msg → Model × List Effect
   | .reply id r =>
-    if s.reading == some id && r.answers .readFile then (finishRead s r, [])
+    if s.reading == some id && r.answers .readFile then followEditor s (finishRead s r, [])
     else
       let doc := s.doc.receive id r
       match s.doc.inFlight with
@@ -394,8 +420,7 @@ def direction : TextOp → Option (Key × Bool)
   | .moveEnd b => some (.down, b)
   | _ => none
 
-def fieldInput (s : Model) (k : Nat) (op : TextOp) : Model × List Effect :=
-  if k == 1 then worksheetInput s op else
+def fieldInput (s : Model) (op : TextOp) : Model × List Effect :=
   match direction op with
   | some (key, extend) =>
     if s.inField then input s op else

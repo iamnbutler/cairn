@@ -28,13 +28,13 @@ def replay (seed : Nat) : Bool := Id.run do
   let finish := step wide #[upAt q]
   let direct := step start #[primary p, upAt q]
   if finish.app != direct.app || finish.app.widths[c.val] != some (a.w + dx).toNat ||
-      finish.ui.focus != some editor || finish.app.book != start.app.book then return false
+      finish.ui.focus != some (editor finish.app) || finish.app.book != start.app.book then return false
   let back := step start #[primary p, .pointerMove q, upAt p]
   if back.app != start.app then return false
   let lost := step down #[.pointerHover q, upAt q]
   if lost.app.widths[c.val] != some 40 || lost.ui.pressed.isSome || lost.app.editing then return false
   let marked := step finish #[.setMarked "５" 0 1 none, toggle, .resize ⟨975, 610⟩, toggle]
-  if !marked.app.inCell || marked.app.field.marked != some (0, 1) || marked.ui.focus != some editor then return false
+  if !marked.app.inCell || marked.app.field.marked != some (0, 1) || marked.ui.focus != some (editor marked.app) then return false
   let next := step marked #[.insertText "67", .key .tab {}, .insertText "8", .key .enter {}]
   if next.app.book.current.get ⟨0, 0⟩ != some 67 || next.app.book.current.get ⟨0, 1⟩ != some 8 ||
       selection next != [10] || next.app.book.past.length != 2 then return false
@@ -81,7 +81,7 @@ def loadedFirst := send loading #[.reply 1 (.bytes (Codec.encode opening))]
 def busy := send loading #[.setMarked "７" 0 1 none]
 def refused := send busy #[.reply 1 (.bytes (Codec.encode opening))]
 #guard busy.app.editing && busy.app.field.marked.isSome && refused.app.field == busy.app.field &&
-  refused.app.book == busy.app.book && rect refused editor == rect loadedLast ⟨16,128⟩ && refused.app.fileNotice == .kept
+  refused.app.book == busy.app.book && rect refused (editor refused.app) == rect loadedLast ⟨16,128⟩ && refused.app.fileNotice == .kept
 
 def markedLimit := String.ofList (List.replicate 341 '界') ++ "1"
 def atLimit := send launch #[.setMarked markedLimit 1 2 none]
@@ -91,7 +91,7 @@ def smaller := send refusedMark #[.insertText "18"]
   atLimit.app.field.textString == markedLimit && atLimit.app.field.marked.isSome &&
   refusedMark.app == { atLimit.app with notice := .tooLong } &&
   smaller.app.field.textString == "18" && smaller.app.field.marked.isNone
-def bar := click launch editor
+def bar := click launch (editor launch.app)
 def almost := send bar #[.insertText (String.ofList (List.replicate 1023 '4'))]
 def oneTooMany := send almost #[.insertText "é"]
 #guard !almost.app.inCell && oneTooMany.app == { almost.app with notice := .tooLong } &&
@@ -153,14 +153,14 @@ def invalidTargets := [Event.insertText "7" (some (1,343)), .setMarked "7" 0 1 (
   let check := send draft #[.key .tab {shift := back}]
   let again := send check #[.key .tab {}]
   check.ui.focus == some gridlinesRef && check.app == draft.app &&
-    again.ui.focus == some editor && again.app == draft.app
+    again.ui.focus == some (editor again.app) && again.app == draft.app
 
 -- Mono metrics put the end at x+67 in a 74pt cell. Press four digits
 -- back, cross out of the row, re-enter and type. A fresh hover after
 -- a lost up or a window blur must also end extension.
 def fieldPress : Bool := Id.run do
   let start := send launch #[.insertText "-1234567890"]
-  let r := rect start editor
+  let r := rect start (editor start.app)
   let p : Point := ⟨r.x + 35, r.center.y⟩
   let jitter := { p with x := p.x + 1 }
   let q := { p with x := p.x + 24 }
@@ -172,11 +172,30 @@ def fieldPress : Bool := Id.run do
   let lost := [Event.pointerHover q, .windowFocus false].all fun stop =>
     let t := send down #[stop, .pointerMove q, upAt q, .windowFocus true]
     t.ui.pressed.isNone && t.app.field.caret == 7 && t.app.field.anchor == 7
-  return r.w == 74 && down.ui.pressed == some editor && lost &&
+  return r.w == 74 && down.ui.pressed == some (editor start.app) && lost &&
     click.app.field.textString == "-12345607890" && dragged.app.field.textString == "-12345600" &&
     restored.app.field.textString == "-1234567890" && restored.app.field.anchor == 7 &&
     restored.app.field.caret == 10 && again.app.fieldScroll == 0 && again.app.field.caret == 0
 
 #guard fieldPress
+
+-- Equal bytes at different addresses must not give the host the same
+-- replacement target. A stale ref cannot edit, cancel or submit a draft.
+def twins := send launch #[.paste "1234\t1234", .key .home {}]
+def second := send twins #[.key .right {}]
+def active := send second #[.insertText "5"]
+#guard twins.app.field == second.app.field && twins.ui.focus == some ⟨17,0⟩ &&
+  second.ui.focus == some ⟨17,2⟩ && active.ui.focus == second.ui.focus &&
+  (find active.laid ⟨17,3⟩).isSome && (find active.laid ⟨17,0⟩).isNone
+#guard [twins, second, active, loadedLast, loadedFirst, reversed, undone, redone].all fun rs =>
+  rs.ui.focus == some (editor rs.app) && (find rs.laid (editor rs.app)).isSome
+#guard [0,1,4,255,256].all fun k =>
+  let ref := ControlRef.mk 17 k
+  [Cairn.Action.edit ref (.insert "7"), .submit ref, .cancel ref].all fun a =>
+    app.update active.app a == (active.app, [])
+#guard app.update second.app (.edit ⟨17,3⟩ (.insert "7")) == (second.app, [])
+#guard (send loadedLast #[.insertText "9"]).app.field.textString == "9" &&
+  loadedLast.ui.focus == some ⟨17,254⟩ && loadedFirst.ui.focus == some ⟨17,0⟩
+#guard (send second #[.key .tab {}, .insertText "9", .key .enter {}, .insertText "8"]).ui.focus == some ⟨17,20⟩
 
 end Sheet.Desktop.Tests.Grid

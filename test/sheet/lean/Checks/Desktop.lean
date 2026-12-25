@@ -91,12 +91,12 @@ should gain one entry, so comparing the entire history to the old one would be w
 def restored (rs : Screen) : Bool :=
   rs.app.book.current == before.app.book.current && rs.app.book.past == before.app.book.past &&
     rs.app.book.future == [pasted.app.book.current] && rs.app.field == before.app.field &&
-    rs.ui.focus == some editor && shows rs "360" && selection rs == [44]
+    rs.ui.focus == some (editor rs.app) && shows rs "360" && selection rs == [44]
 
 #guard draft.app.field.textString == "360" && draft.app.book == (click launch ⟨16, 18⟩).app.book
 #guard edited.app.book.current.get ⟨2, 1⟩ == some 360 && shows edited "360"
 #guard before.app.book.current.selection == ⟨⟨5, 3⟩, ⟨5, 3⟩⟩ && selection before == [44] &&
-  before.ui.focus == some editor && before.app.field.textString.isEmpty
+  before.ui.focus == some (editor before.app) && before.app.field.textString.isEmpty
 #guard before.app.book.past.length == 1 && pasted.app.book.past == before.app.book.current :: before.app.book.past
 #guard selection pasted == [44, 45, 52, 53] && shows pasted "Pasted D6:E7"
 #guard pasted.app.book.current.get ⟨5, 3⟩ == some 145 && pasted.app.book.current.get ⟨5, 4⟩ == some 69 &&
@@ -186,7 +186,8 @@ def shortcut (c : Char) (shift := false) : Event :=
 def quickSave := send writable #[.insertText "6", .key .enter {}, shortcut 's', shortcut 's']
 #guard quickSave.app.book.current.get ⟨0, 0⟩ == some 6 && quickSave.app.doc.pending &&
   quickSave.app.nextReq == 2 &&
-  quickSave.effects == #[.focus editor, .focus editor, .request 1 (.writeFile fileName (Codec.encode quickSave.app.book.current))]
+  quickSave.effects == #[.focus ⟨17, 16⟩, .focus ⟨17, 16⟩,
+    .request 1 (.writeFile fileName (Codec.encode quickSave.app.book.current))]
 #guard (send writable #[shortcut 's' true]).app == writable.app
 #guard (send saving #[shortcut 's']).app == saving.app
 #guard (stepBytes app {} Frame.boundary writable (encodeEvents #[shortcut 's'])).app == writable.app
@@ -216,7 +217,7 @@ def opened := send closed #[toggle]
 #guard shows pasted "Inspector" && shows pasted "480" && shows pasted "Minimum" && shows pasted "Maximum"
 #guard (find pasted.laid lines).isSome && (find closed.laid lines).isNone && !shows closed "Inspector"
 #guard withoutLines.app != pasted.app && withoutLines.app.book == pasted.app.book &&
-  withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some editor
+  withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some (editor withoutLines.app)
 #guard closed.app != withoutLines.app && opened.app == withoutLines.app &&
   (click opened lines).app == pasted.app && (send pasted #[shortcut 'i']).app == pasted.app
 def draftLines := click typing lines
@@ -225,7 +226,7 @@ def draftOpen := command draftClosed panel
 #guard !draftLines.app.gridlines && draftLines.app.field == typing.app.field && !draftClosed.app.inspector
 #guard draftOpen.app == draftLines.app && (click draftOpen lines).app == typing.app
 #guard [draftLines, draftClosed, draftOpen].all fun rs =>
-  rs.ui.focus == some editor && rs.app.editing && rs.app.book == typing.app.book &&
+  rs.ui.focus == some (editor rs.app) && rs.app.editing && rs.app.book == typing.app.book &&
   rs.app.doc == typing.app.doc && rs.app.field == typing.app.field
 #guard (send draftClosed #[.menuSelect 9 undoRef]).app == draftClosed.app
 #guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
@@ -241,21 +242,21 @@ def marked := send launch #[.setMarked "6" 0 1 none]
 def centre := ((find marked.laid lines).map (·.visible.center)).getD ⟨0, 0⟩
 -- Unlike a real focus change, retaining the editor delivers no blur to the app.
 def ordinary := { marked with retainField := fun _ => false }
-#guard (route TextMetrics.mono ordinary (primary centre)).2 == [.blur editor] &&
+#guard (route TextMetrics.mono ordinary (primary centre)).2 == [.blur (editor marked.app)] &&
   (route TextMetrics.mono marked (primary centre)).2 == [] &&
   (route TextMetrics.mono marked (.surface 89 (primary centre))).1.ui == marked.ui
 #guard (route TextMetrics.mono { marked with ui.focus := none } (primary centre)).1.ui.focus == none
 def held := send marked #[primary centre]
 def released := send held #[upAt centre]
 def together := send marked #[primary centre, upAt centre]
-#guard held.ui.focus == some editor && held.app.field == marked.app.field
-#guard released.ui.focus == some editor && released.app.field == marked.app.field &&
+#guard held.ui.focus == some (editor held.app) && held.app.field == marked.app.field
+#guard released.ui.focus == some (editor released.app) && released.app.field == marked.app.field &&
   released.app == together.app && !released.app.gridlines
 def blankSpace : Point := ⟨833, 390⟩
-#guard (route TextMetrics.mono ordinary (primary blankSpace)).2 == [.blur editor] &&
+#guard (route TextMetrics.mono ordinary (primary blankSpace)).2 == [.blur (editor marked.app)] &&
   (route TextMetrics.mono marked (primary blankSpace)).2.isEmpty
 def background := send typing #[primary blankSpace, upAt blankSpace]
-#guard (hitRef typing.laid blankSpace).isNone && background.ui.focus == some editor &&
+#guard (hitRef typing.laid blankSpace).isNone && background.ui.focus == some (editor background.app) &&
   (send background #[.insertText "8"]).app.field.textString == "78"
 #guard (send background #[.paste tsv]).app.book.current == pasted.app.book.current
 def tabBack : Event := .key .tab { shift := true }
@@ -269,14 +270,14 @@ def twice := send once #[space]
   (send firstTyping #[tabBack, space, space]).app == twice.app
 
 def double := send released #[.pointerDown centre .primary 2 {}, upAt centre]
-#guard double.app == marked.app && double.ui.focus == some editor
+#guard double.app == marked.app && double.ui.focus == some (editor double.app)
 #guard !(click marked ⟨16, 12⟩).app.editing && selection (click marked ⟨16, 12⟩) == [12]
 
 def clear : ControlRef := ⟨13, 0⟩
 def cleared := command pasted clear
 #guard selection cleared == selection pasted && summary cleared.app.book.current == {} &&
   cleared.app.book.current.get ⟨2, 1⟩ == some 360 && cleared.app.book.past == pasted.app.book.current :: pasted.app.book.past &&
-  cleared.ui.focus == some editor && neutral cleared
+  cleared.ui.focus == some (editor cleared.app) && neutral cleared
 #guard (command cleared undoRef).app.book.current == pasted.app.book.current
 #guard (command undone clear).app == undone.app && (command typing clear).app == typing.app &&
   (command cleared clear).app == cleared.app && (command launch clear).app == launch.app
