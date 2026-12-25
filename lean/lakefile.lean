@@ -75,7 +75,7 @@ lean_lib CairnClaims where
 /-- Tests for the claim commands. Not imported by `CairnAll`, so their ids stay out of the ledger. -/
 @[default_target]
 lean_lib ClaimsTests where
-  roots := #[`Cairn.Claims.Tests]
+  roots := #[`Cairn.Claims.Tests, `Cairn.DragTest, `Cairn.DragTest.Tests]
 
 /-- The trusted base's `assume` claims (`Cairn.Fuzz.Trusted.Claims`). They use the claim commands
 (`import Lean` at compile time), so they stay out of `Cairn`, which the host links; the ledger

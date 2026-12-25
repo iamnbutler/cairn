@@ -98,6 +98,20 @@ close-check: lean
 			-Xlinker "$$app" $(LIB) -lc++ -o build/close-test
 	python3 test/close/check.py build/close-test
 
+# Exercise the annotated grid through a never-shown HostView and the real C session.
+# Like close-check, link the test app object only into its own executable.
+.PHONY: drag-check
+check: drag-check
+drag-check: lean
+	cd host && swift build --target CairnHost
+	set -e; d=$$(cd host && swift build --show-bin-path); \
+		app=$$(cd lean && lake query -q Cairn.DragTest:c.o); \
+		swiftc -swift-version 6 -target $$(uname -m)-apple-macosx27.0 \
+			-I "$$d" -I test/embed -I $(CLEAN_SRC)/include -import-objc-header test/drag/exports.h \
+			test/drag/main.swift "$$d/CLean.o" "$$d/CairnFrame.o" "$$d/CairnHost.o" "$$d/CairnRender.o" \
+			-Xlinker "$$app" $(LIB) -lc++ -o build/drag-test
+	build/drag-test
+
 # The worksheet uses the same proof gates as the framework, plus the linked
 # replay. Keep these prerequisites additive so each gate works on its own.
 .PHONY: sheet-lint sheet-audit sheet-kernel sheet-ledger sheet-test

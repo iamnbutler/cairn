@@ -133,9 +133,12 @@ Lean thread     owns the AppCore; drains the whole queue → step → frame → 
 render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints the latest frame
 ```
 
-- **Engine.** `send` gives every event a sequence number. Consecutive pointer moves coalesce
-  to the latest one. Each scroll keeps its point and deltas in queue order. Lean chooses the
-  target and clamps its offset for each event. The Lean thread drains the queue in one batch
+- **Engine.** `send` gives every event a sequence number. When the Lean thread drains the queue,
+  consecutive bare hover moves coalesce to the latest one. Moves between primary down
+  and up stay in order so Lean sees a drag that travels out and back in one batch.
+  Bare input and input addressed to the frame's window share this button state.
+  Window focus loss and engine restart clear it. Each scroll keeps its point and deltas in
+  queue order. Lean chooses the target and clamps its offset for each event. The Lean thread drains the queue in one batch
   and publishes one frame for the batch. Each publish is
   a `Published{frame, version, throughSeq, inputTime}`. Other threads read the latest one under
   a lock. Only explicit waits block on Lean. The app waits for the first frame at launch.
@@ -317,7 +320,7 @@ Counter moved to v1.)
 |---|---|
 | mouseDown/rightMouseDown | `pointerMove(p)`, then `pointerDown(p, button, clicks: clickCount, mods)`; a right click's point is kept, for where a control's menu pops up |
 | mouseUp/rightMouseUp | `pointerUp(p, button, mods)` |
-| mouseMoved / dragged | `pointerMove` (coalesced) |
+| mouseMoved / dragged | `pointerMove` (hover coalesces, primary drags keep each sample) |
 | mouseExited | `pointerExit` |
 | scrollWheel | `scroll(p, dx, dy)` through `ScrollAccumulator` |
 | keyDown with no text field | `key(named or .char(lowercased), mods)`, one per character of a multi-character event |

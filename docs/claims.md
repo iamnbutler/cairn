@@ -37,13 +37,14 @@ move ^2 reset (s : State) "Reset" in ^3 where
   A `Prop` is decided. This is what presence theorems talk about ("^2's control is on screen
   iff `reset.enabled s`").
 - One `on <trigger>` block per kind of action the move answers: `press`, `doublePress`,
-  `submit`, `cancel`, `blur`, `appear`, or `edit (op : TextOp)`, which binds the text
-  operation. A text field's claim typically has `on edit` and `on submit`. `appear` is
+  `submit`, `cancel`, `blur`, `appear`, `edit (op : TextOp)` or `drag (d : Drag)`.
+  The last two bind the text operation or [drag sample](runtime.md#primary-drags).
+  A text field's claim typically has `on edit` and `on submit`. `appear` is
   delivered by the runtime when a control marked `Control.appear` comes on screen
   (docs/runtime.md, "Appear"), for instance the end of a list that loads more.
 - In each block: `apply := newState`, or `emit := (newState, effects)` when it asks the host to
   do something (clipboard, beep); `post s' := P`, the formal statement relating the state before
-  (`s`), the key and op if any, and the state after (`s'`); and `sound := proof`.
+  (`s`), the key and any payload, and the state after (`s'`); and `sound := proof`.
 
 It generates, in the current namespace:
 
@@ -58,8 +59,8 @@ It generates, in the current namespace:
 | `reset.preserves` | turns "every handler keeps `P`", in the move's own terms, into `Move.Preserves reset P` (for invariants) |
 | `Cairn.Claims.Issued.«cairn^2»` | a declaration named after the scoped id (see below) |
 
-The `sound` goal is exactly the statement above (with `k` and `op` added for keyed and edit
-handlers, and without the `enabled` hypothesis when there is no `enabled`). Inside the proof the
+The `sound` goal is exactly the statement above (with the key and any text operation or drag
+sample added, and without the `enabled` hypothesis when there is no `enabled`). Inside the proof the
 move's namespace is open, so `post`, `apply` and `enabled` refer to this move's.
 
 ### `machine`, `moves%`, `claims%`
@@ -89,8 +90,8 @@ flow ^5 startOver "Start over" for machine where
 ```
 
 `witness` is a sequence of actions: `press ^1`, `press ^5#12`, `doublePress ^5#12`,
-`edit ^3 (.insert "milk")`, `submit ^3`, `cancel ^…`, `blur ^…`. Each must name a move that
-exists and has a handler for that trigger. Generates `startOver.goal`, `startOver.witness`,
+`edit ^3 (.insert "milk")`, `drag ^4#2 sample`, `submit ^3`, `cancel ^…`, `blur ^…`. Each must name
+a move that exists and has a handler for that trigger. Generates `startOver.goal`, `startOver.witness`,
 `startOver.live : machine.live machine.init witness = true` (every step is answered by an
 enabled move, so the path is real and not a run of no-ops), and
 `startOver.reaches : goal (machine.run machine.init witness)`. Both default to `by decide`; give
@@ -187,7 +188,7 @@ At compile time (in the commands):
 | Every claim has a one-line title and a `does` | |
 | `in ^P` names an existing, unretired place | `unknown place ^P` / `^P is not a place` |
 | A move has at least one handler, at most one per trigger, each with `apply` or `emit`, `post` and `sound` | `missing sound` and so on; a move with no proof does not compile |
-| `on edit` binds its text operation; other triggers have none | |
+| `on edit` binds its text operation and `on drag` binds its sample | |
 | A keyed move's key binder is a `Nat` | |
 | A flow's witness names moves with a handler for the step's trigger | `a witness step names a move, and ^P is not one` |
 | A flow's witness is live and reaches its goal | the `decide` (or your proof) fails |
@@ -313,8 +314,11 @@ and `cairn publish` sends, and what the claim pages show (docs/claim-pages.md).
 Each claim also carries `"scope"` (`cairn_examples`) and `"qualified"` (`cairn_examples^2`); `"ref"`
 stays the bare `^2` the capture labels pins with.
 
-`passes` is a flow's path through move ids, and `witness` its steps (`{"trigger": "press", "ref": "^1", "claim": 1, "key": 0}`, plus `op` for edits), for drivers that replay it (the capture, docs/claim-pages.md); `pos` is where the claim is declared; `machine` is the machine a flow or invariant is
-stated against. Evidence roles: `sound <trigger>` (moves), `live` and `reaches` (flows),
+`passes` is a flow's path through move ids. Each `witness` step includes the trigger
+and control (`{"trigger": "press", "ref": "^1", "claim": 1, "key": 0}`), plus `op`
+for edits or `sample` for drags. The capture driver cannot replay drag samples.
+`pos` gives the declaration site and `machine` names the machine a flow or invariant
+is stated against. Evidence roles: `sound <trigger>` (moves), `live` and `reaches` (flows),
 `init`, `step`, `receive`, `reachable` and `reachableAll` (invariants). `proved` is true when the theorem depends on no
 axioms beyond `propext`, `Classical.choice` and `Quot.sound`.
 

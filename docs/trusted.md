@@ -261,9 +261,15 @@ See [host.md](host.md) for how each piece works.
   not by the host's own conversion. Mutating the host to round to nearest, or to drop
   `clickCount`, fails both checks. Not covered: AppKit's choice of `clickCount` itself, and
   routing by `NSWindow.sendEvent` in a shown window.
-- **Coalescing.** Consecutive pointer moves become the last move. The host assumes no app
-  needs the intermediate pointer positions. Scroll events keep their own positions and
-  deltas in queue order.
+- **Coalescing and primary drags.** The engine assumes intermediate hover positions can
+  be dropped. It retains primary-held moves through up, including an excursion and return
+  in one batch. It uses the first window's place from the frame to recognize wrapped
+  input and resets the button state on window focus loss or restart. Scroll events keep
+  their own points and deltas in queue order. `EngineDragTests` checks these pointer
+  boundaries across batches, restarts and unrelated surfaces. `make drag-check` sends
+  synthetic AppKit events to `HostView.mouseDown`, `mouseDragged` and `mouseUp` and checks
+  Lean's resulting ranges and widths, including a drag outside the view. It trusts AppKit
+  to deliver physical input and the input method to pass unconsumed events through.
 - **Scroll.** Positive `dy` means toward the end of the content. A line is 16 points for
   line-based devices. Fractions are carried, so Lean's total scroll is within one point of
   AppKit's. Load-bearing since #203: the runtime moves a scroll box by exactly these numbers

@@ -26,6 +26,7 @@ structure State (S : Type) where
   ui : UI              -- size, hover, pressed, focus, window focus, scroll offsets, the open
                        -- control menu; `view` reads it
   clicks : Nat         -- click count of the pointerDown that started the press
+  capture : Capture    -- primary drag start, threshold and validity
   pointer : Option Point
   scale : Nat          -- backing scale × 100
   laid : Laid          -- the tree on screen; hit testing reads this
@@ -80,7 +81,7 @@ the current time before any delivery (docs/effects.md, "Order within a step"). T
 
 If anything was delivered, `step` then diffs `app.subscriptions` against the active set and
 records the commands for the frame (`diffSubs`). If an event delivers nothing and leaves the
-`UI` unchanged, `step` skips view and layout; only the world changes.
+`UI` unchanged, `step` skips view and layout. It still records the routed pointer and drag state.
 
 ### Pointer (primary button; the secondary button moves hover and opens menus)
 
@@ -103,6 +104,57 @@ The caret index from a click is the nearest entry of `metrics.offsets font text`
 caret: word selection needs a `TextOp` that doesn't exist yet.
 
 Cursor: `cursor s` is `text` over a field, `pointer` over any other control, `arrow` otherwise.
+
+### Primary drags
+
+Set `drag := true` on an enabled `Control` and give its move an `on drag (d : Drag)`
+handler. Keep ordinary handlers for click, double click, keyboard and AX activation.
+The flag defaults to false. Fields keep their caret handling and menu buttons still open
+their menus, even if marked. No event or frame format changes. Exhaustive Lean matches
+on `Action` and `Trigger` need a `drag` case.
+
+* Primary down records the point and owner in the runtime. It still blurs the old field
+  before the first sample. The click rules above apply until a move **or the up** differs
+  from down by at least three logical pixels on either axis.
+* From that event through primary up, every delivered sample is one `Action.drag c d`.
+  The source `c` stays the down control, including its key. Returning to the origin still
+  consumes the release. There is no additional press or double press. The theorem
+  `Runtime.drag_routed` gives the exact action lists for a live capture.
+* `d.start` and `d.point` are integer content points, y down. `d.dx` and `d.dy` give the
+  signed total displacement from down. `d.hit` is the optional `ControlRef` at the sample
+  point in the layout used to route this event, before the handler changes anything.
+  `pointerExit` clears hover and leaves capture intact. Points may be outside the window.
+* `d.first` marks the first drag sample. `d.released` marks up, including when the last
+  move had the same coordinates. Both can be true. No sequence of intermediate points
+  is guaranteed by the input device. A new primary down replaces the previous press.
+* Window focus loss and removal of the pressed ref clear capture. Dropping the opt-in
+  or replacing the source with a field or menu button invalidates the drag. Restoring
+  the flag cannot restart it mid-press. These interruptions send no final action and
+  do not roll back prior updates. A stationary click still uses the ordinary same-ref
+  rule. Give each logical control a unique, stable ref. Dispatch checks `enabled` on
+  each action. Mirror availability in the view by removing the control when disabled,
+  since the runtime cannot inspect a move's predicate. Clipping alone keeps the ref.
+
+**Building a grid.** See [the annotated example](../lean/Cairn/DragTest.lean) and
+[coordinate traces](../lean/Cairn/DragTest/Tests.lean). Use the cell key for the anchor.
+For each sample, decode the endpoint only from a valid cell hit, preserving direction.
+The example keeps the last endpoint over a gap or outside, using the anchor on a first
+miss. Draw selection using the minima and maxima of the two rows and columns. Keep
+draft validation and any request for editor focus in the app's handlers.
+
+Give each header boundary a separate narrow, keyed control. On `d.first`, overwrite the
+baseline with the current left column width. On **every** sample, including release,
+clamp `baseline + d.dx` between the minimum and the pair's total minus that minimum.
+Assign the remainder to the right column. Rebuild headers and rows from the same widths.
+The example commits each sample, so interruption keeps the last visible width. The
+baseline is scratch space, read only during subsequent samples. Never depend on an up
+to clear persistent editing state. The grid uses `ui.pressed` for transient feedback.
+
+This supports one primary pointer in the window. It adds no autoscroll, resize cursor
+or cancellation callback. A single action witness does not replay a captured sequence
+in the fuzzer, conformance driver or capture tool. Use `make drag-check` for the
+deterministic native replay. It runs the same 128-cell app through a never-shown
+`HostView` and writes offscreen frames into `build/drag/`.
 
 ### Keyboard and text
 
