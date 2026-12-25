@@ -53,7 +53,8 @@ def before := click edited ⟨2, 44⟩ -- D6
 def tsv := "145\t69\r\n188\t78\r\n"
 def pasted := send before #[.paste tsv]
 def refused := send pasted #[.paste "9\t8\n7"]
-def undone := click refused undoRef
+def command (rs : Screen) (r : ControlRef) := send rs #[.menuSelect 9 r]
+def undone := command refused undoRef
 def redone := send undone #[.redo]
 
 /-- Compare the entire worksheet, including both selection corners. The redo stack
@@ -83,7 +84,7 @@ def shifted := click undone ⟨2, 45⟩
   shows shifted "$13,263" && !restored shifted
 #guard redone.app.book == pasted.app.book && shows redone "$13,457"
 #guard (send redone #[.undo]).app.book == undone.app.book
-#guard (click undone redoRef).app.book == pasted.app.book
+#guard (command undone redoRef).app.book == pasted.app.book
 
 -- A bad paste cannot clear redo. Neither keyboard navigation nor a cancelled draft writes.
 def bad := send undone #[.paste "91\t92\n93\toops"]
@@ -150,6 +151,25 @@ def ignored (surfaces : List Shown) : Bool :=
 #guard ignored [.bar 9 [menuSave, ambiguous]] && ignored [.bar 9 [menuSave, .button saveRef "Again"]]
 #guard ignored [.bar 9 [menuSave], .bar 9 []] && ignored [.bar 9 [menuSave], .window 9 "Window" ⟨1, 1⟩]
 #guard ignored [.status 9 (some { symbol := "star", label := "Status", control := undoRef, menu := [menuSave] })]
+
+-- The canvas has no second route around draft-sensitive commands.
+#guard [undoRef, redoRef, saveRef, reopenRef].all fun r =>
+  (find pasted.laid r).isNone && (find saving.laid r).isNone
+#guard !shows pasted "Bakery sales" && !shows pasted "Dirty · Keep open"
+
+def panel : ControlRef := ⟨11, 0⟩
+def lines : ControlRef := ⟨12, 0⟩
+def withoutLines := click pasted lines
+def closed := command withoutLines panel
+def toggle : Event := .surface 9 (.key (.char 'i') { command := true, option := true })
+def opened := send closed #[toggle]
+#guard shows pasted "Inspector" && shows pasted "$480" && shows pasted "$69" && shows pasted "$188"
+#guard (find pasted.laid lines).isSome && (find closed.laid lines).isNone && !shows closed "Inspector"
+#guard withoutLines.app != pasted.app && withoutLines.app.book == pasted.app.book &&
+  withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some editor
+#guard closed.app != withoutLines.app && opened.app == withoutLines.app &&
+  (click opened lines).app == pasted.app && (send pasted #[shortcut 'i']).app == pasted.app
+#guard (send typing #[toggle, toggle]).app == typing.app
 
 end Tests
 end Sheet.Desktop

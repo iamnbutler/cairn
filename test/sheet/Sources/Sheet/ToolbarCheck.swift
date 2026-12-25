@@ -275,19 +275,42 @@ enum ToolbarCheck {
         try once { try press(5) }
         try require(value() == "42", "customized Redo")
         guard let viewMenu = main.items[3].submenu else { throw SaveCheck.Failure("no View") }
-        viewMenu.update()
-        try require(viewMenu.items[0].action == #selector(NSWindow.toggleToolbarShown(_:)) &&
-                    viewMenu.items[0].isEnabled && viewMenu.items[1].isEnabled &&
-                    viewMenu.items[1].action == #selector(NSWindow.runToolbarCustomizationPalette(_:)),
-                    "View toolbar commands")
-        viewMenu.performActionForItem(at: 0)
+        guard let toggle = viewMenu.items.first(where: { $0.action == #selector(NSWindow.toggleToolbarShown(_:)) }),
+              let customize = viewMenu.items.first(where: { $0.action == #selector(NSWindow.runToolbarCustomizationPalette(_:)) }),
+              let i = frame.windowIndex else { throw SaveCheck.Failure("View toolbar commands") }
+        let sizer = WindowSizer()
+        window.delegate = sizer
+        let minimum = frame.surfaces[i].minSize
+        sizer.apply(minimum, to: window)
+        let proposed = sizer.windowWillResize(window, to: NSSize(width: 100, height: 100))
+        window.setFrame(NSRect(origin: window.frame.origin, size: proposed), display: false)
         try settle()
-        try require(!toolbar.isVisible && window.firstResponder === view, "toolbar did not stay hidden")
-        viewMenu.update()
-        viewMenu.performActionForItem(at: 0)
+        func dimensions(_ name: String) throws {
+            print(name, "frame", window.frame.size, "view", view.bounds.size, "min", window.minSize,
+                  window.contentMinSize, "app", frame.size)
+            try require(frame.size == minimum &&
+                        view.bounds.size == NSSize(width: CGFloat(frame.size.w), height: CGFloat(frame.size.h)),
+                        "invalid content size")
+        }
+        try dimensions("minimum")
+        for hidden in [true, false, true, false] {
+            viewMenu.update()
+            try require(toggle.isEnabled && customize.isEnabled, "View toolbar commands")
+            viewMenu.performActionForItem(at: viewMenu.index(of: toggle))
+            try settle()
+            sizer.apply(minimum, to: window)
+            try settle()
+            try require(toolbar.isVisible != hidden && window.firstResponder === view, "toolbar visibility or focus")
+            try dimensions(hidden ? "hidden" : "shown")
+        }
         toolbar.itemIdentifiers = defaults
+        window.delegate = nil
+        window.contentMinSize = .zero
+        window.setContentSize(NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
         try settle()
         try require(toolbar.isVisible && toolbar.itemIdentifiers == defaults, "restore toolbar")
+        try require(frame.ax.allSatisfy { !["Undo", "Redo", "Save", "Reopen", "Bakery sales"].contains($0.label) } &&
+                    toolbar.itemIdentifiers.contains(.init("^11")), "duplicated commands or missing inspector")
         toolbar.displayMode = .labelOnly
         try settle()
         func labelButton(_ node: NSView) -> NSView? {
