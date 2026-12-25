@@ -60,7 +60,12 @@ public final class DebugServer: @unchecked Sendable {
     private var buttonDown = false
     private var title = ""
 
-    init(path: String) { self.path = path }
+    private let terminate: @MainActor @Sendable () -> Void
+
+    init(path: String, terminate: @escaping @MainActor @Sendable () -> Void = { NSApp.terminate(nil) }) {
+        self.path = path
+        self.terminate = terminate
+    }
 
     /// The server the command line or environment asks for, if any.
     public static func requested(title: String) -> DebugServer? {
@@ -216,9 +221,31 @@ public final class DebugServer: @unchecked Sendable {
         return Point(x: a[0].int32Value, y: a[1].int32Value)
     }
 
+    private func requireLiveSession(_ engine: Engine) throws {
+        guard engine.acceptsInput else {
+            if let failure = engine.failure { throw DebugError("session failed: \(failure)") }
+            throw DebugError("session stopped")
+        }
+    }
+
     private func handle(_ req: [String: Any]) throws -> [String: Any] {
         guard let engine else { throw DebugError("not attached") }
         let cmd = req["cmd"] as? String ?? ""
+        // Responder methods can discard send's return value. After a wake fault,
+        // lastSeq can still name the last good frame. Keep inspection and quit
+        // available, but require a live session on both sides of a driver command.
+        let drivesApp = switch cmd {
+        case "hello", "frame", "ax", "pixels", "snapshot", "surfaces", "controlMenu", "menuBar", "quit": false
+        case "menu" where req["name"] == nil: false
+        default: true
+        }
+        if drivesApp { try requireLiveSession(engine) }
+        let reply = try execute(cmd, req, engine)
+        if drivesApp { try requireLiveSession(engine) }
+        return reply
+    }
+
+    private func execute(_ cmd: String, _ req: [String: Any], _ engine: Engine) throws -> [String: Any] {
         switch cmd {
         case "hello":
             let (w, h, scale, number) = try onMain { () throws -> (Int, Int, Int, Int) in
@@ -426,9 +453,12 @@ public final class DebugServer: @unchecked Sendable {
             let seq = (req["seq"] as? NSNumber).map { UInt64($0.intValue) } ?? engine.lastSeq
             let timeout = (req["timeout"] as? NSNumber)?.doubleValue ?? 5
             let deadline = Date(timeIntervalSinceNow: timeout)
-            guard let p = engine.wait(through: seq, timeout: timeout) else { throw DebugError("no frame through #\(seq)") }
+            let publication = engine.wait(through: seq, timeout: timeout)
+            try requireLiveSession(engine)
+            guard let p = publication else { throw DebugError("no frame through #\(seq)") }
             // And the main thread has applied it: effects run, text input and the AX mirror updated.
             while try onMain({ try liveView().shown?.throughSeq ?? 0 }) < seq {
+                try requireLiveSession(engine)
                 if Date() > deadline { throw DebugError("frame #\(p.version) not applied on the main thread") }
                 usleep(500)
             }
@@ -494,7 +524,7 @@ public final class DebugServer: @unchecked Sendable {
             return ["path": path]
 
         case "quit":
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            DispatchQueue.main.async { [terminate] in terminate() }
             return [:]
 
         default:

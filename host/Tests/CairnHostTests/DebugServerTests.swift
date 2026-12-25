@@ -60,9 +60,14 @@ private func exchange(_ server: DebugServer, _ commands: [String]) throws -> Dat
             return log
         }
         let view = HostView(engine: engine, renderer: TestRenderer(), size: NSSize(width: 200, height: 100))
-        let server = DebugServer(path: "")
+        var quit = false
+        let server = DebugServer(path: "") { quit = true }
         server.connect(view: view)
-        defer { view.shutDown() }
+        try #require(view.pasteboard.name != .general)
+        defer {
+            view.shutDown()
+            view.pasteboard.releaseGlobally()
+        }
         engine.start()
         try #require(engine.wait(through: 0, timeout: 2) != nil)
         view.applyLatestFrame()
@@ -80,17 +85,22 @@ private func exchange(_ server: DebugServer, _ commands: [String]) throws -> Dat
         #expect(engine.failure == (fault ? .frame : nil))
         let seq = engine.lastSeq
         #expect(seq == (fault ? 0 : 1))
-        let replies = try await ask(server, [
-            insert, wait, #"{"cmd":"wait","seq":\#(seq),"timeout":1}"#, #"{"cmd":"frame"}"#,
+        let rejected = try await ask(server, [
+            insert, wait, #"{"cmd":"wait","seq":\#(seq),"timeout":1}"#,
+            #"{"cmd":"pointer","type":"exit"}"#, #"{"cmd":"key","key":"enter"}"#,
+            #"{"cmd":"menu","name":"selectAll"}"#, #"{"cmd":"restart"}"#,
         ])
-        for reply in replies.prefix(3) {
+        for reply in rejected {
             #expect(reply["ok"] as? Bool == false)
             #expect(reply["error"] as? String == (fault ? "session failed: frame" : "session stopped"))
         }
         #expect(engine.lastSeq == seq)
         let last = try #require(engine.wait(through: seq, timeout: 0))
-        #expect(replies[3]["ok"] as? Bool == true)
-        #expect(replies[3]["version"] as? Int == last.version)
-        #expect(replies[3]["seq"] as? UInt64 == seq)
+        // hello hops to main after the queued quit, so no sleep or real app exit is needed.
+        let inspection = try await ask(server, [#"{"cmd":"frame"}"#, #"{"cmd":"quit"}"#, #"{"cmd":"hello"}"#])
+        for reply in inspection { #expect(reply["ok"] as? Bool == true) }
+        #expect(inspection[0]["version"] as? Int == last.version)
+        #expect(inspection[0]["seq"] as? UInt64 == seq)
+        #expect(quit)
     }
 }

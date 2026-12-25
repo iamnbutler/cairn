@@ -119,6 +119,14 @@ public final class Engine: @unchecked Sendable {
         cond.broadcast()
     }
 
+    /// Socket acknowledgements require a live engine even when the requested
+    /// sequence was already published. Includes the pre-start queueing period.
+    var acceptsInput: Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        return accepting
+    }
+
     /// The first failed operation, retained after cleanup. A normal stop leaves this nil.
     public var failure: SessionFailure? {
         cond.lock()

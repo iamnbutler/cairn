@@ -94,6 +94,13 @@ are one JSON object per line, and every reply carries `ok`, plus `error` when `o
 | `{"cmd":"snapshot","path":…}` | | writes the presented drawable as a PNG |
 | `{"cmd":"quit"}` | | |
 
+Socket `wait` acknowledges delivery to a live app. Omitting `seq` asks for the last
+accepted input. Once the [Engine](host.md#engine-lifetime) fails or stops, all
+driver commands, including input, restart and both forms of `wait`, return `ok: false`.
+This holds even when a timer failed after the last input was published. The driver
+can still inspect the last applied `frame`, query the host and send `quit`. Direct
+Swift callers can still use `Engine.wait(through:)` to inspect a past publication.
+
 ### How input arrives
 
 Input is not posted to the window server. The socket builds real `NSEvent`s (mouse events with

@@ -1329,6 +1329,11 @@ app showed exactly what the model says, judged through the pieces below. Each on
 
 - **The held world** (`holdWorld`): the host hears only the driver's time and replies. Assumed
   and fuzzed: "Conformance's held world (M5)" above (^1032).
+- **Socket acknowledgements.** A responder can discard the sequence returned by
+  `Engine.send`. After a timer fault, `lastSeq` can still be covered by the last good
+  frame. `DebugServerTests` runs the line protocol against a real view on a private
+  socket pair. It checks a healthy edit, rejection of input and waits after a wake
+  failure or normal stop, inspection of the old frame and dispatch of quit.
 - **Injection at the view.** The debug socket builds `NSEvent`s and calls `HostView`'s
   responder methods (`mouseDown(with:)`, `keyDown(with:)`, …), `NSTextInputClient` and
   `NSApp.sendAction` directly. That bypasses the window server's routing and
