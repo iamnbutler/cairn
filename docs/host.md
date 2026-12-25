@@ -137,9 +137,13 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   consecutive bare hover moves coalesce to the latest one. Moves between primary down
   and up stay in order so Lean sees a drag that travels out and back in one batch.
   Bare input and input addressed to the frame's window share this button state.
-  Window focus loss and engine restart clear it. Each scroll keeps its point and deltas in
-  queue order. Lean chooses the target and clamps its offset for each event. The Lean thread drains the queue in one batch
-  and publishes one frame for the batch. Each publish is
+  With no primary hold a bare `pointerHover` becomes the legacy `pointerMove`. A hover
+  ending a hold is always delivered separately, even just before a new press. Window
+  focus loss and engine restart also clear the hold. Each scroll keeps its point and
+  deltas in queue order. Lean chooses the target and clamps its offset for each event.
+  The Lean thread publishes one frame per batch. It can fall behind when retained
+  samples arrive faster than it can step them ([measurement](../bench/drag.md)).
+  Each publish is
   a `Published{frame, version, throughSeq, inputTime}`. Other threads read the latest one under
   a lock. Only explicit waits block on Lean. The app waits for the first frame at launch.
 - **Main thread.** A `MainHop` coalesces Lean→main notifications into one hop. The hop runs
@@ -318,9 +322,11 @@ Counter moved to v1.)
 
 | AppKit | Event |
 |---|---|
-| mouseDown/rightMouseDown | `pointerMove(p)`, then `pointerDown(p, button, clicks: clickCount, mods)`; a right click's point is kept, for where a control's menu pops up |
+| mouseDown/rightMouseDown | `pointerHover(p)`, then `pointerDown(p, button, clicks: clickCount, mods)`. A right click's point positions the control menu. |
 | mouseUp/rightMouseUp | `pointerUp(p, button, mods)` |
-| mouseMoved / dragged | `pointerMove` (hover coalesces, primary drags keep each sample) |
+| mouseMoved / rightMouseDragged | `pointerHover` |
+| mouseDragged | `pointerMove` |
+| mouseEntered | Update hover when idle. During a hold wait for the next drag, up or hover, since entry can also occur at mouse-up. |
 | mouseExited | `pointerExit` |
 | scrollWheel | `scroll(p, dx, dy)` through `ScrollAccumulator` |
 | keyDown with no text field | `key(named or .char(lowercased), mods)`, one per character of a multi-character event |
@@ -358,9 +364,9 @@ Counter moved to v1.)
     to `escape`.
   - `selectAll:`, `copy:`, `cut:`, `undo:` and `redo:` become the edit events.
 - **Clicks from accessibility.** `AXPress`, toggling a checkbox and focusing a text field all
-  become real clicks at the node's centre: `pointerMove`, `pointerDown`, `pointerUp`, then the
-  real pointer position again (or `pointerExit`). They go through Lean's hit test like any
-  click.
+  become clicks at the node's centre. `AXShowMenu` sends a secondary click. Both paths
+  use `pointerHover` before down and after up to restore the real pointer position
+  (or `pointerExit` outside). They go through Lean's hit test like any click.
 - **Mouse during composition.** While there is marked text, mouse events go to the input
   context first, so the IME can commit or move within the composition.
 

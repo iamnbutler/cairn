@@ -405,6 +405,7 @@ error. `button` is `0` primary, `1` secondary.
 | Tag | Event | `a` | `b` | Then | Size |
 |---:|---|---|---|---|---:|
 | 0 | pointerMove | 0 | 0 | point | 12 |
+| 0 | pointerHover | 1 | 0 | point | 12 |
 | 1 | pointerDown | button | mods | point, u32 clicks | 16 |
 | 2 | pointerUp | button | mods | point | 12 |
 | 3 | pointerExit | 0 | 0 | | 4 |
@@ -430,6 +431,13 @@ error. `button` is `0` primary, `1` secondary.
 | 23 | menuClose | 0 | 0 | u32 place | 8 |
 | 24 | menuSelect | 0 | 0 | u32 place, control ref | 16 |
 
+- **Pointer motion.** During a primary press, `pointerMove` carries a held sample.
+  `pointerHover` updates hover and cancels any press without dragging or releasing it.
+  Tag 0 accepts only the two combinations of `a` and `b` above, including inside a
+  `surface` record. This extends CAEV v2 without changing move bytes or lengths. Earlier
+  readers ignored `a` and `b` for tag 0 and decode either form as a move. Earlier senders
+  produce only moves. Reliable cancellation therefore requires both the updated sender
+  and the updated reader. The frame format and C ABI are unchanged.
 - **Keys.** Codes `0` enter, `1` escape, `2` tab, `3` backspace, `4` delete, `5` left,
   `6` right, `7` up, `8` down, `9` home, `10` end, `11` pageUp, `12` pageDown, `13` char,
   `14` menu (the context-menu key: the host sends it for Shift-F10 and the PC Menu key).
@@ -583,7 +591,7 @@ wake MS|none
 close 1|2|3  (v14 only)
 
 events N
-move X Y | down X Y BUTTON CLICKS MODS | up X Y BUTTON MODS | exit | scroll X Y DX DY
+move X Y | hover X Y | down X Y BUTTON CLICKS MODS | up X Y BUTTON MODS | exit | scroll X Y DX DY
 key CODE SCALAR MODS | insert "…" replace=A B|none | marked "…" START LEN replace=A B|none
 unmark | copy | cut | selectAll | undo | redo | paste "…" | resize W H | scale P | focus B
 clock MONO WALL ZONE | sub ID 0 | sub ID 1 | sub ID 2 FRAMES PEAK N SUMSQ:PEAK…

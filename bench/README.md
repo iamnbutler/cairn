@@ -7,6 +7,7 @@ the date, the commit or release measured and the load the machine was under.
 | File | What |
 |---|---|
 | [basics.md](basics.md) | Basics: input → frame at 10 and 1,000 items (a record; the app is in cairn_examples) |
+| [drag.md](drag.md) | Coalesced hover and retained primary motion in the 128-cell grid |
 | [effects.md](effects.md) | effects: latency through the host, and timers |
 | [frame.md](frame.md) | frame encoding (Lean) and decoding (Swift) at 1,000 and 10,000 nodes |
 | [fuzz.md](fuzz.md) | the fuzzer's throughput |

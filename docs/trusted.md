@@ -235,7 +235,7 @@ See [host.md](host.md) for how each piece works.
   interval and distance are the user's system settings, not Lean's.
 - **Pointer positions.** View coordinates are rounded down to integer logical points (y down,
   from the top-left). Lean never sees sub-point positions.
-- **Clicks where they happen** (`assume`, ^7 `hostClicks`). A click reaches Lean as
+- **Clicks where they happen** (`assume`, ^7 `hostClicks`). A click from idle reaches Lean as
   `pointerMove p`, `pointerDown p primary` and `pointerUp p primary`, in order and with nothing
   between, where `p` is the clicked point rounded down as above, with the event's modifiers.
   Every press of every app relies on it.
@@ -264,12 +264,22 @@ See [host.md](host.md) for how each piece works.
 - **Coalescing and primary drags.** The engine assumes intermediate hover positions can
   be dropped. It retains primary-held moves through up, including an excursion and return
   in one batch. It uses the first window's place from the frame to recognize wrapped
-  input and resets the button state on window focus loss or restart. Scroll events keep
-  their own points and deltas in queue order. `EngineDragTests` checks these pointer
-  boundaries across batches, restarts and unrelated surfaces. `make drag-check` sends
-  synthetic AppKit events to `HostView.mouseDown`, `mouseDragged` and `mouseUp` and checks
-  Lean's resulting ranges and widths, including a drag outside the view. It trusts AppKit
-  to deliver physical input and the input method to pass unconsumed events through.
+  input. Window focus loss, restart, primary up and a local `pointerHover` end the hold.
+  The host relies on AppKit distinguishing `mouseDragged` from `mouseMoved`. The latter,
+  secondary motion, positioning before a down (including AX) and restoring the pointer
+  are hover only. When interrupting a hold the hover reaches Lean as `pointerHover`,
+  without coalescing or a synthetic up. Otherwise the usual click triple is unchanged.
+  This requires matching [CAEV v2 senders and readers](frame.md#events). AppKit can
+  announce entry at mouse-up. An enter during a hold supplies no motion and cannot
+  end the hold. The host waits for a drag, up or hover. A lost up with no more events
+  cannot be detected. Scrolls keep their own points and deltas in queue order.
+
+  `EngineDragTests` checks ordering across batches, restarts and unrelated surfaces.
+  `make drag-check` drives a never-shown `HostView` with synthetic AppKit events. It
+  checks Lean's ranges and widths including excursions outside, displaced re-entry,
+  interruption by a new down, secondary tracking, AXPress and AXShowMenu. The test
+  advertises a menu only in the AX mirror and fixes the pointer restore inside the
+  view. Physical delivery and the input method passing events through remain trusted.
 - **Scroll.** Positive `dy` means toward the end of the content. A line is 16 points for
   line-based devices. Fractions are carried, so Lean's total scroll is within one point of
   AppKit's. Load-bearing since #203: the runtime moves a scroll box by exactly these numbers
@@ -1070,7 +1080,7 @@ last fresh frame's. Counters: open, stale, none.
 
 **Evidence.** **Fuzzed** (`ax.show-menu`): for random AX trees, `AXShowMenu` is allowed exactly on
 the elements of controls with a menu (`AxNode.menu`), a menu button is an `AXMenuButton`, and
-performing it sends `[pointerMove, pointerDown secondary, pointerUp secondary]` at the node's
+performing it from idle sends `[pointerMove, pointerDown secondary, pointerUp secondary]` at the node's
 centre, then the pointer back. Conformance compares the role (`AXMenuButton`) on every step.
 
 #### The menu bar shows the app's menu items (`assume`, ^949)

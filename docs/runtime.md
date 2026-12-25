@@ -87,7 +87,8 @@ records the commands for the frame (`diffSubs`). If an event delivers nothing an
 
 | Event | Effect |
 |---|---|
-| `pointerMove p` | hover := control at `p`. If a focused field is pressed (a drag that started in it): `edit c (setCaret i true)` |
+| `pointerMove p` | Update hover. Drag a captured control as described below, or extend a pressed, focused field's selection with `edit c (setCaret i true)`. |
+| `pointerHover p` | Update hover and clear press and capture without changing focus or delivering any actions. |
 | `pointerDown p` on a field `c` | blur the previously focused field if it was another one; focus := `c`; pressed := `c`; `edit c (setCaret i shift)` where `i` is the boundary nearest the click |
 | `pointerDown p` on another control `c` | blur the focused field, if any; focus := none; pressed := `c`; remember the click count |
 | `pointerDown p` on nothing | blur the focused field, if any; focus := none; pressed := none |
@@ -110,8 +111,9 @@ Cursor: `cursor s` is `text` over a field, `pointer` over any other control, `ar
 Set `drag := true` on an enabled `Control` and give its move an `on drag (d : Drag)`
 handler. Keep ordinary handlers for click, double click, keyboard and AX activation.
 The flag defaults to false. Fields keep their caret handling and menu buttons still open
-their menus, even if marked. No event or frame format changes. Exhaustive Lean matches
-on `Action` and `Trigger` need a `drag` case.
+their menus, even if marked. Exhaustive matches on `Action` and `Trigger` need a `drag` case.
+Lean and Swift `Event` matches also need `pointerHover`. Update both ends of
+[CAEV v2](frame.md#events) for cancellation of a lost release.
 
 * Primary down records the point and owner in the runtime. It still blurs the old field
   before the first sample. The click rules above apply until a move **or the up** differs
@@ -127,10 +129,15 @@ on `Action` and `Trigger` need a `drag` case.
 * `d.first` marks the first drag sample. `d.released` marks up, including when the last
   move had the same coordinates. Both can be true. No sequence of intermediate points
   is guaranteed by the input device. A new primary down replaces the previous press.
-* Window focus loss and removal of the pressed ref clear capture. Dropping the opt-in
-  or replacing the source with a field or menu button invalidates the drag. Restoring
-  the flag cannot restart it mid-press. These interruptions send no final action and
-  do not roll back prior updates. A stationary click still uses the ordinary same-ref
+* Window focus loss, removal of the pressed ref and opening a control menu (including
+  from the keyboard) clear capture. When sending events directly, use `pointerMove` for
+  held samples. Use `pointerHover` for buttonless motion, the position before a new
+  primary or secondary down and any pointer restoration. It cancels a missed up without
+  a last displacement, click, field edit or blur. Even a delayed up has no action
+  (`Runtime.hover_cancels`). An exit or entry alone gives no evidence of release.
+* Dropping the opt-in or replacing the source with a field or menu button invalidates
+  the drag. Restoring the flag cannot restart it mid-press. These interruptions send
+  no final action and do not roll back prior updates. A stationary click still uses the ordinary same-ref
   rule. Give each logical control a unique, stable ref. Dispatch checks `enabled` on
   each action. Mirror availability in the view by removing the control when disabled,
   since the runtime cannot inspect a move's predicate. Clipping alone keeps the ref.
@@ -149,6 +156,8 @@ Assign the remainder to the right column. Rebuild headers and rows from the same
 The example commits each sample, so interruption keeps the last visible width. The
 baseline is scratch space, read only during subsequent samples. Never depend on an up
 to clear persistent editing state. The grid uses `ui.pressed` for transient feedback.
+An operation that should commit only on release can instead wait for `d.released` and
+compute its result directly from that sample's total displacement.
 
 This supports one primary pointer in the window. It adds no autoscroll, resize cursor
 or cancellation callback. A single action witness does not replay a captured sequence
@@ -187,8 +196,8 @@ controls are unless their role is `group`, `text`, `heading` or `list`.
 ### Menus on controls
 
 `UI.menu` is the control whose menu is open (docs/surfaces.md, "Menus on controls"). Opening it
-delivers nothing (`step_open_quiet`). `menuSelect p r` with the window's place delivers
-`press r` only if `r` is an enabled item of that open menu (`selectMenu`); otherwise nothing
+cancels the current press and delivers nothing (`step_open_quiet`). `menuSelect p r` with the
+window's place delivers `press r` only for an enabled item of that open menu (`selectMenu`)
 (`menu_select_stale`, `menu_select_absent`). `menuClose` with the window's place closes it. The
 layout after any step closes it too when its control, or the control's menu, is gone.
 `menuSelect` with the menu bar surface's place is checked against the app's menu items
