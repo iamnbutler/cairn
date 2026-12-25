@@ -41,7 +41,8 @@ def linked : Array Lean.Name := #[`Cairn.Geometry, `Cairn.Claim, `Cairn.Effects,
     `Cairn.Text.Wrap, `Cairn.Text.Field, `Cairn.Text.Host, `Cairn.Layout.Core, `Cairn.Layout.Facts,
     `Cairn.Runtime.World, `Cairn.Runtime.Step, `Cairn.Runtime.Abi,
     `Cairn.Frame, `Cairn.Frame.Bytes, `Cairn.Frame.Encode, `Cairn.Frame.Events, `Cairn.Frame.Menu,
-    `Cairn.Frame.Build, `Cairn.Abi, `Cairn.Fuzz.Rng]
+    `Cairn.Frame.Build, `Cairn.Abi,
+    `Cairn.Document.Types, `Cairn.Document.World, `Cairn.Document.Wire, `Cairn.Document, `Cairn.Fuzz.Rng]
 
 @[default_target]
 lean_lib Cairn where
