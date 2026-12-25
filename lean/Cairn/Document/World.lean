@@ -31,6 +31,8 @@ def Outcome.generation : Outcome → Option Lease
 structure World where
   latest : UInt64 := 0
   active : Option Attempt := none
+  /-- The adapter assigns and enqueues all lease-bearing completions in one
+  serial order, even for stale panels. An older receipt cannot authorize cleanup. -/
   generation : Lease := 0
   issued : UInt64 := 0
   pending : List Key := []

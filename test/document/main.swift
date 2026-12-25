@@ -115,8 +115,9 @@ func nativeBoundary() throws {
         var data: [UInt8] = []
         let result = withUnsafeMutablePointer(to: &data) { ptr in
             cairn_session_frame(s, { ctx, p, n in
-            ctx!.assumingMemoryBound(to: [UInt8].self).pointee = Array(UnsafeBufferPointer(start: p, count: n))
-            return true
+                let value = Array(UnsafeBufferPointer(start: p, count: n))
+                ctx!.assumingMemoryBound(to: [UInt8].self).pointee = value
+                return true
             }, ptr)
         }
         check(result == (bad ? CAIRN_BAD_FRAME : CAIRN_OK), "C read \(result)")
@@ -151,14 +152,44 @@ func nativeBoundary() throws {
     let saved = read(s)
     check(try saved == read(s) && (try decode(saved)).requests.count == 1, "repeat publication")
     check(try send(s, try encode([])) == CAIRN_OK && (try decode(read(s))).requests.isEmpty, "duplicated save")
-    var wrong = try encode([.input(.pointerHover(.init(x: 1, y: 2)))])
-    wrong[22] = 2
-    for b in [Array(first.dropLast()), first + [0], wrong, try encode([]), try encode(boot + boot)] {
+    let motion = try encode([.input(.pointerHover(.init(x: 1, y: 2)))])
+    let close = try encode([.close(win)])
+    var malformed = [Array(close.dropLast()), close + [0], first]
+    for offset in [22,23,24] {
+        var wrong = motion
+        wrong[offset] = 2
+        malformed.append(wrong)
+    }
+    for (i,b) in malformed.enumerated() {
         let bad = open(55)
-        check(send(bad,b) == CAIRN_OK && read(bad,bad: true).isEmpty, "malformed batch")
+        check(send(bad,first) == CAIRN_OK && send(bad,close) == CAIRN_OK, "prime close")
+        check(try decode(read(bad)).vote?.decision == .accept, "prime vote")
+        check(send(bad,b) == CAIRN_OK, "body passed C")
+        let status = cairn_session_frame(bad, { _,_,_ in true }, nil)
+        check(status == CAIRN_BAD_FRAME, "malformed batch \(i) left an accepted vote readable")
         check(send(bad,first) == CAIRN_BAD_FRAME, "fault not latched")
         check(cairn_session_close(bad) == CAIRN_OK, "fault close")
     }
+    let unseeded = open(55)
+    check(send(unseeded, try encode([])) == CAIRN_OK && read(unseeded,bad: true).isEmpty, "missing bootstrap")
+    check(cairn_session_close(unseeded) == CAIRN_OK, "unseeded close")
+    // Even a permissive reader cannot negotiate a profile change.
+    table.frame = { _, state in
+        cairn_lean_dec(state)
+        return cairn_document_test_frame(0)
+    }
+    for id: UInt64? in [nil, 54] {
+        let mismatch = open(id)
+        check(read(mismatch, bad: true).isEmpty, "wrong frame incarnation or mode")
+        check(cairn_session_close(mismatch) == CAIRN_OK, "mismatch close")
+    }
+    table.frame = { _, state in
+        cairn_lean_dec(state)
+        return cairn_document_test_legacy(LeanRuntime.bytes(encodeEvents([])))
+    }
+    let downgraded = open(55)
+    check(read(downgraded, bad: true).isEmpty, "legacy frame in document mode")
+    check(cairn_session_close(downgraded) == CAIRN_OK, "downgrade close")
     print("document-check: C pin, startup, malformed data, repeat reads and byte-identical legacy frame (\(original.count) bytes)")
 }
 

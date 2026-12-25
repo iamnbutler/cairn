@@ -125,11 +125,16 @@ theorem key_enc (x : Key) (r : List UInt8) :
     key (Write.key x ++ r) = some (x, r) := by
   simp only [key, Write.key, List.append_assoc, bind_apply, token_enc, target_enc, pure_apply]
 
+theorem ordinary_enc {e : Event} (h : fitsEvent e = true) (r : List UInt8) :
+    ordinary (Enc.event e ++ r) = some (e, r) := by
+  simp only [ordinary, event_enc h, Option.bind_eq_bind, Option.bind_some, List.take_left', BEq.rfl]
+  rfl
+
 theorem input_enc {x : Input} (h : x.Fits) (r : List UInt8) :
     input (Write.input x ++ r) = some (x, r) := by
   cases x with
   | input e => simp only [input, Write.input, List.cons_append, bind_apply, byte_cons,
-      event_enc (show fitsEvent e = true from h), pure_apply]
+      ordinary_enc (show fitsEvent e = true from h), pure_apply]
   | document m =>
     cases m with
     | abandoned _ => exact False.elim h

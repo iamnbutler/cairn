@@ -152,9 +152,16 @@ def target : Dec Target := do
 
 def key : Dec Key := do return ⟨← token, ← target⟩
 
+/-- Require the canonical v2 spelling here, including reserved fields that
+the ordinary legacy decoder skips. Never change legacy admission. -/
+def ordinary : Dec Event := fun bs => do
+  let (e, rest) ← event bs
+  guard (bs.take (Enc.event e).length == Enc.event e)
+  return (e, rest)
+
 def input : Dec Input := do
   match ← byte with
-  | 0 => return .input (← event)
+  | 0 => return .input (← ordinary)
   | 1 => return .document (.bootstrap (← bootstrap))
   | 2 => return .document (.close (← attempt))
   | 3 => return .document (.revoke (← attempt))
