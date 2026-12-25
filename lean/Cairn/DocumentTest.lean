@@ -306,7 +306,8 @@ def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
 
 def receive (s : Model) : Message → Model × List Effect
   | .bootstrap b => (seed b, [.setTimer "seed" 20])
-  | .close a => (beginClose s (some a), [])
+  -- Exercise a wake racing delivery of an already published approval.
+  | .close a => (beginClose s (some a), if a.scope == .application then [.setTimer "close" 150] else [])
   | .revoke _ => (beginClose s none, [])
   | .reply k o => (receiveReply s k o, [])
   | .abandoned l => (enqueue s (.release l), [])

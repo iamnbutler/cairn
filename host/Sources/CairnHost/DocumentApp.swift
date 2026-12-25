@@ -206,8 +206,12 @@ import UniformTypeIdentifiers
         // Main actor owns the full membership check. Do not yield or call
         // AppKit between this check and the ordered engine lock set.
         guard members.allSatisfy({ documents[$0.key] === $0.value }),
-              a.scope == .window || (documents.count == members.count && launching.isEmpty && picker == nil),
-              Engine.commit(approvals, for: a) else { abort(); return }
+              a.scope == .window || (documents.count == members.count && launching.isEmpty && picker == nil)
+        else { abort(); return }
+        // A queued event, wake or newer frame invalidates this snapshot.
+        // Its publication will re-evaluate the attempt with fresh votes.
+        // Decline, revocation and terminal failure abort independently.
+        guard Engine.commit(approvals, for: a) else { return }
         participants = [:]
         attempt = nil
         quitCommitted = a.scope == .application

@@ -293,7 +293,10 @@ exact set and the absence of pending panel, child and file work. It then
 takes the engine admission locks in identity order. Each vote must refer
 to that attempt, incarnation and publication, through its barrier and
 every admitted input. A due wake, in-flight clock, restart or stale vote
-prevents the seal. No engine is stopped until all pass. The host drains
+prevents the seal. A newer publication, including one triggered by a wake
+or queued input, rechecks the attempt with fresh votes. No polling is needed.
+A hover can leave the verdict unchanged. An intervening draft must invalidate
+obsolete consent in Lean. No engine is stopped until all pass. The host drains
 published UI effects once, closes the windows, waits asynchronously for
 owner cleanup and reissues termination. A terminal fault cancels the
 attempt. Close the stopped window explicitly before retrying Quit.

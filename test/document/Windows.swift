@@ -199,6 +199,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         try failedOpen(a, b)
         barriers()
         quit(a, b)
+        cleanQuit()
         try "pass".write(toFile: "windows.pass", atomically: true, encoding: .utf8)
     }
 }
@@ -336,6 +337,7 @@ private extension Windows {
         live.table[2]!(.playSound(name: "unused")) { require($0 == .done, "non-file handler changed") }
         require(try String(contentsOf: path, encoding: .utf8) == "a", "ordinary file effect bypassed owner")
         other.window.performClose(nil)
+        afterVote(other, hover: true)
         until("clean close") { other.committed && other.view.isShutDown }
         focus(b)
         b.type("b")
@@ -390,6 +392,7 @@ private extension Windows {
         host.quit()
         confirm(a)(.discard)
         confirm(b)(.discard)
+        afterVote(b, hover: true)
         until("retry did not quit") { host.finished }
         require(a.committed && b.committed && host.documents.isEmpty, "partial retry")
         print("windows: Cmd-Q dirty veto, both edited, Lean Quit withdrawn, successful atomic retry")
@@ -518,6 +521,38 @@ private extension Windows {
                     host.documents.count == 2, "failure crossed windows or installed refused document")
         }
         print("windows: rejected format and absent file delivered only to initiating Lean session")
+    }
+
+    // Keep Main out of the run loop between the vote and a real
+    // intervening input. The coordinator must await the next publication.
+    static func afterVote(_ d: DocumentWindow, hover: Bool) {
+        let e = d.engine
+        guard let vote = e.wait(through: e.lastSeq) else { require(false, "missing vote"); return }
+        if hover {
+            e.send([.pointerHover(.init(x: 8, y: 19))])
+        } else {
+            require(vote.frame.wake != nil, "expected a scheduled clock")
+            let end = Date().addingTimeInterval(3)
+            while e.latest?.version == vote.version && Date() < end {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
+        require(e.wait(through: e.lastSeq)!.version > vote.version, "no fresh frame after vote")
+    }
+
+    static func cleanQuit() {
+        let h = DocumentCoordinator(offscreen: config, presentation: panels)
+        NSApp.delegate = h
+        h.newDocument()
+        h.newDocument()
+        until("two clean windows") { h.documents.count == 2 && h.documents.values.allSatisfy { $0.settled } }
+        let a = h.documents[1]!, b = h.documents[2]!
+        h.quit()
+        afterVote(a, hover: true)
+        afterVote(b, hover: false)
+        until("stale clean votes stranded Quit") { h.finished }
+        require(a.committed && b.committed, "partial clean Quit")
+        print("windows: fresh votes after hover, clock wake and accepted sheets")
     }
 
     static func barriers() {
