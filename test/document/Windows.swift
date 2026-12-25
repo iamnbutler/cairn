@@ -196,6 +196,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         geometry(a, b)
         try operations(a, b)
         try adverse(a, b)
+        try failedOpen(a, b)
         barriers()
         quit(a, b)
         try "pass".write(toFile: "windows.pass", atomically: true, encoding: .utf8)
@@ -317,14 +318,22 @@ private extension Windows {
         other.settle()
         require(other.window.representedURL == invalid && panels.recentURLs == [path, invalid],
                 "cancel changed identity")
-        for request in [Request.writeFile(path: path.path, data: [0]),
-                        .appendFile(path: path.path, data: [1]), .deleteFile(path: path.path)] {
-            let denied = Mutex(false)
-            other.engine.world.handlers.table[request.kindCode]!(request) { result in
-                if case .failed(.denied, _) = result { denied.withLock { $0 = true } }
+        // Run the live policy over inert success handlers. Even if
+        // offscreen blocks everything, a missing live denial fails here.
+        let inert = Handlers(table: Handlers.standard.table.mapValues { _ in { _, reply in reply(.done) } })
+        let live = DocumentWindow.handlers(inert, offscreen: false)
+        for handlers in [live, other.engine.world.handlers] {
+            for request in [Request.writeFile(path: path.path, data: [0]), .readFile(path: path.path),
+                            .listDir(path: folder.path), .makeDir(path: folder.path),
+                            .appendFile(path: path.path, data: [1]), .deleteFile(path: path.path)] {
+                let denied = Mutex(false)
+                handlers.table[request.kindCode]!(request) { result in
+                    if case .failed(.denied, _) = result { denied.withLock { $0 = true } }
+                }
+                require(denied.withLock { $0 }, "ordinary file operation did not terminate with denial")
             }
-            require(denied.withLock { $0 }, "ordinary file operation did not terminate with denial")
         }
+        live.table[2]!(.playSound(name: "unused")) { require($0 == .done, "non-file handler changed") }
         require(try String(contentsOf: path, encoding: .utf8) == "a", "ordinary file effect bypassed owner")
         other.window.performClose(nil)
         until("clean close") { other.committed && other.view.isShutDown }
@@ -477,6 +486,28 @@ private extension Windows {
         decline(.discard)
         require(a.engine.acceptsInput && b.engine.acceptsInput, "restart stranded owner")
         print("windows: fault during Quit, unbound recovery, 4302 inputs, oversized paste and write, retry, restart")
+    }
+
+    static func failedOpen(_ a: DocumentWindow, _ b: DocumentWindow) throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let invalid = root.appendingPathComponent("Invalid.test")
+        try Data([0xff]).write(to: invalid)
+        let recent = panels.recentURLs, reports = panels.failures
+        func has(_ d: DocumentWindow, _ message: String) -> Bool {
+            d.frame?.frame.surfaces.last?.status.menu.contains { $0.label == message } == true
+        }
+        for (url, message) in [(invalid, "Invalid document"),
+                               (root.appendingPathComponent("Missing.test"), "Read error \(ENOENT)")] {
+            focus(b)
+            b.command("o")
+            let send = pick(b)
+            focus(a)
+            send(url)
+            until("missing originating failure \(message)") { has(b, message) }
+            require(!has(a, message) && panels.failures == reports && recent == panels.recentURLs &&
+                    host.documents.count == 2, "failure crossed windows or installed refused document")
+        }
+        print("windows: rejected format and absent file delivered only to initiating Lean session")
     }
 
     static func barriers() {

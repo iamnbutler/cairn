@@ -36,6 +36,7 @@ structure Model where
   tooLarge : Bool := false
   appearing : Nat := 0
   drags : Nat := 0
+  openError : String := ""
 
 def enqueue (s : Model) (cmd : Command) : Model :=
   { s with next := s.next + 1, outbox := s.outbox ++ [⟨s.next, cmd⟩] }
@@ -181,7 +182,7 @@ def menu (s : Model) : List MenuItem :=
      .button ⟨9305, 0⟩ "New" true (some { key := .char 'n' }),
      .button ⟨9305, 1⟩ "Open" true (some { key := .char 'o' }),
      .button ⟨9303, s.revision⟩ "Save" (canSave s) (some { key := .char 's' }),
-     .button ⟨9304, 0⟩ "Save As" (!busy s && !s.blocked)],
+     .button ⟨9304, 0⟩ "Save As" (!busy s && !s.blocked), .info s.openError],
    .submenu "Edit" none [
      .button ⟨9309, 0⟩ "Undo" (!s.field.undoStack.isEmpty) (some { key := .char 'z' })],
    .submenu "View" none [
@@ -259,6 +260,8 @@ def fail (s : Model) (uncertain := false) : Model :=
 def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
   let t := { s with outbox := s.outbox.filter (·.key != k) }
   match k.target, o with
+  | .open, .failed .unaccepted => { t with openError := "Invalid document" }
+  | .open, .failed (.io n) => { t with openError := s!"Read error {n}" }
   | .new, _ | .open, _ => t
   | .confirm a, .choice c =>
     if t.asked != some t.revision then fail t else

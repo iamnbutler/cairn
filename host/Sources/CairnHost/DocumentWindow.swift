@@ -41,12 +41,7 @@ import CairnRender
         let world = World(devices: app.offscreen ? .inert : .live, images: images)
         // An ordinary file effect must not bypass another session's lease.
         // Use a terminal reply even in offscreen mode.
-        let files: Set<UInt8> = [0, 1, 4, 5, 6, 15]
-        for kind in world.handlers.table.keys where app.offscreen || files.contains(kind) {
-            world.handlers.table[kind] = { _, reply in
-                reply(.failed(.denied, "Request unavailable in this document host"))
-            }
-        }
+        world.handlers = Self.handlers(world.handlers, offscreen: app.offscreen)
         let scale = HostView.percent(NSScreen.main?.backingScaleFactor ?? 2)
         let engine = Engine(size: config.size, scalePercent: scale, world: world,
                             app: config.app, id: id, limits: config.limits, seed: seed)
@@ -70,6 +65,17 @@ import CairnRender
             if self.app?.offscreen == false { NSSound.beep() }
         }
         view.onApply = { [weak self] frame in self?.apply(frame) }
+    }
+
+    static func handlers(_ base: Handlers, offscreen: Bool) -> Handlers {
+        var handlers = base
+        let files: Set<UInt8> = [0, 1, 4, 5, 6, 15]
+        for kind in base.table.keys where offscreen || files.contains(kind) {
+            handlers.table[kind] = { _, reply in
+                reply(.failed(.denied, "Request unavailable in this document host"))
+            }
+        }
+        return handlers
     }
 
     private func install(_ app: DocumentCoordinator, _ frame: DocumentFrame) {
