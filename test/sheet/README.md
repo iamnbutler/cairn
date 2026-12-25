@@ -1,8 +1,7 @@
 # Local worksheet
 
-The Mac app starts with two weeks of sample bakery sales and two empty rows. Data lives
-in memory. The model still imports only Lean core. The app uses this checkout's Cairn,
-AppKit host and Metal renderer by path, as in `test/fixture`.
+A local Mac demo of one worksheet. The model uses Lean core. The app uses this
+checkout's Cairn, AppKit host and Metal renderer by path, as in `test/fixture`.
 
 ## Run and check
 
@@ -12,8 +11,8 @@ use the package targets below. Only `run` opens a window.
 ```sh
 make -C test/sheet build
 make -C test/sheet run
-make -C test/sheet check
-make -C test/sheet capture
+make -C test/sheet native   # headless save, failure, retry and reopen
+make -C test/sheet check    # all worksheet checks, including both replays
 ```
 
 - Click a cell or move with the arrows. The value bar selects the current number for replacement.
@@ -25,9 +24,39 @@ make -C test/sheet capture
   Each column total and net sales update from the cells, with refunds counted as negatives.
 - Undo and Redo restore snapshots. ⌘Z and ⇧⌘Z use the field's own history first when available.
   The sheet buttons act on committed writes.
-- The grid has 16 rows and eight columns. It has no formulas, range dragging or persistence.
+- The grid has 16 rows and eight columns. It has no formulas or range dragging.
   Values with more than seven digits show as `######` in the grid. Select a cell to read its
   exact value in the bar. The net total shows up to 15 digits.
+
+## Save and reopen
+
+- On the first clock the app requests `bakery.sheet`. The host confines it to
+  `test/sheet/.worksheet/` in this checkout. Only a missing file makes the sample
+  data a writable new worksheet. A valid file opens automatically. An invalid or
+  unreadable file at launch stays protected. Reopen retries a read.
+- Press Return to commit a draft or Esc to discard it. **Save** writes the current
+  cells and directed selection. Selection alone is transient and leaves dirty status
+  unchanged. Every accepted edit, paste, undo or redo starts a new revision, even
+  when it restores identical bytes. History is local to the session.
+- Editing during **Saving…** is allowed. A success acknowledges just the revision
+  sent. Save again for newer edits. **Retry** after a failed write saves the latest
+  committed worksheet. No write overlaps another read or write.
+- **Reopen** replaces a clean sheet or untouched startup sample and clears history.
+  A live draft or a commit before the reply prevents replacement. Invalid bytes
+  and read failures preserve cells, history, selection and draft. If edits raced
+  the initial read of an existing file, Save stays blocked to protect that file.
+- **Safe to close** requires `DocumentSave.canClose` and no live draft. The app
+  does not intercept Quit or window close. Wait for writes before closing or
+  restarting. `Engine.restart` drops old replies and cannot cancel filesystem work
+  already running. Missing replies leave requests pending.
+
+The private directory is locked to one demo process. The host rejects links and
+checks for unexpected file changes before writing. It assumes a trusted checkout
+and no concurrent external writers. This is a single local test slot with atomic
+replacement, without crash recovery, conflict resolution or a file picker.
+[Sheet.Codec](lean/Sheet/Codec.lean) proves `decode_encode`. Malformed data can
+fail to decode, but a valid change can even preserve the total. There is no checksum
+or bit-rot detection. Inputs must fit memory and the host's 32-bit wire lengths.
 
 ## Replay the paste
 
@@ -56,12 +85,20 @@ also move vertically outside a draft.
 
 ## Checks and evidence
 
-The root `make check` checks the framework separately. The package's `check` builds the app,
-verifies the seven capture steps, checks the local ledger, audits axioms, replays the kernel
-and runs ten 40-step runtime fuzz sequences. [Worksheet.lean](lean/Worksheet.lean) declares
-`sheet^1` through `sheet^6`. The final claim proves the shared history bound across all
-handlers and supplies an explicit decision procedure for the fuzzer. Its report is
-`build/fuzz/Worksheet.json` within this package.
+The root `make check` includes the worksheet's lint, ledger, axiom audit, kernel
+replay, link check, seven-step capture, native file replay and ten 40-step runtime
+fuzz sequences. [Worksheet.lean](lean/Worksheet.lean) preserves `sheet^1`–`sheet^6`,
+including the shared history bound across actions and replies. Save and Reopen are
+`sheet^7` and `sheet^8`. Look under `test/sheet/build/` for `audit.json`, `kernel.log`,
+`save.log`, `save-check/*.png` and `fuzz/Worksheet.json`.
+
+[Checks.Save](lean/Checks/Save.lean) proves the Save dispatch and the effect of an
+old success after Undo. It schedules replies through the runtime alongside the
+[codec regressions](lean/Checks/Codec.lean). [The native replay](Sources/Sheet/SaveCheck.swift)
+runs the linked Lean app on a dedicated thread, drives the controls by frame coordinates,
+and holds a real World callback after verifying the snapshot on disk. It compares all
+128 values and both selection corners on reopen. It uses a disposable private directory,
+offscreen Metal and synthetic paste events. It never touches the demo file or clipboard.
 
 The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum
 window size. These cover the 128 hit targets, focus, visible totals and feedback, exact
@@ -123,3 +160,5 @@ from the same directory after building. The first should exit 1 and the second 0
 printf '%s\n' 'import Checks' 'open Sheet.Checks' '#guard checkAt ⟨14, 7⟩ clipped' | lake env lean --stdin
 printf '%s\n' 'import Checks' 'open Sheet.Checks' '#guard checkAt ⟨14, 7⟩ pasteTakings' | lake env lean --stdin
 ```
+
+See [worksheet gate timings](../../bench/sheet.md) for the measured cost.

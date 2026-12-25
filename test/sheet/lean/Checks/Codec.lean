@@ -22,6 +22,7 @@ def saved := encode sheet
 -- Independent v1 bytes. The last two cell codes are 2^65 + 3 and 2^65.
 #guard saved.toList == [1, 15, 7, 14, 6] ++ List.replicate 118 0 ++ [1, 129, 0] ++
   List.replicate 6 0 ++ [132] ++ List.replicate 8 128 ++ [3, 132] ++ List.replicate 8 128 ++ [0]
+theorem fixture_roundtrip : decode saved = some sheet := decode_encode sheet
 #guard decode saved == some sheet
 #guard decode (encode {}) == some {}
 

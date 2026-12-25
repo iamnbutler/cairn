@@ -98,6 +98,19 @@ close-check: lean
 			-Xlinker "$$app" $(LIB) -lc++ -o build/close-test
 	python3 test/close/check.py build/close-test
 
+# The worksheet uses the same proof gates as the framework, plus the linked
+# replay. Keep these prerequisites additive so each gate works on its own.
+.PHONY: sheet-lint sheet-audit sheet-kernel sheet-ledger sheet-test
+lint: sheet-lint
+audit: sheet-audit
+kernel: sheet-kernel
+ledger: sheet-ledger
+check: sheet-test
+
+sheet-audit sheet-ledger sheet-kernel sheet-test: lean
+sheet-lint sheet-audit sheet-ledger sheet-kernel sheet-test:
+	$(MAKE) -C test/sheet $(@:sheet-%=%)
+
 # region: make-fixture
 # test/fixture: Cairn's own app (test/fixture/README.md), a package of its own that requires this
 # checkout by path. The framework's per-app checks (selftest, fuzz-quick, size, bench) run on it

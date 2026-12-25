@@ -18,6 +18,7 @@ let package = Package(
             dependencies: ["CSheet",
                            .product(name: "CLean", package: cairn),
                            .product(name: "CairnFrame", package: cairn),
+                           .product(name: "CairnRender", package: cairn),
                            .product(name: "CairnHost", package: cairn),
                            .product(name: "CairnCapture", package: cairn)],
             linkerSettings: [.unsafeFlags(["-L" + lib, "-lsheet"])]),

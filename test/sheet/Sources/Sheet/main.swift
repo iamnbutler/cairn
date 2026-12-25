@@ -15,6 +15,17 @@ let size = Size(w: 944, h: 728)
 if let code = MapCapture.main(CommandLine.arguments, size: size, core: { LeanCore(app) }) {
     exit(code)
 }
-MainActor.assumeIsolated {
-    CairnApp.main(CairnApp.Config(title: "Worksheet", size: size) { LeanCore(app) })
+if CommandLine.arguments.contains("--save-check") {
+    exit(SaveCheck.run(app: app, size: size))
+}
+do {
+    let file = try DemoFile(in: DemoFile.package.appendingPathComponent(".worksheet"))
+    print("Worksheet file: \(file.url.path)")
+    MainActor.assumeIsolated {
+        CairnApp.main(CairnApp.Config(title: "Worksheet", size: size,
+                                     makeWorld: { _ in file.world() }) { LeanCore(app) })
+    }
+} catch {
+    print("Cannot open the private worksheet directory. Check permissions or close the other instance.")
+    exit(1)
 }

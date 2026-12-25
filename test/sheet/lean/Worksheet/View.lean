@@ -41,16 +41,39 @@ def red : Color := ⟨174, 53, 38, 255⟩
 def label (text : String) (size weight : Nat) (color : Color) : Node :=
   .text { font := { size, weight, tabular := true }, color } text
 
-def title (w : Worksheet) : Node :=
+def fileStatus (s : Model) : String × Color :=
+  if s.doc.pending then ("Saving…", green) else
+  if s.reading.isSome then ("Reading…", muted) else
+  if !decide (Wire.FitsU32 s.nextReq) then ("Request limit reached", red) else
+  match s.fileNotice with
+  | .writeFailed => ("Save failed · Retry", red)
+  | .readFailed => ("Read failed", red)
+  | .invalid => ("Invalid file", red)
+  | .kept => ("Read skipped · Kept edits", red)
+  | .none =>
+    if s.source == .newFile then ("New worksheet", muted)
+    else if s.doc.dirty then ("Unsaved changes", ink)
+    else if s.editing then ("Editing", muted) else ("Saved", green)
+
+def closeStatus (s : Model) : String :=
+  if s.canClose then "Safe to close"
+  else if s.editing then "Draft · Keep open"
+  else "Dirty · Keep open"
+
+def title (s : Model) : Node :=
+  let w := s.book.current
+  let (status, color) := fileStatus s
   .box { axis := .row, width := .fill, height := .fixed 54, justify := .stretch, align := .center }
     none [
       .box { gap := 3 } none [
         label "Bakery sales" 25 700 ink,
         label "October 1–16, 2026   ·   Daily receipts in whole dollars" 13 450 muted ],
+      .box { align := .center, gap := 3 } none [
+        label status 15 600 color, label (closeStatus s) 13 450 muted ],
       .box { align := .finish, gap := 1 } none [
         label "Net sales  ·  USD" 13 550 muted, label (amount w.total 15 true) 26 700 green ] ]
 
-def historyButton (ui : UI) (r : ControlRef) (text : String) (enabled : Bool) : Node :=
+def toolButton (ui : UI) (r : ControlRef) (text : String) (enabled : Bool) : Node :=
   let focus := ui.focus == some r
   let hot := enabled && (ui.hover == some r || focus)
   .box { width := .fixed 74, height := .fill, radius := 7, align := .center, justify := .center,
@@ -72,8 +95,10 @@ def toolbar (s : Model) (ui : UI) : Node :=
           { font := { size := 16, tabular := true }, color := ink }
           { ref := editor, role := .textField, label := "Value at " ++ address p }
           (s.field.view focus) ],
-    historyButton ui undoRef "Undo" (!s.book.past.isEmpty),
-    historyButton ui redoRef "Redo" (!s.book.future.isEmpty) ]
+    toolButton ui undoRef "Undo" (!s.book.past.isEmpty),
+    toolButton ui redoRef "Redo" (!s.book.future.isEmpty),
+    toolButton ui saveRef (if s.fileNotice == .writeFailed then "Retry" else "Save") (canSave s),
+    toolButton ui reopenRef "Reopen" (canReopen s) ]
 
 def tile (bg : Color) : Style :=
   { width := .fill, height := .fill, justify := .center, align := .finish, clip := true,
@@ -131,7 +156,7 @@ def feedback (s : Model) : String × Color :=
   match s.notice with
   | .ready => if s.editing then ("Return to apply   ·   Esc to cancel", green)
               else ("Selected " ++ range, muted)
-  | .saved => ("Updated " ++ range, green)
+  | .updated => ("Updated " ++ range, green)
   | .pasted => ("Pasted " ++ range, green)
   | .undone => ("Undone   ·   Selected " ++ range, green)
   | .redone => ("Redone   ·   Selected " ++ range, green)
@@ -150,7 +175,7 @@ def view (s : Model) (ui : UI) : Node :=
     else "Arrows to move   ·   Type then Return   ·   ⌘V to paste"
   .box { width := .fill, height := .fill, gap := 14, padding := ⟨18, 24, 16, 24⟩,
          background := some paper, clip := true } none [
-    title s.book.current, toolbar s ui, grid s.book.current ui,
+    title s, toolbar s ui, grid s.book.current ui,
     .box { axis := .row, width := .fill, height := .fixed 20, align := .center, justify := .stretch }
       none [label message 13 550 color,
             label hint 13 450 muted] ]

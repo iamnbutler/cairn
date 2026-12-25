@@ -19,7 +19,9 @@ lean_lib Worksheet where
 
 /-- Build examples separately so an app importing Sheet never links test data. -/
 @[default_target]
-lean_lib Checks
+lean_lib Checks where
+  globs := #[.andSubmodules `Checks]
 
+@[default_target]
 lean_exe fuzz where
   root := `FuzzMain

@@ -1,9 +1,9 @@
 module
 
 public import Cairn
-public import Sheet
+public import Sheet.Codec
 
-/-! The sheet owns all data and history. Only the current draft and feedback live here. -/
+/-! The sheet owns all data and history. The file session and draft live outside the undo stacks. -/
 
 @[expose] public section
 
@@ -41,8 +41,22 @@ def editor : ControlRef := ⟨3, 0⟩
 def undoRef : ControlRef := ⟨4, 0⟩
 def redoRef : ControlRef := ⟨5, 0⟩
 
+def saveRef : ControlRef := ⟨7, 0⟩
+def reopenRef : ControlRef := ⟨8, 0⟩
+
+-- A logical name. Only the demo host chooses the containing directory.
+def fileName := "bakery.sheet"
+
+inductive Source where
+  | unchecked | newFile | stored
+deriving BEq, Repr
+
+inductive FileNotice where
+  | none | writeFailed | readFailed | invalid | kept
+deriving BEq, Repr
+
 inductive Notice where
-  | ready | saved | pasted | undone | redone
+  | ready | updated | pasted | undone | redone
   | invalidEdit | rejectedPaste (error : Error)
 deriving BEq, Repr
 
@@ -51,6 +65,13 @@ structure Model where
   field : Text.Field
   editing : Bool := false
   notice : Notice := .ready
+  doc : DocumentSave Worksheet
+  /-- Session-wide, including the first read. Never restored from a file or history. -/
+  nextReq : Nat := 0
+  reading : Option Nat := none
+  /-- Save only after a successful load or a confirmed absence at launch. -/
+  source : Source := .unchecked
+  fileNotice : FileNotice := .none
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/
@@ -59,20 +80,109 @@ def readField (w : Worksheet) : Text.Field :=
   let field := Text.Field.ofString ((value.map toString).getD "") "Integer"
   { field with anchor := 0 }
 
-def load (book : State) : Model := { book, field := readField book.current }
+def cancelDraft (s : Model) : Model :=
+  { s with field := readField s.book.current, editing := false, notice := .ready }
 
-def initial := load { current := opening }
+def Model.canClose (s : Model) : Bool := s.doc.canClose && !s.editing
+
+/-- Recheck at delivery. The only dirty content we may replace is untouched sample data. -/
+def replaceable (s : Model) : Bool :=
+  s.canClose || (s.source == .unchecked && s.doc.revision == 1 && !s.doc.pending && !s.editing)
+
+def idle (s : Model) : Bool :=
+  !s.doc.pending && s.reading.isNone && decide (Wire.FitsU32 s.nextReq)
+
+def canSave (s : Model) : Bool := idle s && s.source != .unchecked && s.doc.dirty && !s.editing
+
+def canReopen (s : Model) : Bool := idle s && replaceable s
+
+/-- One allocator for all requests. Callers check availability before dispatch. -/
+def issue (s : Model) (send : Nat → Model × List Effect) : Model × List Effect :=
+  let (t, es) := send s.nextReq
+  ({ t with nextReq := s.nextReq + 1 }, es)
+
+def readFile (s : Model) : Model × List Effect :=
+  issue s fun id =>
+    ({ s with reading := some id, fileNotice := .none }, [.request id (.readFile fileName)])
+
+def bootstrap := readFile {
+  book := { current := opening }
+  doc := (DocumentSave.loaded fileName opening).edit opening
+  field := readField opening }
+
+def initial := bootstrap.1
+
+/-- Freeze the live selection along with the committed cells. Navigation itself is transient. -/
+def snapshot (s : Model) := { s.doc with content := s.book.current }
+
+def saveFile (s : Model) : Model × List Effect :=
+  issue s fun id =>
+    let (doc, es) := (snapshot s).save Codec.encode id
+    ({ s with doc, fileNotice := .none }, es)
+
+/-- Link the exact bytes on the move to the public round-trip theorem. -/
+theorem save_roundtrip (s : Model) (sent : (saveFile s).2 ≠ []) :
+    (saveFile s).2 = [.request s.nextReq (.writeFile s.doc.path (Codec.encode s.book.current))] ∧
+    Codec.decode (Codec.encode s.book.current) = some s.book.current :=
+  ⟨((snapshot s).save_snapshot Codec.encode s.nextReq sent).2.2.2.2.2, Codec.decode_encode _⟩
+
+def finishRead (s : Model) (r : Reply) : Model :=
+  let t := { s with reading := none }
+  match r with
+  | .bytes bytes =>
+    match Codec.decode bytes with
+    | none => { t with fileNotice := .invalid }
+    | some w =>
+      if replaceable s then
+        { book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
+          source := .stored, nextReq := s.nextReq }
+      else { t with fileNotice := .kept }
+  | .failed .notFound _ =>
+    if s.source == .unchecked then { t with source := .newFile } else { t with fileNotice := .readFailed }
+  | _ => { t with fileNotice := .readFailed }
+
+theorem keep_unsaved (s : Model) (r : Reply) (busy : replaceable s = false) :
+    (finishRead s r).book = s.book ∧ (finishRead s r).field = s.field ∧
+    (finishRead s r).doc = s.doc ∧ (finishRead s r).editing = s.editing := by
+  unfold finishRead
+  split
+  · split
+    · exact ⟨rfl, rfl, rfl, rfl⟩
+    · rw [ite_eq_right (by rw [busy]; decide)]
+      exact ⟨rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl⟩
+
+def receive (s : Model) : Msg → Model × List Effect
+  | .reply id r =>
+    if s.reading == some id && r.answers .readFile then (finishRead s r, [])
+    else
+      let doc := s.doc.receive id r
+      if s.doc.pending && !doc.pending then
+        if r == .done then ({ s with doc, source := .stored }, [])
+        else ({ s with doc, fileNotice := .writeFailed }, [])
+      else (s, [])
+  | _ => (s, [])
+
+def committed (s : Model) (a : Sheet.Action) : Bool :=
+  match a with
+  | .select .. => false
+  | .undo => !s.book.past.isEmpty
+  | .redo => !s.book.future.isEmpty
+  | _ => true
 
 def perform (s : Model) (a : Sheet.Action) : Model :=
   let result := update s.book a
-  { book := result.state
+  { s with
+    book := result.state
+    doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
     editing := result.error.isSome && s.editing
     notice := match result.error, a with
       | some e, .paste _ => .rejectedPaste e
       | some _, _ => .invalidEdit
       | none, .select .. => .ready
-      | none, .edit _ => .saved
+      | none, .edit _ => .updated
       | none, .paste _ => .pasted
       | none, .undo => .undone
       | none, .redo => .redone }

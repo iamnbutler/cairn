@@ -76,7 +76,7 @@ move ^3 enterValue (s : Model) "Edit a number or paste a rectangle" in ^1 where
       · intro n parsed p; exact edit_get s.book _ n parsed p
       · intro e bad; simp only [perform, edit_invalid s.book _ e bad, and_self]
   on cancel
-    apply := load s.book
+    apply := cancelDraft s
     post t := t.book = s.book ∧ t.editing = false
     sound := by intro s; exact ⟨rfl, rfl⟩
 
@@ -112,7 +112,26 @@ move ^5 redoWrite (s : Model) "Redo a write" in ^1 where
           (update s.book .redo).state.past = _
         simp only [update, hf, and_self]
 
-def machine : Machine Model := { init := initial, moves := moves% }
+move ^7 saveWorksheet (s : Model) "Save the worksheet" in ^1 where
+  does "Press Save after committing the entry."
+  sees "The request records the current revision and selection. The sheet stays editable."
+  enabled := canSave s
+  on press
+    emit := let (t, es) := saveFile s; (t, .focus editor :: es)
+    post t := t.book = s.book ∧ t.nextReq = s.nextReq + 1 ∧
+      t.doc = ((snapshot s).save Codec.encode s.nextReq).1
+    sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
+
+move ^8 reopenWorksheet (s : Model) "Reopen the worksheet" in ^1 where
+  does "Press Reopen when no write or edit is pending."
+  sees "Wait for the file without changing the current sheet."
+  enabled := canReopen s
+  on press
+    emit := let (t, es) := readFile s; (t, .focus editor :: es)
+    post t := t.book = s.book ∧ t.reading = some s.nextReq ∧ t.nextReq = s.nextReq + 1
+    sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
+
+def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
   s.book.past.length + s.book.future.length ≤ historyLimit
@@ -133,6 +152,26 @@ theorem choose_bound (s : Model) (k : Nat) (h : bounded s) : bounded (choose s k
   · exact perform_bound _ h
   · exact h
 
+theorem receive_bound (s : Model) (m : Msg) (h : bounded s) :
+    bounded (receive s m).1 := by
+  cases m with
+  | reply id r =>
+    simp only [receive]
+    split
+    · unfold finishRead
+      split
+      · split
+        · exact h
+        · split
+          · exact Nat.zero_le _
+          · exact h
+      · split <;> exact h
+      · exact h
+    · split
+      · split <;> exact h
+      · exact h
+  | _ => exact h
+
 invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
   does "Selection, text input, paste, undo and redo keep at most 32 worksheets in both stacks combined."
   holds s := bounded s
@@ -148,12 +187,16 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       · exact perform_bound _ h
       · exact h) (fun _ h => h))
     (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
-    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h) Move.all_nil)))
+    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h)
+    (Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
+    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h) Move.all_nil)))))
+  receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
 
 def app : App Model :=
   { machine.toApp [.window 1 "Worksheet" view] claimInfos (some editor) with
+    initEffects := bootstrap.2
     minSize := fun _ => ⟨880, 680⟩ }
 
 end Sheet.Desktop

@@ -6,3 +6,5 @@
 4	move	active	37021d9246acaa03	Undo a write
 5	move	active	c71127dc3d9a900c	Redo a write
 6	invariant	active	03c516d7c1613588	Undo and redo share a 32-snapshot limit
+7	move	active	8db72687283bf310	Save the worksheet
+8	move	active	262bc5b57d55dbb8	Reopen the worksheet
