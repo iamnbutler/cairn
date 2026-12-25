@@ -1,6 +1,5 @@
 import CLean
 import CairnFrame
-import Foundation
 
 /// The bytes that cross the boundary: events in, frames out. v1 is specified in docs/frame.md
 /// and implemented by CairnFrame's decoder and encoder (`FrameV1Codec`), the only codec.
@@ -52,30 +51,17 @@ public struct LeanApp: Sendable {
     }
 }
 
-/// The Lean runtime, initialized once per process on the first thread that needs it. Every
-/// later thread registers itself with `cairn_lean_thread_begin` (docs/spike-boundary.md).
-public enum LeanRuntime {
-    nonisolated(unsafe) private static var initialized = false
-    private static let lock = NSLock()
+#if DEBUG
+private let exitOnPanic: UInt8 = 1
+#else
+private let exitOnPanic: UInt8 = 0
+#endif
 
-    /// Call on a thread before it calls into Lean. The first call initializes the runtime, the
-    /// framework (`Cairn.Abi`, which text metrics need) and then `module`; later calls
-    /// register the thread.
+/// Compatibility for tools that call other Lean exports directly. Sessions use
+/// the same C runtime and register their own threads.
+public enum LeanRuntime {
     public static func enter(module: cairn_module_init) {
-        lock.lock()
-        defer { lock.unlock() }
-        if initialized {
-            cairn_lean_thread_begin()
-        } else {
-            #if DEBUG
-            let exitOnPanic: UInt8 = 1
-            #else
-            let exitOnPanic: UInt8 = 0
-            #endif
-            let inits: [cairn_module_init?] = [initialize_cairn_Cairn_Abi, module]
-            inits.withUnsafeBufferPointer { cairn_lean_init($0.baseAddress, $0.count, exitOnPanic) }
-            initialized = true
-        }
+        cairn_lean_enter(module, exitOnPanic)
     }
 
     public static func bytes(_ b: [UInt8]) -> OpaquePointer {
@@ -89,32 +75,77 @@ public enum LeanRuntime {
     }
 }
 
-/// Runs a `LeanApp`, holding its state. Lives on the Lean thread.
+private struct SessionError: Error {
+    let status: cairn_status
+}
+
+/// An AppCore on the Lean thread. C owns the session. The adapters below
+/// preserve LeanApp's Swift closures (including apps with other export names).
 public final class LeanCore: AppCore {
     private let app: LeanApp
-    private var state: OpaquePointer?
+    private var session: OpaquePointer?
+    // AppCore.start and step don't throw. Report a failure on the next frame.
+    private var status = CAIRN_OK
 
     public init(_ app: LeanApp) { self.app = app }
 
-    /// Called again by `Engine.restart` (debug socket): the old state is released and the thread,
-    /// already registered with Lean, is not registered twice.
+    private static func exports(_ context: UnsafeMutableRawPointer?) -> LeanApp {
+        Unmanaged<LeanCore>.fromOpaque(context!).takeUnretainedValue().app
+    }
+
     public func start(size: Size, scalePercent: UInt32) {
-        if let old = state { cairn_lean_dec(old) } else { LeanRuntime.enter(module: app.module) }
-        state = app.initialize(UInt32(max(0, size.w)), UInt32(max(0, size.h)), scalePercent)
+        close()
+        var table = cairn_exports(
+            module: app.module, context: Unmanaged.passUnretained(self).toOpaque(),
+            init: { LeanCore.exports($0).initialize($1, $2, $3) },
+            step: { LeanCore.exports($0).step($1!, $2!) },
+            frame: { LeanCore.exports($0).frame($1!) })
+        status = cairn_session_open(UInt32(CAIRN_SESSION_ABI), &table, exitOnPanic,
+                                    UInt32(max(0, size.w)), UInt32(max(0, size.h)), scalePercent, &session)
     }
 
     public func step(_ events: [Event]) {
-        guard let s = state else { return }
-        state = app.step(s, LeanRuntime.bytes(app.codec.encode(events)))
+        guard let session, status == CAIRN_OK else { return }
+        status = app.codec.encode(events).withUnsafeBufferPointer {
+            cairn_session_step(session, $0.baseAddress, $0.count)
+        }
+    }
+
+    private struct Read {
+        let codec: BoundaryCodec
+        var result: Result<Frame, Error>?
     }
 
     public func frame() throws -> Frame {
-        guard let s = state else { throw CodecError.noState }
-        cairn_lean_inc(s)  // frame consumes its argument; keep ours
-        return try LeanRuntime.withBytes(app.frame(s)) { try app.codec.decodeFrame($0) }
+        guard status == CAIRN_OK else { throw SessionError(status: status) }
+        guard let session else { throw CodecError.noState }
+        var read = Read(codec: app.codec)
+        status = withUnsafeMutablePointer(to: &read) { pointer in
+            cairn_session_frame(session, { context, bytes, count in
+                let read = context!.assumingMemoryBound(to: Read.self)
+                let raw = UnsafeRawBufferPointer(start: bytes, count: count)
+                do {
+                    read.pointee.result = .success(try read.pointee.codec.decodeFrame(raw))
+                    return true
+                } catch {
+                    read.pointee.result = .failure(error)
+                    return false
+                }
+            }, pointer)
+        }
+        guard let result = read.result else { throw SessionError(status: status) }
+        return try result.get()
     }
 
-    deinit { if let s = state { cairn_lean_dec(s) } }
+    private func close() {
+        if let session {
+            let result = cairn_session_close(session)
+            precondition(result == CAIRN_OK, "Close the session on its Lean thread")
+            self.session = nil
+        }
+    }
+
+    deinit { close() }
 }
 
 public enum CodecError: Error { case noState }

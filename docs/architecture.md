@@ -61,10 +61,17 @@ Checked by pixel probes and goldens, not proved.
 
 ## The boundary
 
-Two byte buffers per frame, specified in `docs/frame.md`:
+The [C session](embedding.md) owns the app's Lean state on the host's Lean thread.
+Swift's `LeanCore` and a headless C fixture driver use the same session implementation.
+An app links its own Lean initializer and three exports. Two buffers carry the
+[wire protocol](frame.md).
 
-- `events → Lean`: pointer, keys, text input, window size, text metrics.
-- `Lean → host`: draw commands, accessibility nodes, text-input geometry.
+- **Events to Lean** carry a batch of inputs such as the clock, pointer, keys, edits and replies.
+- **Frames to the host** carry surfaces, drawing, accessibility, text input, effects, subscription
+  commands and the next wake deadline.
+
+Layout also calls the host synchronously for text measurements. The Swift host shapes
+the same text for display. The test driver supplies fixed measurements.
 
 The encoder and decoder are defined in Lean with a round-trip proof. The Swift decoder is trusted
 and checked against a corpus Lean generates.

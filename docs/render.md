@@ -118,11 +118,15 @@ compares it with the renderer's line).
 
 ```c
 // Exported by Swift (@_cdecl), CairnRender/Metrics.swift.
-int32_t cairn_text_metrics(uint32_t family, uint32_t size, uint32_t weight, uint8_t italic,
-                           const uint8_t *utf8, size_t len, int32_t *out, size_t cap);
+int32_t cairn_text_metrics(uint32_t family, uint32_t size, uint32_t weight, uint8_t style,
+                           int32_t tracking, const uint8_t *utf8, size_t len, int32_t *out, size_t cap);
 ```
 
-Writes `[ascent, descent, offset_0, …, offset_n]` to `out` (at most `cap` values) and returns the
+The low bits of `style` encode italic (bit 0), tabular digits (bit 1) and width
+(bits 2–3). Tracking is signed hundredths of a point. The callback receives borrowed
+buffers and may be probed with a null output and zero capacity.
+
+It writes `[ascent, descent, offset_0, …, offset_n]` to `out` (at most `cap` values) and returns the
 full count, `n + 3`, where `n` is the number of Unicode scalars. Values are whole logical points.
 Invalid UTF-8 is repaired with U+FFFD (Lean strings are always valid). Thread-safe.
 
@@ -130,7 +134,7 @@ On the Lean side (`lean/Cairn/Text/Host.lean`, glue in `lean/c/text_host.c`):
 
 ```lean
 @[extern "cairn_lean_text_metrics"]
-opaque raw (family size weight : UInt32) (italic : UInt8) (s : @& String) : ByteArray
+opaque raw (family size weight : UInt32) (style : UInt8) (tracking : UInt32) (s : @& String) : ByteArray
 def TextMetrics.host : TextMetrics
 theorem TextMetrics.host_valid : TextMetrics.host.Valid
 ```
@@ -196,8 +200,8 @@ reports which is in use, and `LeanMetricsTests` fails if the stand-in is linked.
 `TextMetrics.host` at elaboration time (`#eval`, `#guard`): the interpreter has no native code to
 call.
 
-The host must initialise the `Cairn` Lean module (directly or through an app module that imports
-`Cairn.Text.Host`) before Lean calls `TextMetrics.host`.
+The [C session](embedding.md) initializes `Cairn.Abi` before the app module so
+`TextMetrics.host` can be used during startup.
 
 ## Tests
 

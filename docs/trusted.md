@@ -364,10 +364,18 @@ See [host.md](host.md) for how each piece works.
 - **Decoder.** The Swift decoder is trusted to turn the frame's bytes into exactly the
   `Frame` Lean encoded: the v1 decoder in `CairnFrame` (`FrameV1Codec`), for every app. See
   "Frame encoding (workstream E)" for v1's evidence (fuzzed, ^901).
-- **Lean runtime.** The runtime is initialized once, on the Lean thread, and the `Cairn`
-  module is initialized before the app's module. Every other thread that calls Lean registers
-  with `lean_initialize_thread` (`cairn_lean_thread_begin`). The main and render threads never
-  call Lean.
+- **Embedding.** The [session](embedding.md) in `host/Sources/CLean/shim.c` and the
+  `LeanApp` adapters in `CairnHost/App.swift` are trusted. The executable supplies the
+  correct runtime initializer and matching owned-argument exports. C serializes
+  initialization, runs `Cairn.Abi` before the one app module, balances thread registrations,
+  transfers each state exactly once per step and lends frame bytes only during a read.
+  Callers must honor pointer lifetimes and thread confinement, supply valid event records,
+  reject invalid frame bodies and execute effects once per step. The main and render
+  threads of the AppKit host never call Lean.
+  - `make embed-check` compares a real fixture trace from C and Swift under identical
+    synthetic text measurements. It checks restart, buffer copies, rejected frames,
+    wrong-thread calls and incompatible modules. It does not establish native text
+    fidelity, queue ordering, delivery of requests, or completion of work at shutdown.
   - The Lean thread's 64 MB stack is assumed to be enough for the app's recursion depth.
   - Release builds keep Lean's default panic behaviour, where `panic!` returns a default value
     and execution continues. Debug builds abort on panic.

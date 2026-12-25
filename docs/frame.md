@@ -1,6 +1,7 @@
 # Frame and event format: frames v13, events v2
 
-Two byte buffers cross the boundary between Lean and the Swift host, and nothing else does:
+The [embedding session](embedding.md) exchanges two kinds of byte buffer. Text measurement
+uses a separate synchronous callback ([render.md](render.md)).
 
 - **Frame** (Lean → host): one record per surface (docs/surfaces.md): for the window and each
   panel what to paint, the accessibility tree, the focused field's text-input state and the
@@ -75,7 +76,7 @@ Swift's model uses `Int32` and `UInt32` for these fields, so every Swift value f
 ```
 offset  size  field
 0       4     magic "CAFR" (43 41 46 52)
-4       2     u16 version = 12
+4       2     u16 version = 13
 6       2     u16 flags = 0
 8       4+4   surfaces: u32 count, u32 byteLength, then the surface records
 .       4+4   effects: u32 count, u32 byteLength, then the effect records

@@ -2,7 +2,12 @@
 // Lean's own header is committed in ../vendor (copied by `make lean` from the pinned toolchain).
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // Opaque to Swift (an OpaquePointer). lean.h defines the real lean_object, so the header
 // uses its own name and the shim casts.
@@ -11,7 +16,42 @@ typedef struct cairn_obj cairn_obj;
 // A Lean module initializer, `initialize_<package>_<Module>(builtin)`. It returns an IO result.
 typedef cairn_obj *(*cairn_module_init)(uint8_t builtin);
 
-// Runtime. The host calls these from the Lean thread only (docs/host.md).
+// Session API (docs/embedding.md). One statically linked app per process.
+// Adapters forward to the owned-argument exports below. The table is copied,
+// context is borrowed through close. No calls back into the session from adapters,
+// module initialization, text measurement or the synchronous frame reader.
+#define CAIRN_SESSION_ABI 1
+typedef struct cairn_session cairn_session;
+typedef struct {
+    cairn_module_init module;
+    void *context;
+    cairn_obj *(*init)(void *, uint32_t w, uint32_t h, uint32_t scale_percent);
+    cairn_obj *(*step)(void *, cairn_obj *state, cairn_obj *events);
+    cairn_obj *(*frame)(void *, cairn_obj *state);
+} cairn_exports;
+
+typedef enum {
+    CAIRN_OK = 0, CAIRN_INVALID, CAIRN_WRONG_ABI, CAIRN_WRONG_MODULE,
+    CAIRN_INIT_FAILED, CAIRN_NO_MEMORY, CAIRN_WRONG_THREAD, CAIRN_BUSY,
+    CAIRN_BAD_EVENTS, CAIRN_BAD_FRAME, CAIRN_APP_FAILED
+} cairn_status;
+
+// Pass CAIRN_SESSION_ABI. First open fixes the module and panic policy. On
+// failure *out is NULL. Use and close on this same thread (64 MiB stack).
+cairn_status cairn_session_open(uint32_t abi, const cairn_exports *app, uint8_t exit_on_panic,
+                                uint32_t w, uint32_t h, uint32_t scale_percent, cairn_session **out);
+// One CAEV v2 batch. Input borrowed until return, copied before calling Lean.
+cairn_status cairn_session_step(cairn_session *session, const uint8_t *events, size_t size);
+// CAFR v13 bytes are valid only inside read. Return false on decode failure.
+// A bad frame faults this session. Read effects once per step, never per read.
+typedef bool (*cairn_frame_reader)(void *context, const uint8_t *bytes, size_t size);
+cairn_status cairn_session_frame(cairn_session *session, cairn_frame_reader read, void *context);
+// Consumes the handle on success. Close even after a fault.
+cairn_status cairn_session_close(cairn_session *session);
+
+// Low-level compatibility helpers for direct Lean callers (benchmarks and fuzzers).
+// Enter the same runtime/module as a session, aborting on error. Pair with thread_end.
+void cairn_lean_enter(cairn_module_init module, uint8_t exit_on_panic);
 // `cairn_lean_init` initializes the runtime on the calling thread, then runs each module
 // initializer in order (each is idempotent); it aborts with Lean's error if one fails. Call it
 // once per process. `exit_on_panic`: a Lean `panic!` aborts instead of returning a default value
@@ -47,3 +87,7 @@ cairn_obj *cairn_app_frame(cairn_obj *state);
 // `initialize_*` would also initialize the commands, and so all of `Lean`, which the host does
 // not link (docs/claims.md, "Linking"). An app declares its own (`cairn new` writes the
 // declaration into Sources/C<App>/include).
+
+#ifdef __cplusplus
+}
+#endif

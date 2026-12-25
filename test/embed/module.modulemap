@@ -1,0 +1,10 @@
+// Compile just App.swift against the real headers without linking CairnRender.
+module CLean {
+    header "../../host/Sources/CLean/include/cairn_lean.h"
+    export *
+}
+module CFixture {
+    header "../fixture/Sources/CFixture/include/fixture.h"
+    header "metrics.h"
+    export *
+}

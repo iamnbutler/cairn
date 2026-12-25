@@ -83,16 +83,11 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
   2. sets the cursor;
   3. reconciles the text shadow;
   4. updates the AX mirror.
-- **Lean runtime.** The runtime is initialized on the Lean thread by `LeanRuntime.enter`.
-  - The first thread to enter runs `cairn_lean_init`. That initializes the runtime, then the
-    `Cairn` module (`TextMetrics.host` reads its state), then the app's module.
-  - Any later thread calls `cairn_lean_thread_begin`.
-  - In debug builds `lean_set_exit_on_panic(true)` is set, so a `panic!` aborts instead of
-    returning a default value.
-  - The Lean thread has a 64 MB stack. Deep structural recursion overflows the 512 KB default
-    for secondary threads (research/lean).
-  - Only ByteArrays cross the boundary, never Lean structures, because Lean reorders scalar
-    fields.
+- **Lean runtime.** `LeanCore.start` opens a [C session](embedding.md) on the Lean thread.
+  A restart closes it before opening a new one. The last release of the core closes its
+  session on that thread. C initializes the runtime and modules, registers threads and
+  owns the live Lean references. The thread has a 64 MB stack for structural recursion.
+  Debug builds set `lean_set_exit_on_panic(true)`.
 - **Effects run once per step.** Each published frame follows exactly one `step`, or the
   initial `start`. The Lean thread appends that frame's effects to a queue when it publishes,
   and the main thread takes the queue (`takeEffects`). Repaints and re-reads of `latest` never
@@ -141,9 +136,10 @@ transaction-synchronised present that waits with a short timeout would then be a
 
 ## ABI
 
-All Lean `@[export]` arguments are **owned** (consumed). The host calls `cairn_lean_inc` on
-anything it keeps: `LeanCore.frame` incs the state before passing it, because the frame
-function consumes it.
+The C session copies the encoded events. `LeanCore.frame` decodes the session's bytes
+inside a synchronous read and returns an owned Swift `Frame`. A reader error faults
+the session. `AppCore.start` and `step` cannot throw, so `LeanCore` reports their failures
+at the next `frame`. The engine logs a failed read and keeps its last publication.
 
 Every app exports `cairn_app_init(w, h, scalePercent)`, `cairn_app_step(state, events :
 ByteArray)` and `cairn_app_frame(state) : ByteArray` ([runtime.md](runtime.md)), with the

@@ -67,7 +67,7 @@ corpus: lean
 # region: make-check
 # Everything a PR must pass. The per-app checks run on test/fixture, Cairn's own app; the
 # example apps are in their own repository, iamnbutler/cairn_examples.
-check: lint audit ledger kernel doctest test selftest fuzz-quick fuzz-scope size fuzz-trusted-quick fixture-ledger site-build registry-check new-check cairn-tool-test
+check: lint audit ledger kernel doctest test embed-check selftest fuzz-quick fuzz-scope size fuzz-trusted-quick fixture-ledger site-build registry-check new-check cairn-tool-test
 # endregion: make-check
 
 # region: make-fixture
@@ -87,6 +87,41 @@ cairn-tool-test:
 fixture-build: lean cairn-tool
 	cd $(FIXTURE) && $(CAIRN) build
 # endregion: make-fixture
+
+# A second host. Only Lake, cairn-link, a C compiler and Lean's runtime libraries.
+# Give the main thread the same stack as Engine's Lean thread.
+EMBED = build/embed
+CLEAN_SRC = host/Sources/CLean
+EMBED_CC = $(CC) -std=c11 -Wall -Wextra -Werror -I$(CLEAN_SRC)/include \
+	-I$(CLEAN_SRC)/vendor -I$(FIXTURE)/Sources/CFixture/include
+EMBED_LINK = $(EMBED)/shim.o $(EMBED)/metrics.o $(EMBED)/libfixture.a -lc++ -Wl,-stack_size,0x4000000
+
+.PHONY: embed-c embed-check
+embed-c:
+	mkdir -p $(EMBED)
+	cd $(FIXTURE)/lean && ../../../bin/cairn-link --lib Fixture --out ../../../$(EMBED)/libfixture.a
+	$(EMBED_CC) -c $(CLEAN_SRC)/shim.c -o $(EMBED)/shim.o
+	$(EMBED_CC) -c test/embed/metrics.c -o $(EMBED)/metrics.o
+	$(EMBED_CC) test/embed/main.c $(EMBED_LINK) -o $(EMBED)/fixture-c
+	cd $(EMBED) && ./fixture-c
+
+# Compile the production adapter and codec without CairnRender so the same
+# strong metrics symbol wins in both binaries. Compare every batch and frame.
+embed-check: embed-c
+	$(EMBED_CC) test/embed/errors.c $(EMBED_LINK) -o $(EMBED)/errors
+	$(EMBED)/errors failure && $(EMBED)/errors
+	swiftc -swift-version 6 -emit-module -emit-object -whole-module-optimization \
+		-module-name CairnFrame host/Sources/CairnFrame/*.swift \
+		-emit-module-path $(EMBED)/CairnFrame.swiftmodule -o $(EMBED)/CairnFrame.o
+	swiftc -swift-version 6 -D DEBUG -I $(EMBED) -I test/embed -I $(CLEAN_SRC)/include \
+		host/Sources/CairnHost/App.swift test/embed/main.swift $(EMBED)/CairnFrame.o \
+		$(EMBED)/shim.o $(EMBED)/metrics.o $(EMBED)/libfixture.a -lc++ \
+		-Xlinker -stack_size -Xlinker 0x4000000 -o $(EMBED)/fixture-swift
+	cd $(EMBED) && ./fixture-swift
+	@cd $(EMBED) && mkdir -p mutant && cp *.events *.frame mutant/ && cd mutant && \
+		python3 -c 'from pathlib import Path; p = Path("like.frame"); p.write_bytes(p.read_bytes().replace(b"PUT", b"GET"))' && \
+		! ../fixture-swift > result 2>&1 && grep -Fxq 'embed: like frame bytes differ' result && \
+		echo 'embed: detected changed PUT effect'
 
 # The fixture's claims, scope `fixture`, in test/fixture/claims.lock (none in Cairn's ledger),
 # and its theorems' axioms. `cairn build` turns Lake's artifact cache on, which keeps .olean

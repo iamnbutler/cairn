@@ -354,14 +354,15 @@ lean_object *cairn_app_frame(lean_object *state);                     // consume
 ```
 
 - `w`, `h` are logical points; `scale_percent` is the backing scale × 100.
-- `cairn_app_step` consumes the state and the event bytes and returns the new state; the host
-  drops its old reference. To keep the state across `cairn_app_frame`, `lean_inc` it first.
+- `cairn_app_step` consumes the state and the event bytes and returns the new state. The
+  [C session](embedding.md) transfers the old reference directly and increments the state
+  reference count before calling `cairn_app_frame`.
 - `events` is a batch, decoded by `Boundary.decode` and run in order (`steps`).
 - The frame carries the effects and subscription commands of the most recent `cairn_app_step`,
   and the earliest timer's deadline as `wake`. The host requests one
   frame after each step and runs its effects once; a second frame of the same state repeats them.
-- `cfg.metrics` is `TextMetrics.mono` until F's Core Text metrics land (`@[extern]` in
-  `Cairn/Text/Host.lean`); `cfg.layout` defaults to `Cairn.Layout.layout` (docs/layout.md).
+- The fixture sets `cfg.metrics` to `TextMetrics.host` (`@[extern]` in
+  `Cairn/Text/Host.lean`). `cfg.layout` defaults to `Cairn.Layout.layout` (docs/layout.md).
 
 `Boundary` is the interface to E:
 
