@@ -24,6 +24,14 @@ public final class DocumentSession {
     public func start(size: Size, scalePercent: UInt32, bootstrap: DocumentBootstrap,
                       clock: Time) throws -> DocumentFrame {
         guard !started else { throw DocumentCodecError.bootstrap }
+        do { return try open(size: size, scalePercent: scalePercent, bootstrap: bootstrap, clock: clock) }
+        catch { close(); throw error }
+    }
+
+    // Engine seals admission on failure before running owner cleanup.
+    func open(size: Size, scalePercent: UInt32, bootstrap: DocumentBootstrap,
+              clock: Time) throws -> DocumentFrame {
+        guard !started else { throw DocumentCodecError.bootstrap }
         let batch = try encodeDocumentEvents(session: id, events: [.bootstrap(bootstrap), .input(.clock(clock))],
                                              limits: limits)
         started = true
@@ -40,8 +48,7 @@ public final class DocumentSession {
         let status = cairn_document_session_open(UInt32(CAIRN_SESSION_ABI), &table, panic,
             UInt32(max(0, size.w)), UInt32(max(0, size.h)), scalePercent, id, &session)
         guard status == CAIRN_OK else { throw SessionFailure.open(status) }
-        do { return try advance(batch) }
-        catch { close(); throw error }
+        return try advance(batch)
     }
 
     public func step(_ events: [DocumentEvent]) throws -> DocumentFrame {
@@ -55,7 +62,7 @@ public final class DocumentSession {
         var result: Result<DocumentFrame, Error>?
     }
 
-    private func advance(_ batch: [UInt8]) throws -> DocumentFrame {
+    func advance(_ batch: [UInt8]) throws -> DocumentFrame {
         guard let session else { throw CodecError.noState }
         let status = batch.withUnsafeBufferPointer {
             cairn_session_step(session, $0.baseAddress, $0.count)

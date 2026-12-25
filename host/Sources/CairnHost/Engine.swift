@@ -482,15 +482,14 @@ public final class Engine: @unchecked Sendable {
     }
 
     private func run() {
+        let core = makeCore?()
+        let session = document.map { DocumentSession(app: $0.app, id: $0.id, limits: $0.limits) }
         do {
-            if let document {
-                let session = DocumentSession(app: document.app, id: document.id, limits: document.limits)
-                defer { session.close() }
-                let first = try session.start(size: initialSize, scalePercent: initialScale,
+            if let document, let session {
+                let first = try session.open(size: initialSize, scalePercent: initialScale,
                                               bootstrap: document.seed, clock: HostClock.now())
                 try driveDocument(session, first)
-            } else if let core = makeCore?() {
-                defer { core.close() }
+            } else if let core {
                 try drive(core)
             }
         } catch {
@@ -501,6 +500,8 @@ public final class Engine: @unchecked Sendable {
             cond.unlock()
             FileHandle.standardError.write(Data("cairn: session failed (\(failure))\n".utf8))
         }
+        core?.close()
+        session?.close()
         // Replies call send under World's lock. Never hold cond across reset.
         world.reset()
         cond.lock()
@@ -697,8 +698,10 @@ extension Engine {
             var n = min(remaining.count, DocumentLimits.count - 1)
             while true {
                 let batch = remaining.prefix(n)
+                let bytes: [UInt8]
                 do {
-                    frame = try session.step(ordered(batch, held: false, window: window))
+                    bytes = try encodeDocumentEvents(session: session.id,
+                        events: ordered(batch, held: false, window: window), limits: session.limits)
                 } catch DocumentCodecError.envelope {
                     primaryDown = down
                     if n > 1 { n /= 2; continue }
@@ -706,8 +709,11 @@ extension Engine {
                     cond.lock()
                     refuseDocumentInput()
                     cond.unlock()
-                    frame = try session.step([.input(.clock(HostClock.now()))])
+                    bytes = try encodeDocumentEvents(session: session.id,
+                        events: [.input(.clock(HostClock.now()))], limits: session.limits)
                 }
+                // Once stepped, even a small malformed output is terminal.
+                frame = try session.advance(bytes)
                 inputTime = batch.first?.time
                 covered = batch.last?.seq ?? covered
                 remaining = remaining.dropFirst(n)

@@ -185,3 +185,28 @@ private final class FaultCore: AppCore {
         #expect(world.running.isEmpty)
     }
 }
+
+private final class HeldClose: AppCore {
+    let closing = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    func start(size: Size, scalePercent: UInt32) {}
+    func step(_ events: [Event]) {}
+    func frame() throws -> Frame { throw SessionFailure.frame }
+    func close() {
+        closing.signal()
+        _ = release.wait(timeout: .now() + 5)
+    }
+}
+
+extension EngineFailureTests {
+    @Test func revokeBeforeOwnerCleanup() throws {
+        let core = HeldClose()
+        let engine = Engine(size: size, scalePercent: 100) { core }
+        engine.start()
+        defer { core.release.signal(); engine.stop() }
+        try #require(core.closing.wait(timeout: .now() + 3) == .success)
+        #expect(engine.failure == .frame)
+        let seq = engine.send([.copy])
+        #expect(seq > engine.lastSeq)
+    }
+}
