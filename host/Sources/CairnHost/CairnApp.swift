@@ -34,6 +34,24 @@ public enum CairnApp {
             self.makeRenderer = makeRenderer
             self.makeWorld = makeWorld
         }
+
+        /// Build the same window for the live app and detached tools. The caller owns
+        /// the window, applies frames to surfaces and decides whether to show it.
+        @MainActor
+        public func makeWindow(view: HostView, surfaces: SurfaceHost, first: Frame?) -> NSWindow {
+            let size = view.bounds.size
+            let title = first?.windowIndex.map { first!.surfaces[$0].title } ?? ""
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            // The delegate owns the window. AppKit's default for a window made in code is to
+            // release it on close as well, which frees it under this strong reference.
+            window.isReleasedWhenClosed = false
+            window.title = title.isEmpty ? self.title : title
+            window.contentView = view
+            window.makeFirstResponder(view)
+            return window
+        }
     }
 
     public static func main(_ config: Config) -> Never {
@@ -131,16 +149,7 @@ public enum CairnApp {
             if hasWindow {
                 NSApp.setActivationPolicy(.regular)
                 NSApp.mainMenu = CairnApp.menu(title: config.title)
-                let title = first?.frame.windowIndex.map { first!.frame.surfaces[$0].title } ?? ""
-                let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                                      styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                                      backing: .buffered, defer: false)
-                // The delegate owns the window. AppKit's default for a window made in code is to
-                // release it on close as well, which frees it under this strong reference.
-                window.isReleasedWhenClosed = false
-                window.title = title.isEmpty ? config.title : title
-                window.contentView = view
-                window.makeFirstResponder(view)
+                let window = config.makeWindow(view: view, surfaces: surfaces, first: first?.frame)
                 window.center()
                 window.setFrameAutosaveName("cairn.\(config.title)")
                 // After the saved frame is restored: it may be smaller than the app's minimum.
