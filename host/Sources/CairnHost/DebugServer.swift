@@ -79,7 +79,7 @@ public final class DebugServer: @unchecked Sendable {
     }
 
     @MainActor
-    func attach(view: HostView, window: NSWindow?, surfaces: SurfaceHost? = nil) {
+    func connect(view: HostView, surfaces: SurfaceHost? = nil) {
         self.view = view
         self.surfaces = surfaces
         engine = view.engine
@@ -96,6 +96,11 @@ public final class DebugServer: @unchecked Sendable {
             return false  // setClipboard runs, into the private pasteboard
         }
         view.controlMenu.live = false          // built, not popped up: a driver chooses and closes
+    }
+
+    @MainActor
+    func attach(view: HostView, window: NSWindow?, surfaces: SurfaceHost? = nil) {
+        connect(view: view, surfaces: surfaces)
         NSApp.setActivationPolicy(.accessory)  // no Dock icon, no menu bar takeover
         window?.ignoresMouseEvents = true      // the real mouse passes through to what's below
         window?.orderFrontRegardless()         // on screen (so it renders), not key, not active
@@ -143,7 +148,7 @@ public final class DebugServer: @unchecked Sendable {
         }
     }
 
-    private func session(_ c: Int32) {
+    func session(_ c: Int32) {
         var pending = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
         while true {
