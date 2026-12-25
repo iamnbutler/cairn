@@ -102,7 +102,9 @@ Use `.space` and `.flexibleSpace` to separate groups. Each command takes an
 SF Symbol name and an optional AppKit visibility priority for overflow.
 The window keeps the title of its first Lean window record and the existing
 content size. AppKit owns the unified toolbar, its dimensions, customization,
-overflow and display mode. Live windows autosave customization. Detached
+overflow and display mode. `NativeToolbar.initialDisplayMode` defaults to
+`.iconAndLabel`. It's set once, before AppKit restores the toolbar and before
+the window attaches it. Live windows autosave customization. Detached
 windows use a fresh identifier with autosave disabled.
 For toolbar windows the factory uses a private `NSWindow` subclass. A View menu
 toggle preserves content size and the top edge using AppKit's frame conversions.

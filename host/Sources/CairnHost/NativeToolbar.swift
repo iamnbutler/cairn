@@ -26,7 +26,12 @@ public struct NativeToolbar: Sendable {
     /// Pair with Runtime.stepBytesWithMenuKeys at the Lean boundary.
     public let queuedShortcuts: Bool
 
-    public init(identifier: String, items: [Item], queuedShortcuts: Bool = false) {
+    /// Applied before AppKit restores the user's saved configuration.
+    public let initialDisplayMode: NSToolbar.DisplayMode
+
+    public init(identifier: String, items: [Item], queuedShortcuts: Bool = false,
+                initialDisplayMode: NSToolbar.DisplayMode = .iconAndLabel) {
+        self.initialDisplayMode = initialDisplayMode
         self.queuedShortcuts = queuedShortcuts
         self.identifier = identifier
         self.items = items
@@ -76,7 +81,7 @@ final class ToolbarHost: NSObject, NSToolbarDelegate {
         toolbar = NSToolbar(identifier: persist ? layout.identifier : UUID().uuidString)
         super.init()
         toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
+        toolbar.displayMode = layout.initialDisplayMode
         toolbar.allowsUserCustomization = true
         toolbar.autosavesConfiguration = persist
         window.toolbarStyle = .unified

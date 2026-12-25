@@ -22,6 +22,35 @@ import Testing
         #expect(!window.isVisible && !window.isKeyWindow)
     }
 
+    @Test func initialModeAndRestoration() throws {
+        let items: [NativeToolbar.Item] = [.command(.init(claim: 1), symbol: "star")]
+        let normal = NativeToolbar(identifier: "Default", items: items)
+        let compact = NativeToolbar(identifier: "Compact", items: items, initialDisplayMode: .iconOnly)
+        try withWindow(normal) { window, _, _, _ in
+            #expect(window.toolbar?.displayMode == .iconAndLabel)
+        }
+        // Persist just this choice in a private plist. Detached tests have
+        // unique toolbar identifiers and never autosave to user defaults.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try withWindow(compact) { window, _, _, _ in
+            let toolbar = try #require(window.toolbar)
+            #expect(!toolbar.autosavesConfiguration && toolbar.displayMode == .iconOnly)
+            toolbar.displayMode = .iconAndLabel
+            #expect(toolbar.displayMode == .iconAndLabel)
+            try PropertyListEncoder().encode([toolbar.displayMode.rawValue]).write(to: url)
+        }
+        try withWindow(compact) { window, host, _, _ in
+            let toolbar = try #require(window.toolbar)
+            let saved = try PropertyListDecoder().decode([NSToolbar.DisplayMode.RawValue].self, from: Data(contentsOf: url))
+            toolbar.displayMode = try #require(NSToolbar.DisplayMode(rawValue: saved[0]))
+            host.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(menu: [
+                .init(kind: .item, label: "Mark", control: .init(claim: 1))
+            ]))]))
+            #expect(toolbar.displayMode == .iconAndLabel)
+        }
+    }
+
     @Test func legacy() throws {
         try withWindow(nil) { window, host, _, _ in
             host.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(menu: [
