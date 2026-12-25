@@ -195,4 +195,38 @@ theorem undo_paste (s : State) (text : String) (ok : (update s (.pasteMixed text
     · contradiction
     · rfl
 
+/-- History stays bounded across commits, navigation, rejection and both directions
+of history traversal. -/
+theorem history_bounded (s : State) (a : Action)
+    (bounded : s.past.length + s.future.length ≤ historyLimit) :
+    let next := (update s a).state
+    next.past.length + next.future.length ≤ historyLimit := by
+  unfold update
+  cases ok : s.apply a with
+  | error => exact bounded
+  | ok next =>
+    change next.past.length + next.future.length ≤ historyLimit
+    have write (candidate : Except Error Book) (h : s.commit candidate = .ok next) :=
+      (undo_commit s next candidate h).2.1
+    cases a <;> simp only [State.apply] at ok
+    all_goals try exact write _ ok
+    · cases ok; exact bounded
+    · split at ok
+      · cases ok; exact bounded
+      · contradiction
+    · unfold State.undo at ok
+      split at ok
+      · cases ok; exact bounded
+      · rename_i prev rest eq
+        cases ok
+        simp only [eq, List.length_cons] at bounded ⊢
+        omega
+    · unfold State.redo at ok
+      split at ok
+      · cases ok; exact bounded
+      · rename_i next rest eq
+        cases ok
+        simp only [eq, List.length_cons] at bounded ⊢
+        omega
+
 end Sheet.Workbook

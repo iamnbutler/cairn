@@ -119,6 +119,10 @@ def Page.inputsFit (p : Page) : Bool :=
   p.sourceBytes ≤ maxPageBytes &&
   p.cells.all fun row => row.all fun c => c.source.utf8ByteSize ≤ maxSourceBytes
 
+/-- Compare the inputs to a cached calculation after a document transition. -/
+def Page.sameSources (p q : Page) : Bool :=
+  Formula.positions.all fun pos => (p.get pos).source == (q.get pos).source
+
 /-- Cache once per source grid. Labels are blank to references and aggregates.
 Even an unchecked page cannot feed oversized integers to the parser. -/
 def Page.recalc (p : Page) : Formula.Results :=
@@ -126,6 +130,18 @@ def Page.recalc (p : Page) : Formula.Results :=
     let c := p.get pos
     if c.isLabel then "" else c.source
   else ⟨.replicate _ (.replicate _ (.error .limit))⟩
+
+theorem Page.recalc_eq (p q : Page) (hp : p.inputsFit) (hq : q.inputsFit)
+    (same : p.sameSources q) : p.recalc = q.recalc := by
+  simp only [recalc, hp, hq, ↓reduceIte]
+  apply congrArg Formula.recalc
+  funext pos
+  have mem : pos ∈ Formula.positions :=
+    List.mem_flatMap.mpr ⟨pos.row, List.mem_finRange _,
+      List.mem_map.mpr ⟨pos.col, List.mem_finRange _, rfl⟩⟩
+  have sources := eq_of_beq (List.all_eq_true.mp same pos mem)
+  simp only [Cell.isLabel, sources]
+  rfl
 
 def singleLine (s : String) : Bool :=
   s.toSlice.all fun c =>
