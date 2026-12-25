@@ -25,7 +25,7 @@ public struct Published: Sendable {
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
     private struct Pending {
-        var event: Event
+        var event: DocumentEvent
         var entry: Bool
         var seq: UInt64
         var time: Double
@@ -63,6 +63,7 @@ public final class Engine: @unchecked Sendable {
     func shouldClose(_ origin: CloseOrigin) -> Bool {
         cond.lock()
         defer { cond.unlock() }
+        guard document == nil else { return false }
         guard accepting else { return !closeCommitted }
         guard let latestPublished else {
             // Startup teardown wins the same lock as first publication. A blocked
@@ -119,7 +120,7 @@ public final class Engine: @unchecked Sendable {
     /// driver sends (docs/conformance.md, "Hooks").
     private var clockHeld = false
 
-    private let makeCore: () -> AppCore
+    private let makeCore: (() -> AppCore)?
     private let initialSize: Size
     private let initialScale: UInt32
 
@@ -140,6 +141,26 @@ public final class Engine: @unchecked Sendable {
         self.initialScale = scalePercent
         self.world = world
         self.sendsClock = clock
+        world.send = { [weak self] es in _ = self?.enqueue(es, time: hostNow(), fromWorld: true) }
+    }
+
+    // A document never starts a legacy core or restarts in place. Its
+    // bootstrap (including the first clock) is itself publication one.
+    private var document: (app: LeanApp, id: UInt64, limits: DocumentLimits, seed: DocumentBootstrap)?
+    var onDocument: (@MainActor @Sendable (DocumentFrame, Published) -> Void)?
+    var onDocumentStopped: (@MainActor @Sendable () -> Void)?
+    var onRefusal: (@MainActor @Sendable () -> Void)?
+    private var staged: (attempt: DocumentAttempt, barrier: UInt64)?
+    private var vote: DocumentVote?
+
+    init(size: Size, scalePercent: UInt32, world: World, app: LeanApp,
+         id: UInt64, limits: DocumentLimits, seed: DocumentBootstrap) {
+        self.initialSize = size
+        self.initialScale = scalePercent
+        self.world = world
+        self.sendsClock = true
+        self.makeCore = nil
+        document = (app, id, limits, seed)
         world.send = { [weak self] es in _ = self?.enqueue(es, time: hostNow(), fromWorld: true) }
     }
 
@@ -241,12 +262,12 @@ public final class Engine: @unchecked Sendable {
             let seq = nextSeq
             nextSeq += 1
             if case .subEvent = e, var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
-               let merged = Self.coalesce(last.event, e) {
-                last.event = merged
+               case let .input(previous) = last.event, let merged = Self.coalesce(previous, e) {
+                last.event = .input(merged)
                 last.seq = seq
                 queue[queue.count - 1] = last  // keeps the older time: latency counts from it
             } else {
-                queue.append(Pending(event: e, entry: entry, seq: seq, time: time))
+                queue.append(Pending(event: .input(e), entry: entry, seq: seq, time: time))
             }
         }
         cond.broadcast()  // test waiters share the condition
@@ -273,6 +294,11 @@ public final class Engine: @unchecked Sendable {
         cond.lock()
         defer { cond.unlock() }
         guard accepting else { return nextSeq }
+        if document != nil {
+            // A new owner needs a fresh bootstrap, lease table and id.
+            refuseDocumentInput()
+            return nextSeq
+        }
         let seq = nextSeq
         nextSeq += 1
         closeAttempt = nil
@@ -337,6 +363,7 @@ public final class Engine: @unchecked Sendable {
     public func holdClock() {
         cond.lock()
         defer { cond.unlock() }
+        guard document == nil else { return }
         clockHeld = true
         scheduleWake(nil)
         wakeDue = false  // a wake that fired before the hold would be a batch with no events
@@ -350,12 +377,19 @@ public final class Engine: @unchecked Sendable {
     /// A batch with the time in front, unless the clock is held. `held` is read under `cond`
     /// when the batch is taken, so a batch taken before `holdClock` keeps its clock.
     private func timed(_ batch: [Pending], held: Bool, window: UInt32?) -> [Event] {
-        var events: [Event] = sendsClock && !held ? [.clock(HostClock.now())] : []
+        ordered(batch[...], held: held, window: window).compactMap {
+            if case .input(let event) = $0 { return event }
+            return nil
+        }
+    }
+
+    private func ordered(_ batch: ArraySlice<Pending>, held: Bool, window: UInt32?) -> [DocumentEvent] {
+        var events: [DocumentEvent] = sendsClock && !held ? [.input(.clock(HostClock.now()))] : []
         for item in batch {
             // Entry alone is neither held motion nor evidence of a lost up.
             // The next real sample, release or hover will supply the position.
             if item.entry && primaryDown { continue }
-            var event = item.event
+            guard case .input(var event) = item.event else { events.append(item.event); continue }
             let local: Event
             if case let .surface(place, inner) = event, place == window { local = inner }
             else { local = event }
@@ -370,11 +404,11 @@ public final class Engine: @unchecked Sendable {
             case .pointerUp(_, .primary, _), .windowFocus(false): primaryDown = false
             default: break
             }
-            if !primaryDown, case .pointerMove = event, let last = events.last,
+            if !primaryDown, case .pointerMove = event, case let .input(last) = events.last,
                let merged = Self.coalesce(last, event) {
-                events[events.count - 1] = merged
+                events[events.count - 1] = .input(merged)
             } else {
-                events.append(event)
+                events.append(.input(event))
             }
         }
         return events
@@ -435,9 +469,17 @@ public final class Engine: @unchecked Sendable {
     }
 
     private func run() {
-        let core = makeCore()
         do {
-            try drive(core)
+            if let document {
+                let session = DocumentSession(app: document.app, id: document.id, limits: document.limits)
+                defer { session.close() }
+                let first = try session.start(size: initialSize, scalePercent: initialScale,
+                                              bootstrap: document.seed, clock: HostClock.now())
+                try driveDocument(session, first)
+            } else if let core = makeCore?() {
+                defer { core.close() }
+                try drive(core)
+            }
         } catch {
             let failure = error as? SessionFailure ?? .frame
             cond.lock()
@@ -446,13 +488,13 @@ public final class Engine: @unchecked Sendable {
             cond.unlock()
             FileHandle.standardError.write(Data("cairn: session failed (\(failure))\n".utf8))
         }
-        core.close()
         // Replies call send under World's lock. Never hold cond across reset.
         world.reset()
         cond.lock()
         phase = .stopped
         cond.broadcast()
         cond.unlock()
+        if let onDocumentStopped { DispatchQueue.main.async { onDocumentStopped() } }
     }
 
     private func drive(_ core: AppCore) throws {
@@ -530,8 +572,14 @@ public final class Engine: @unchecked Sendable {
     private func publish(_ core: AppCore, throughSeq: UInt64, inputTime: Double?, stepMs: Double) throws {
         let t0 = hostNow()
         let frame = try core.frame()
+        try publish(frame, document: nil, throughSeq: throughSeq, inputTime: inputTime,
+                    stepMs: stepMs + (hostNow() - t0) * 1000)
+    }
+
+    private func publish(_ frame: Frame, document: DocumentFrame?, throughSeq: UInt64,
+                         inputTime: Double?, stepMs: Double) throws {
         let t1 = hostNow()
-        stats.record(.lean, ms: stepMs + (t1 - t0) * 1000)
+        stats.record(.lean, ms: stepMs)
         if let inputTime { stats.record(.inputToFrame, ms: (t1 - inputTime) * 1000) }
         version += 1
         let p = Published(frame: frame, version: version, throughSeq: throughSeq, inputTime: inputTime)
@@ -543,7 +591,8 @@ public final class Engine: @unchecked Sendable {
             cond.unlock()
             throw SessionFailure.frame
         }
-        advancingClock = latestPublished == nil && sendsClock && !clockHeld
+        advancingClock = document == nil && latestPublished == nil && sendsClock && !clockHeld
+        vote = document?.vote
         latestPublished = p
         through = throughSeq
         // A guarded live quit must never land in the cross-frame UI effect pool.
@@ -561,9 +610,121 @@ public final class Engine: @unchecked Sendable {
         cond.broadcast()
         cond.unlock()
         world.run(frame.effects, frame.subs)
+        if let document, let onDocument {
+            DispatchQueue.main.async { onDocument(document, p) }
+        }
         onPublish?(p)
         if let committed, let onClose {
             DispatchQueue.main.async { onClose(committed) }
         }
+    }
+}
+
+extension Engine {
+    /// Native replies and close barriers share the ordinary input sequence.
+    @discardableResult
+    func submit(_ event: DocumentEvent) -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        guard let document, phase == .running else { return false }
+        switch event {
+        case .close(let attempt): staged = (attempt, nextSeq)
+        case .revoke(let attempt):
+            if staged?.attempt == attempt { staged = nil }
+        case .reply(let key, _): guard key.session == document.id else { return false }
+        default: return false
+        }
+        queue.append(Pending(event: event, entry: false, seq: nextSeq, time: hostNow()))
+        nextSeq += 1
+        cond.broadcast()
+        return true
+    }
+
+    /// Called under cond. Refusal is visible, advances the text shadow on
+    /// publication, and invalidates any close already admitted.
+    private func refuseDocumentInput() {
+        staged = nil
+        if let onRefusal { DispatchQueue.main.async { onRefusal() } }
+    }
+
+    private func driveDocument(_ session: DocumentSession, _ first: DocumentFrame) throws {
+        var frame = first
+        var covered: UInt64 = 0
+        var inputTime: Double?
+        var elapsed = 0.0
+        var remaining: ArraySlice<Pending> = []
+        while true {
+            guard frame.frame.surfaces.filter({ $0.kind == .window }).count == 1 else {
+                throw SessionFailure.frame
+            }
+            try publish(frame.frame, document: frame, throughSeq: covered, inputTime: inputTime, stepMs: elapsed)
+            cond.lock()
+            if remaining.isEmpty { waitForInput() }
+            guard phase == .running else { cond.unlock(); return }
+            if remaining.isEmpty {
+                remaining = queue[...]
+                queue = []
+            }
+            advancingClock = remaining.isEmpty
+            cond.unlock()
+
+            // A count split can still exceed the byte budget. An envelope
+            // refusal happens before C steps. Retry only that preflight,
+            // restoring the motion classifier before taking a shorter prefix.
+            let start = hostNow()
+            let window = frame.frame.surfaces.first { $0.kind == .window }?.place
+            let down = primaryDown
+            var n = min(remaining.count, DocumentLimits.count - 1)
+            while true {
+                let batch = remaining.prefix(n)
+                do {
+                    frame = try session.step(ordered(batch, held: false, window: window))
+                } catch DocumentCodecError.envelope {
+                    primaryDown = down
+                    if n > 1 { n /= 2; continue }
+                    guard case .input = batch.first?.event else { throw DocumentCodecError.envelope }
+                    cond.lock()
+                    refuseDocumentInput()
+                    cond.unlock()
+                    frame = try session.step([.input(.clock(HostClock.now()))])
+                }
+                inputTime = batch.first?.time
+                covered = batch.last?.seq ?? covered
+                remaining = remaining.dropFirst(n)
+                elapsed = (hostNow() - start) * 1000
+                break
+            }
+        }
+    }
+
+    struct Approval {
+        let engine: Engine
+        let session: UInt64
+        let version: Int
+    }
+
+    /// Main holds membership fixed throughout this synchronous call. No
+    /// callbacks, World operations or condition waits inside the lock set.
+    static func commit(_ approvals: [Approval], for attempt: DocumentAttempt) -> Bool {
+        let ordered = approvals.sorted { ObjectIdentifier($0.engine) < ObjectIdentifier($1.engine) }
+        guard !ordered.isEmpty, Set(ordered.map({ ObjectIdentifier($0.engine) })).count == ordered.count,
+              Set(ordered.map(\.session)).count == ordered.count else { return false }
+        for a in ordered { a.engine.cond.lock() }
+        defer { for a in ordered.reversed() { a.engine.cond.unlock() } }
+        let now = HostClock.monoMs()
+        for a in ordered {
+            let e = a.engine
+            guard e.phase == .running, e.document?.id == a.session,
+                  let staged = e.staged, staged.attempt == attempt, staged.barrier <= e.through,
+                  e.vote?.attempt == attempt, e.vote?.decision == .accept,
+                  let latest = e.latestPublished, latest.version == a.version,
+                  e.queue.isEmpty, e.through == e.nextSeq - 1, e.restarts.isEmpty,
+                  !e.advancingClock, !e.wakeDue, (latest.frame.wake ?? .max) > now else { return false }
+        }
+        for a in ordered {
+            a.engine.closeCommitted = true
+            a.engine.endSession()
+        }
+        return true
     }
 }
