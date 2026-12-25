@@ -221,6 +221,33 @@ enum SelfTest {
         press("^42")
         f = settle()
         if !f.ax.contains(where: { $0.control?.label == "^16" && $0.rect.h > 0 }) { fail("the end line is not showing after End") }
+        // At End, row 9,998 starts 16 points below the top (160 - 32 - 24 - 48 - 40).
+        // It stays fully visible after scrolling back 100 points. Compare one batch with
+        // separate frames from End, and check the displacement independently in both.
+        func rowY(_ frame: Frame) -> Int32 {
+            guard let row = frame.ax.first(where: { $0.control?.label == "^10#9998" && $0.rect.h > 0 })
+            else { fail("row 9,998 is not visible") }
+            return row.rect.y - box.rect.y
+        }
+        func checkPair(_ a: Event, _ b: Event, afterFirst: Int32, afterBoth: Int32) {
+            expect("row at End", rowY(settle()), 16)
+            expect("first scroll", rowY(settle(engine.send([a]))), afterFirst)
+            let sequential = rowY(settle(engine.send([b])))
+            expect("separate frames", sequential, afterBoth)
+            press("^42")
+            expect("back at End", rowY(settle()), 16)
+            let batched = rowY(settle(engine.send([a, b])))
+            expect("one batch", batched, afterBoth)
+            expect("batch agrees with separate frames", batched, sequential)
+        }
+        // Only the first point is in the list. The second is just outside its left edge.
+        let inside = center(box.rect), outside = Point(x: box.rect.x - 1, y: inside.y)
+        checkPair(.scroll(inside, dx: 0, dy: -40), .scroll(outside, dx: 0, dy: -60),
+                  afterFirst: 56, afterBoth: 56)
+        // At the limit, the first delta clamps away. The second moves the list back.
+        press("^42")
+        checkPair(.scroll(inside, dx: 0, dy: 100), .scroll(inside, dx: 0, dy: -100),
+                  afterFirst: 16, afterBoth: 116)
         press("^41")
         f = settle()
         expect("first row showing after Top", f.ax.first { $0.control?.claim == 10 && $0.rect.h > 0 }?.control?.label ?? "", "^10#10001")

@@ -261,9 +261,9 @@ See [host.md](host.md) for how each piece works.
   not by the host's own conversion. Mutating the host to round to nearest, or to drop
   `clickCount`, fails both checks. Not covered: AppKit's choice of `clickCount` itself, and
   routing by `NSWindow.sendEvent` in a shown window.
-- **Coalescing.** Consecutive pointer moves become the last move, and consecutive scrolls
-  become one scroll with summed deltas. The host assumes no app needs the intermediate
-  positions.
+- **Coalescing.** Consecutive pointer moves become the last move. The host assumes no app
+  needs the intermediate pointer positions. Scroll events keep their own positions and
+  deltas in queue order.
 - **Scroll.** Positive `dy` means toward the end of the content. A line is 16 points for
   line-based devices. Fractions are carried, so Lean's total scroll is within one point of
   AppKit's. Load-bearing since #203: the runtime moves a scroll box by exactly these numbers
@@ -1156,12 +1156,13 @@ is the host's.
 ### The host reports scrolls where they happen, toward the end positive (`assume`, ^1012)
 
 **What is assumed.**
-- ^1012 `hostScroll`: for each `scrollWheel` AppKit gives the view, the host sends `scroll p dx
-  dy` at the logical point under the pointer (flipped, rounded down), with AppKit's
-  `scrollingDeltaX`/`scrollingDeltaY` negated (positive toward the end: right, down) and times
-  16 for line deltas (`hasPreciseScrollingDeltas` false). Fractions carry to the next event and
-  are dropped when a gesture begins, so a gesture's total in Lean is within a point of AppKit's.
-  The engine may coalesce consecutive scrolls into one with the summed deltas.
+- For ^1012 `hostScroll`, the host negates each `scrollWheel` event's `scrollingDeltaX` and
+  `scrollingDeltaY` (positive toward the end, right or down) and multiplies by 16 for line
+  deltas (`hasPreciseScrollingDeltas` false). Fractions carry to the next event and are dropped
+  when a gesture begins, so a gesture's total in Lean is within a point of AppKit's. Whenever
+  either axis yields a whole point, the host sends `scroll p dx dy` at that event's logical
+  point (flipped, rounded down). The engine preserves each such event in order within a batch.
+  Lean picks the scroll box under each point and clamps its offset after each delta.
 
 **Also assumed, not fuzzed.** That AppKit's deltas already include the person's natural-scrolling
 setting, so "negated" means "the way the content should move"; that momentum events arrive as
@@ -1170,7 +1171,7 @@ more `scrollWheel`s (the host treats them like any other); and that AppKit deliv
 
 **Trusted code.** `host/Sources/CairnHost/HostView.swift` (`scrollWheel`, `point`),
 `host/Sources/CairnHost/Scroll.swift` (`ScrollAccumulator`), `host/Sources/CairnHost/Engine.swift`
-(queue, coalescing).
+(queue order).
 
 **Evidence.**
 - **Fuzzed** (^1012 `pointer.scroll`, `ScrollSuite`): one gesture a case, in a window of random
@@ -1182,9 +1183,16 @@ more `scrollWheel`s (the host treats them like any other); and that AppKit deliv
   with the sign of a total of a point or more. Each case starts from no carried fraction (a
   trackpad `began` with no movement): a wheel has no phases, so the host rightly carries a
   fraction from one wheel gesture into the next, which the full run once saw as a gesture off
-  by 1.25 points.
-- **Tested**: the fixture's self test scrolls its rows 1,616 points through the engine and
-  checks rows 51 to 56 show and are pressed where they show.
+  by 1.25 points. The gesture totals alone cannot detect merged events.
+- **Tested** by `EngineScrollTests` with a recording Swift core. Two sends in one drain must
+  reach the core in order, with one publication covering both sequence numbers. A two-pane
+  test model checks the offsets against separate drains and fixed expectations for a reversal
+  at the limit and same-direction scrolls on opposite sides of a pane boundary.
+- **Tested** by the fixture's self test through the engine, codec and Lean runtime. A scroll
+  of 1,616 points exposes rows 46 to 50. At the end of the list, scrolling forward 100 points
+  and back 100 in one batch must move row 9,998 down 100 points. Scrolling back 40 points
+  inside the list and 60 just outside must move it only 40. Both cases also run with separate
+  frames.
 
 ## The Dock badge and announcements (M5)
 

@@ -60,10 +60,11 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
 /// An app with no text field that records what it receives.
 final class KeyLogCore: AppCore, @unchecked Sendable {
     private let lock = NSLock()
-    private var received: [Event] = []
-    var events: [Event] { lock.withLock { received } }
+    private var received: [[Event]] = []
+    var batches: [[Event]] { lock.withLock { received } }
+    var events: [Event] { batches.flatMap { $0 } }
     func start(size: Size, scalePercent: UInt32) {}
-    func step(_ events: [Event]) { lock.withLock { received += events } }
+    func step(_ events: [Event]) { lock.withLock { received.append(events) } }
     func frame() throws -> Frame {
         Frame(size: Size(w: 200, h: 100), draws: [], ax: [], textInput: nil, cursor: .arrow, effects: [])
     }

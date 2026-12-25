@@ -21,8 +21,8 @@ public struct Published: Sendable {
 /// queue, put the time in front of it (`Event.clock`, docs/effects.md), encode it, `step`,
 /// `frame`, decode, publish, and hand the frame's requests and subscription commands to the
 /// `World`. Events that arrive while Lean is busy form the next batch, so a slow step
-/// batches input instead of falling behind. Consecutive pointer moves are coalesced in the
-/// queue (only the latest position matters), and so are consecutive scrolls (deltas summed).
+/// batches input instead of falling behind. Consecutive pointer moves keep the last position.
+/// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
     private struct Pending {
         var event: Event
@@ -134,8 +134,6 @@ public final class Engine: @unchecked Sendable {
     static func coalesce(_ a: Event, _ b: Event) -> Event? {
         switch (a, b) {
         case (.pointerMove, .pointerMove(let p)): return .pointerMove(p)
-        case let (.scroll(_, dx0, dy0), .scroll(p, dx1, dy1)):
-            return .scroll(p, dx: dx0 &+ dx1, dy: dy0 &+ dy1)
         // Ticks (and file changes) Lean has not caught up with say no more than one. Audio and
         // key events carry data and are never merged.
         case let (.subEvent(a, e0), .subEvent(b, e1)) where a == b && e0 == e1 && e1.isSignal:

@@ -73,8 +73,9 @@ render thread   CADisplayLink (NSView.displayLink) on its own run loop; paints t
 ```
 
 - **Engine.** `send` gives every event a sequence number. Consecutive pointer moves coalesce
-  to the latest one, and consecutive scrolls sum their deltas. The Lean thread takes the whole
-  queue as one batch, so a slow step batches input rather than falling behind. Each publish is
+  to the latest one. Each scroll keeps its point and deltas in queue order. Lean chooses the
+  target and clamps its offset for each event. The Lean thread drains the queue in one batch
+  and publishes one frame for the batch. Each publish is
   a `Published{frame, version, throughSeq, inputTime}`. Other threads read the latest one under
   a lock and never wait for Lean. `wait(through:)` is for tests only.
 - **Main thread.** A `MainHop` coalesces Lean→main notifications into one hop. The hop runs

@@ -63,9 +63,9 @@ import Testing
         #expect(Engine.coalesce(.pointerMove(Point(x: 1, y: 1)), .pointerMove(p)) == .pointerMove(p))
     }
 
-    @Test func scrolls() {
+    @Test func scrollsNeverMerge() {
         let p = Point(x: 1, y: 1)
-        #expect(Engine.coalesce(.scroll(p, dx: 1, dy: 2), .scroll(p, dx: 3, dy: -5)) == .scroll(p, dx: 4, dy: -3))
+        #expect(Engine.coalesce(.scroll(p, dx: 1, dy: 2), .scroll(p, dx: 3, dy: -5)) == nil)
     }
 
     @Test func clicksNeverMerge() {

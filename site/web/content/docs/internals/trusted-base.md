@@ -64,8 +64,9 @@ page.
 
 ### The host's input and output
 
-- **Input.** AppKit delivers events in order; pointer positions are rounded down to whole
-  points; consecutive pointer moves and scrolls are coalesced. A click arrives as a pointer down
+- **Input.** AppKit delivers events in order. Pointer positions are rounded down to whole
+  points. Consecutive pointer moves coalesce to the last move. Scrolls reach Lean in order
+  with their original points and deltas (^1012). A click arrives as a pointer down
   and up at the point clicked (^7), and the second click of a double click as a pointer down with
   a click count of 2 at the same point (^214): fuzzed by giving the host's view random clicks,
   double and triple clicks with modifiers in windows of random size. Key mapping uses AppKit's own key
