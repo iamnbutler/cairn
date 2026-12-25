@@ -83,6 +83,10 @@ def toolButton (ui : UI) (r : ControlRef) (text : String) (enabled : Bool) : Nod
     (if enabled then some { ref := r, label := text } else none)
     [label text 14 550 (if enabled then ink else ⟨127, 143, 148, 255⟩)]
 
+def saveLabel (s : Model) := if s.fileNotice == .writeFailed then "Retry" else "Save"
+
+def reopenLabel (s : Model) := if !s.verified && !replaceable s then "Recheck" else "Reopen"
+
 def toolbar (s : Model) (ui : UI) : Node :=
   let p := s.book.current.selection.origin
   let focus := ui.focus == some editor
@@ -98,8 +102,8 @@ def toolbar (s : Model) (ui : UI) : Node :=
           (s.field.view focus) ],
     toolButton ui undoRef "Undo" (!s.book.past.isEmpty),
     toolButton ui redoRef "Redo" (!s.book.future.isEmpty),
-    toolButton ui saveRef (if s.fileNotice == .writeFailed then "Retry" else "Save") (canSave s),
-    toolButton ui reopenRef (if !s.verified && !replaceable s then "Recheck" else "Reopen") (canReopen s) ]
+    toolButton ui saveRef (saveLabel s) (canSave s),
+    toolButton ui reopenRef (reopenLabel s) (canReopen s) ]
 
 def tile (bg : Color) : Style :=
   { width := .fill, height := .fill, justify := .center, align := .finish, clip := true,

@@ -110,5 +110,21 @@ def repeated := send launch ((Array.range 33).map fun n => .paste (toString n))
 def full := { initial with book.past := List.replicate 31 opening, book.future := [opening] }
 #guard history.check full && !history.check { full with book.future := [opening, opening] }
 
+-- A stale sheet command must not undo a write through the active draft.
+def typing := send pasted #[.insertText "7"]
+def draftUndo := send typing #[.menuSelect 9 ⟨10, 0⟩]
+#guard (send pasted #[.menuSelect 9 undoRef]).app == undone.app
+#guard (send undone #[.menuSelect 9 redoRef]).app == redone.app
+#guard (send typing #[.menuSelect 9 undoRef]).app == typing.app
+#guard draftUndo.app == (send typing #[.undo]).app && draftUndo.app.book == pasted.app.book
+#guard (send draftUndo #[.menuSelect 9 ⟨10, 1⟩]).app == (send draftUndo #[.redo]).app
+#guard (send pasted #[.menuSelect 9 ⟨10, 0⟩]).app == pasted.app
+
+def writable := send launch #[.clock {}, .reply 0 (.failed .notFound "new")]
+def saving := send writable #[.menuSelect 9 saveRef]
+#guard saving.app.doc.pending && saving.effects.contains (.request 1 (.writeFile fileName (Codec.encode opening)))
+#guard (send writable #[.menuSelect 9 saveRef, .menuSelect 9 saveRef, .menuSelect 9 reopenRef]).app == saving.app
+#guard (send saving #[.menuSelect 9 saveRef, .menuSelect 9 reopenRef]).effects.isEmpty
+
 end Tests
 end Sheet.Desktop

@@ -131,6 +131,33 @@ move ^8 reopenWorksheet (s : Model) "Reopen the worksheet" in ^1 where
     post t := t.book = s.book ∧ t.reading = some s.nextReq ∧ t.nextReq = s.nextReq + 1
     sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
 
+place ^9 menuBarPlace "Worksheet commands" in ^1 where
+  does "File and Edit commands in the menu bar and window toolbar."
+
+def draftOp (k : Nat) : TextOp := if k == 0 then .undo else .redo
+
+def draftAvailable (s : Model) (k : Nat) : Bool :=
+  if k == 0 then !s.field.undoStack.isEmpty else k == 1 && !s.field.redoStack.isEmpty
+
+theorem draft_only (s : Model) (k : Nat) (h : draftAvailable s k) :
+    (input s (draftOp k)).1.book = s.book := by
+  simp only [draftAvailable, draftOp] at *
+  split at h
+  · rename_i hk
+    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or]
+  · rename_i hk
+    simp only [Bool.and_eq_true] at h
+    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or]
+
+move ^10 draftHistory (s : Model) (k : Nat) "Undo or redo in the entry field" in ^9 where
+  does "Choose Undo or Redo when the field has an entry in that direction."
+  sees "Only the draft changes. The worksheet and its history stay intact."
+  enabled := draftAvailable s k
+  on press
+    emit := let (t, es) := input s (draftOp k); (t, .focus editor :: es)
+    post t := t = (input s (draftOp k)).1 ∧ t.book = s.book
+    sound := by intro s k h; exact ⟨rfl, draft_only s k h⟩
+
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
@@ -191,13 +218,28 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
     (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
     (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h)
     (Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
-    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h) Move.all_nil)))))
+    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h)
+    (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp k) h)
+      Move.all_nil))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
 
+/-- Exactly one command per direction. A delayed press naming the other history
+is absent from the current menu and is rejected by the runtime. -/
+def menuBar (s : Model) : List MenuItem :=
+  [ .submenu "File" none [
+      .button saveRef (saveLabel s) (canSave s) (some { key := .char 's' }),
+      .button reopenRef (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
+    .submenu "Edit" none [
+      .button (if draftAvailable s 0 then ⟨10, 0⟩ else undoRef) "Undo"
+        (draftAvailable s 0 || !s.book.past.isEmpty) (some { key := .char 'z' }),
+      .button (if draftAvailable s 1 then ⟨10, 1⟩ else redoRef) "Redo"
+        (draftAvailable s 1 || !s.book.future.isEmpty)
+        (some { key := .char 'z', mods := { command := true, shift := true } }) ] ]
+
 def app : App Model :=
-  { machine.toApp [.window 1 "Worksheet" view] claimInfos (some editor) with
+  { machine.toApp [.window 1 "Bakery sales" view, .menuBar 9 menuBar] claimInfos (some editor) with
     initEffects := bootstrap.2
     minSize := fun _ => ⟨880, 680⟩ }
 
