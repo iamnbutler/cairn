@@ -167,6 +167,9 @@ structure App (S : Type) where
   shown comes back where it was. Any other box's offset is forgotten when it leaves the tree
   (docs/runtime.md, "Scrolling"). None by default. -/
   keepScroll : S → List ControlRef := fun _ => []
+  /-- Keep the focused field on primary down over a non-field control
+  (or blank space for none), without sending blur. Does not acquire focus. -/
+  retainField : Option ControlRef → Bool := fun _ => false
 -- endregion: app-app
 
 namespace App

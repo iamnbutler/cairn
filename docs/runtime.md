@@ -106,6 +106,13 @@ caret: word selection needs a `TextOp` that doesn't exist yet.
 
 Cursor: `cursor s` is `text` over a field, `pointer` over any other control, `arrow` otherwise.
 
+An app can opt into `App.retainField` for a non-field primary target
+(`some ref`) or unused space (`none`). The runtime copies this predicate
+at startup. If the current focus is a field, the down keeps it and emits
+no blur. Press and drag capture still follow the pointer. Tab, field clicks,
+menu buttons and secondary clicks use their usual routes. An explicit
+focus effect still takes precedence. The default always returns false.
+
 ### Primary drags
 
 Set `drag := true` on an enabled `Control` and give its move an `on drag (d : Drag)`

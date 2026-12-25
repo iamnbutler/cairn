@@ -742,7 +742,7 @@ blur of the field that loses focus. No press happens on the way down. -/
 theorem down_actions (m : TextMetrics) (s : State S) (t : Target) (p : Point) (clicks : Nat)
     (mods : Mods) (hhit : hitTarget s.laid p = some t) (hf : t.isField = false)
     (hb : t.menuButton = false) :
-    (route m s (.pointerDown p .primary clicks mods)).2 = leave s none := by
+    (route m s (.pointerDown p .primary clicks mods)).2 = leave s (retainedField s (some t.ref)) := by
   simp [route, hhit, hf, hb]
 
 /-- A primary down arms a possible drag, but cannot yet consume a release at
@@ -815,7 +815,7 @@ theorem click_presses (app : App S) (cfg : Config) (s : State S) (t : Target) (p
     (route cfg.metrics (step app cfg s (.pointerDown p .primary 1 mods)).1
       (.pointerUp p .primary mods')).2 = [.press t.ref] := by
   have hhit := hitTarget_of_reaches h0
-  refine ⟨by rw [down_actions _ s t p 1 mods hhit hf hb]; exact leave_blurs s none, ?_⟩
+  refine ⟨by rw [down_actions _ s t p 1 mods hhit hf hb]; exact leave_blurs s _, ?_⟩
   obtain ⟨t1, hr1, he, hf1⟩ := h1
   have hm := mem_refs (reaches_mem hr1)
   rw [he] at hm

@@ -98,6 +98,8 @@ structure State (S : Type) where
   /-- The controls marked `Control.appear` that had a visible part at the last `Event.frame`
   (`appearRefs`): an appear move is delivered for those that have one now and aren't here. -/
   seen : List ControlRef := []
+  /-- Window routing policy copied at startup so route and its observers agree. -/
+  retainField : Option ControlRef → Bool := fun _ => false
 
 /-! ## Fields -/
 
@@ -510,6 +512,11 @@ def dragActions (s : State S) (p : Point) (hit : Option ControlRef) (released : 
     if t.draggable then [.drag t.ref ⟨start, p, hit, !active, released⟩] else []
   | _, _ => []
 
+/-- Only an existing focused field can be kept. Passing its ref to leave
+prevents an actual blur, including on a down published before the up. -/
+def retainedField (s : State S) (target : Option ControlRef) : Option ControlRef :=
+  if s.retainField target then (focused s).filter (·.isField) |>.map (·.ref) else none
+
 /-- Read one event against the tree on screen. Returns the new interaction state (`app` and
 `laid` untouched) and the actions to deliver, in order. -/
 def route (m : TextMetrics) (s : State S) : Event → State S × List Action
@@ -534,9 +541,12 @@ def route (m : TextMetrics) (s : State S) : Event → State S × List Action
         ({ s' with ui := { s'.ui with pressed := some t.ref, focus := some t.ref } },
          leave s (some t.ref) ++ [.edit t.ref (.setCaret (caretAt m t p) mods.shift)])
       else
-        ({ s' with ui := { s'.ui with pressed := some t.ref, focus := none },
-                   capture := if t.control.drag then .tracking p false true else .idle }, leave s none)
-    | none => ({ s' with ui := { s'.ui with pressed := none, focus := none } }, leave s none)
+        let focus := retainedField s (some t.ref)
+        ({ s' with ui := { s'.ui with pressed := some t.ref, focus },
+                   capture := if t.control.drag then .tracking p false true else .idle }, leave s focus)
+    | none =>
+      let focus := retainedField s none
+      ({ s' with ui := { s'.ui with pressed := none, focus } }, leave s focus)
   | .pointerDown p .secondary _ _ => (secondaryDown s p, [])
   | .pointerUp p .primary _ =>
     let s' := withPointer s p
@@ -958,7 +968,7 @@ def start (app : App S) (cfg : Config) (size : Size) (scale : Nat := 100) : Stat
   let ui0 : UI := { size, focus := app.initFocus }
   let (ui, laid) := settleAll app cfg app.init none ui0 ui0
   { app := app.init, ui, laid, scale, surfaces := shows app cfg app.init,
-    world := { cap := max 1 app.maxInFlight } }
+    retainField := app.retainField, world := { cap := max 1 app.maxInFlight } }
 
 /-- The cursor the host shows: text over fields, a pointing hand over other controls. -/
 def cursor (s : State S) : Cursor :=
