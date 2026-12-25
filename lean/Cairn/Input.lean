@@ -119,6 +119,20 @@ inductive TextOp where
   | undo | redo
 deriving Repr, BEq, Inhabited
 
+/-- One sample of a primary drag. The action names the down target. The hit, if any,
+is at this sample in the current layout. The release can also be the first sample. -/
+structure Drag where
+  start : Point
+  point : Point
+  hit : Option ControlRef
+  first : Bool
+  released : Bool
+deriving Repr, BEq, Inhabited
+
+/-- Signed displacement from down, independent of the number of intermediate moves. -/
+def Drag.dx (d : Drag) : Int := d.point.x - d.start.x
+def Drag.dy (d : Drag) : Int := d.point.y - d.start.y
+
 -- region: input-action
 /-- Runtime → app. Every action names the control it came from, so every behaviour can be
 traced to a claim. -/
@@ -133,11 +147,12 @@ inductive Action where
   visible part, and at the end of the last batch it had none or wasn't there. The runtime's, not
   a person's: no pointer or key makes it directly (docs/runtime.md, "Appear"). -/
   | appear (c : ControlRef)
+  | drag (c : ControlRef) (sample : Drag)
 deriving Repr, BEq, Inhabited
 -- endregion: input-action
 
 def Action.control : Action → ControlRef
-  | .press c | .doublePress c | .edit c _ | .submit c | .cancel c | .blur c | .appear c => c
+  | .press c | .doublePress c | .edit c _ | .submit c | .cancel c | .blur c | .appear c | .drag c _ => c
 
 inductive Cursor where
   | arrow | pointer | text

@@ -288,6 +288,7 @@ def actionName : Action → String
   | .edit c op => s!"edit {refLabel c} ({opName op})" | .submit c => s!"submit {refLabel c}"
   | .cancel c => s!"cancel {refLabel c}" | .blur c => s!"blur {refLabel c}"
   | .appear c => s!"appear {refLabel c}"
+  | .drag c d => s!"drag {refLabel c} ({repr d})"
 
 def keyName : Key → String
   | .enter => "enter" | .escape => "escape" | .tab => "tab" | .backspace => "backspace"

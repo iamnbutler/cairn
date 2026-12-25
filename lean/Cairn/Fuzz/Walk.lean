@@ -77,6 +77,7 @@ def actionLean : Action → String
   | .cancel c => s!"cancel {refLean c}"
   | .blur c => s!"blur {refLean c}"
   | .appear c => s!"appear {refLean c}"
+  | .drag c d => s!"drag {refLean c} ({repr d})"
 
 def keyText (k : Key) (m : Mods) : String :=
   let name := match k with
@@ -347,6 +348,8 @@ def opToEvents (rt : Runtime.State S) : Op → Option (List Event)
       | .blur _ => if tg.isField then some (focus ++ [.key .tab {}]) else none
       -- The runtime's, not a person's: it comes with the frame that shows the control.
       | .appear _ => none
+      -- A single sample cannot reconstruct the preceding captured pointer stream.
+      | .drag .. => none
   | .click p n => some (clickEvents p n)
   | .move p => some [.pointerMove p]
   | .scroll p dx dy => some [.pointerMove p, .scroll p dx dy]
@@ -1104,7 +1107,7 @@ def candidates (t : Target) (w : World t.S W) : List (ControlRef × Trigger × B
       | some mv =>
         if !mv.enabled s tg.ref.key || !decide tg.visible.nonempty then [] else
         mv.triggers.filterMap fun tr =>
-          let ok := if tr == .appear then false
+          let ok := if tr == .appear || tr == .drag then false
                     else if tg.isField then tr != .press && tr != .doublePress
                     else tr == .press || tr == .doublePress
           if ok then some (tg.ref, tr, tg.isField) else none
@@ -1129,6 +1132,7 @@ def genAct (t : Target) (w : World t.S W) : Gen (Option (List Op)) := do
   | .cancel => return some [.act (.cancel c)]
   | .blur => return some [.act (.blur c)]
   | .appear => return some [.act (.appear c)]
+  | .drag => return none
   | .edit =>
     let ops ← textScript t w.rt.app c.claim
     -- Plant text in a secure field, for the "secure" check.

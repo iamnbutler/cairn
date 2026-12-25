@@ -421,6 +421,13 @@ theorem tab_noAppear (s : State S) (back : Bool) (c : ControlRef) :
   · simp only [List.mem_append, not_or]
     exact ⟨leave_noAppear _ _ _, by split <;> simp⟩
 
+theorem dragActions_noAppear (s : State S) (p : Point) (hit : Option ControlRef) (up : Bool)
+    (c : ControlRef) : Action.appear c ∉ dragActions s p hit up := by
+  unfold dragActions
+  split
+  · split <;> simp only [List.mem_singleton, reduceCtorEq, List.not_mem_nil, not_false_eq_true]
+  · exact List.not_mem_nil
+
 /-- Only the frame event routes appear moves (a window surface's events are routed as the
 window's own, and a frame event is never sent by the host). -/
 theorem route_appear (m : TextMetrics) (s : State S) (e : Event) (c : ControlRef)
@@ -438,11 +445,12 @@ theorem route_appear (m : TextMetrics) (s : State S) (e : Event) (c : ControlRef
       simp [leave_noAppear]
   | pointerUp p b mods =>
     exfalso; revert h
-    cases b <;> simp only [route] <;> (try split) <;> (try split) <;> (try split) <;> simp
+    cases b <;> simp only [route] <;> (try split) <;> (try split) <;> (try split) <;>
+      (try split) <;> simp [dragActions_noAppear]
   | _ =>
     exfalso; revert h
     simp only [route] <;> (try split) <;> (try split) <;> (try split) <;>
-      simp [onField_noAppear, textRoute_noAppear]
+      simp [onField_noAppear, textRoute_noAppear, dragActions_noAppear]
 
 /-- Only the frame event changes what was seen. -/
 theorem route_seen (m : TextMetrics) (s : State S) (e : Event) (h : e ≠ .frame) :

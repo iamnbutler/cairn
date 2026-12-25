@@ -380,6 +380,20 @@ theorem tab_names (s : State S) (back : Bool) : Names s.laid (tab s back).2 := b
     exact names_append (leave_names s _)
       (names_of (tabTarget_mem s back ht) (by split <;> simp [Action.control]))
 
+theorem dragActions_names (s : State S) (p : Point) (hit : Option ControlRef) (up : Bool) :
+    Names s.laid (dragActions s p hit up) := by
+  unfold dragActions
+  split
+  · rename_i t _ ht
+    obtain ⟨_, _, hr⟩ := Option.bind_eq_some_iff.mp ht
+    apply names_of (find_mem hr).1
+    split
+    · intro a ha
+      rw [List.mem_singleton.mp ha]
+      rfl
+    · exact fun _ ha => nomatch ha
+  · exact names_nil _
+
 /-- **No action without a control.** Every action the runtime passes to `update` names a
 control of the laid tree on screen when the event arrived, unless the event is a menu event
 (those name the menu's items: `menu_route_names`). (`step` delivers exactly
@@ -398,6 +412,8 @@ theorem route_names (m : TextMetrics) (s : State S) (e : Event) (hm : e.isMenu =
   | menuSelect _ _ => simp [Event.isMenu] at hm
   | pointerMove p =>
     simp only [route]; split
+    · exact dragActions_names _ _ _ _
+    split
     · rename_i t ht
       obtain ⟨r, -, hr⟩ := Option.bind_eq_some_iff.mp ht
       split
@@ -421,6 +437,8 @@ theorem route_names (m : TextMetrics) (s : State S) (e : Event) (hm : e.isMenu =
     cases b with
     | primary =>
       simp only [route]; split
+      · exact dragActions_names _ _ _ _
+      split
       · rename_i t ht
         split
         · exact names_of (hitTarget_mem ht) (by split <;> simp [Action.control])
@@ -726,6 +744,52 @@ theorem down_actions (m : TextMetrics) (s : State S) (t : Target) (p : Point) (c
     (route m s (.pointerDown p .primary clicks mods)).2 = leave s none := by
   simp [route, hhit, hf, hb]
 
+/-- A primary down arms a possible drag, but cannot yet consume a release at
+that point, even after the blur handler runs and the app relays out. -/
+theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
+    (clicks : Nat) (mods : Mods) :
+    (step app cfg s (.pointerDown p .primary clicks mods)).1.capture.consumes p = false := by
+  have hr : (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.capture = .idle ∨
+      (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.capture = .tracking p false := by
+    simp only [route]
+    split <;> repeat' first | exact .inl rfl | exact .inr rfl | split
+  have idle (l : Laid) (r : Option ControlRef) :
+      (Capture.idle.repair l r).consumes p = false := by cases r <;> rfl
+  have rest : (Capture.tracking p false).consumes p = false := by
+    simp only [Capture.consumes, Int.sub_self]; rfl
+  have armed (l : Laid) (r : Option ControlRef) :
+      ((Capture.tracking p false).repair l r).consumes p = false := by
+    cases r with
+    | none => rfl
+    | some r => simp only [Capture.repair]; split; exact rest; rfl
+  unfold step
+  split
+  rename_i s1 acts heq
+  rw [heq] at hr
+  dsimp only
+  split <;> rcases hr with hr | hr <;> rw [hr]
+  · rfl
+  · exact rest
+  · exact idle _ _
+  · exact armed _ _
+
+/-- Crossing the threshold on either axis (or any sample once active) sends exactly
+one drag to the original key. The hit may be another control or absent. In particular
+the release carries its own coordinates and can never also dispatch a press. -/
+theorem drag_routed (m : TextMetrics) (s : State S) (o p : Point) (active : Bool)
+    (t : Target) (mods : Mods) (hc : s.capture = .tracking o active)
+    (ht : s.ui.pressed.bind (find s.laid) = some t) (hd : t.draggable = true)
+    (hm : active = true ∨ (p.x - o.x).natAbs ≥ 3 ∨ (p.y - o.y).natAbs ≥ 3) :
+    (route m s (.pointerMove p)).2 =
+      [.drag t.ref ⟨o, p, hitRef s.laid p, !active, false⟩] ∧
+    (route m s (.pointerUp p .primary mods)).2 =
+      [.drag t.ref ⟨o, p, hitRef s.laid p, !active, true⟩] := by
+  have h : s.capture.consumes p = true := by
+    simp only [hc, Capture.consumes, Bool.or_eq_true, decide_eq_true_eq, or_assoc]
+    exact hm
+  simp only [route, h, ↓reduceIte]
+  simp only [dragActions, hc, ht, hd, withPointer, ↓reduceIte, and_self]
+
 /-- **Pressable, step level.** If a pointer at `p` reaches non-field control `t` that isn't a
 menu button (a menu button's click opens its menu instead), and after
 the pointerDown (and whatever update and relayout it caused) `p` still reaches a non-field
@@ -745,7 +809,7 @@ theorem click_presses (app : App S) (cfg : Config) (s : State S) (t : Target) (p
   have hm := mem_refs (reaches_mem hr1)
   rw [he] at hm
   obtain ⟨hp, hc⟩ := step_down_pressed app cfg s t p 1 mods hhit hf hb hm
-  simp [route, hp, hc, hitTarget_of_reaches hr1, he, hf1]
+  simp [route, down_stationary, hp, hc, hitTarget_of_reaches hr1, he, hf1]
 
 /-- **Pressable** at the centre: under `LayoutFacts`, a click at the centre of the control's
 visible rect presses it. -/
@@ -1019,7 +1083,7 @@ theorem route_open_quiet (m : TextMetrics) (s : State S) (e : Event) {r : Contro
   | pointerUp p b mods =>
     cases b
     · simp only [route] at h ⊢
-      split at h <;> (try split at h) <;> simp_all [withPointer]
+      exact absurd h hne
     · simp only [route] at h ⊢
   | _ =>
     first

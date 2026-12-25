@@ -30,7 +30,11 @@ def actionJson : Cairn.Action → Json
   | .cancel c => step "cancel" c
   | .blur c => step "blur" c
   | .appear c => step "appear" c
+  | .drag c d => (step "drag" c).setObjVal! "sample" (Json.mkObj [
+      ("start", point d.start), ("point", point d.point), ("hit", toJson (d.hit.map (·.label))),
+      ("first", d.first), ("released", d.released)])
 where
+  point (p : Cairn.Point) : Json := Json.mkObj [("x", toJson p.x), ("y", toJson p.y)]
   /-- `{"kind": "insert", "text": "milk"}`; operations without text are just their kind. -/
   opJson : Cairn.TextOp → Json
     | .insert s => Json.mkObj [("kind", "insert"), ("text", s)]

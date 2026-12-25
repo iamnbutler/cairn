@@ -179,6 +179,9 @@ structure Control where
   it has a visible part at the end of a batch and didn't at the end of the last one (or wasn't
   in the tree). How an app hears that the end of a list is in view (docs/runtime.md, "Appear"). -/
   appear : Bool := false
+  /-- Capture primary drags for this control's move. Fields and menu buttons keep their
+  own handling. Only opt in when the move is enabled and answers `on drag`. -/
+  drag : Bool := false
 deriving Repr, BEq, Inhabited
 -- endregion: node-control
 

@@ -24,16 +24,18 @@ namespace Cairn
 
 /-- The kind of an action, without its payload. -/
 inductive Trigger where
-  | press | doublePress | edit | submit | cancel | blur | appear
+  | press | doublePress | edit | submit | cancel | blur | appear | drag
 deriving Repr, DecidableEq, Inhabited
 
 def Trigger.name : Trigger → String
   | .press => "press" | .doublePress => "doublePress" | .edit => "edit"
   | .submit => "submit" | .cancel => "cancel" | .blur => "blur" | .appear => "appear"
+  | .drag => "drag"
 
 def Action.trigger : Action → Trigger
   | .press _ => .press | .doublePress _ => .doublePress | .edit _ _ => .edit
   | .submit _ => .submit | .cancel _ => .cancel | .blur _ => .blur | .appear _ => .appear
+  | .drag _ _ => .drag
 
 /-- The claim an action names. -/
 def Action.claim (a : Action) : ClaimId := a.control.claim
@@ -51,7 +53,7 @@ namespace Claims
 /-- How a move answers one kind of action. `post` relates the state before, the action, and the
 state after; `sound` is the proof that `apply` meets `post` whenever the move is enabled for the
 action's key. Built from the per-trigger forms below, so `apply` and `post` only ever look at the
-key (and the text op for `edit`). -/
+key and any payload (text operation or drag sample). -/
 structure Handler (S : Type) (enabled : S → Nat → Bool) where
   trigger : Trigger
   apply : S → Action → S × List Effect
@@ -84,6 +86,23 @@ def Handler.edit {S : Type} {enabled : S → Nat → Bool}
     cases a with
     | edit c op => exact sound s c.key op h
     | _ => simp [Action.trigger] at ht
+
+/-- A keyed drag handler sees the sample and the key of the original control. -/
+def Handler.drag {S : Type} {enabled : S → Nat → Bool}
+    (apply : S → Nat → Drag → S × List Effect) (post : S → Nat → Drag → S → Prop)
+    (sound : ∀ s k d, enabled s k = true → post s k d (apply s k d).1) :
+    Handler S enabled where
+  trigger := .drag
+  apply s a := match a with
+    | .drag c d => apply s c.key d
+    | _ => (s, [])
+  post s a s' := match a with
+    | .drag c d => post s c.key d s'
+    | _ => True
+  sound s a ht h := by
+    cases a with
+    | drag c d => exact sound s c.key d h
+    | _ => contradiction
 
 /-- One thing a person can do: a claim, when it is available (`enabled`, per control key), and a
 handler for each kind of action it answers. -/
@@ -273,6 +292,16 @@ theorem Handler.edit_preserves {en : S → Nat → Bool} {P : S → Prop}
   cases a with
   | edit c op => exact hp s c.key op he hs
   | _ => simp [Action.trigger, Handler.edit] at ht
+
+theorem Handler.drag_preserves {en : S → Nat → Bool} {P : S → Prop}
+    {ap : S → Nat → Drag → S × List Effect} {po : S → Nat → Drag → S → Prop}
+    {so : ∀ s k d, en s k = true → po s k d (ap s k d).1}
+    (hp : ∀ s k d, en s k = true → P s → P (ap s k d).1) :
+    (Handler.drag ap po so).Preserves P := by
+  intro s a ht he hs
+  cases a with
+  | drag c d => exact hp s c.key d he hs
+  | _ => simp only [Handler.drag] at ht; contradiction
 
 theorem Move.all_nil {P : S → Prop} : ∀ m ∈ ([] : List (Move S)), m.Preserves P := by simp
 

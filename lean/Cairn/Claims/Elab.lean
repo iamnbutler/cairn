@@ -288,7 +288,7 @@ def triggers : List (String × Name) :=
   [("press", ``Cairn.Trigger.press), ("doublePress", ``Cairn.Trigger.doublePress),
    ("edit", ``Cairn.Trigger.edit), ("submit", ``Cairn.Trigger.submit),
    ("cancel", ``Cairn.Trigger.cancel), ("blur", ``Cairn.Trigger.blur),
-   ("appear", ``Cairn.Trigger.appear)]
+   ("appear", ``Cairn.Trigger.appear), ("drag", ``Cairn.Trigger.drag)]
 
 /-! ### `move` -/
 
@@ -353,8 +353,10 @@ def triggers : List (String × Name) :=
     let isEdit := tName == "edit"
     if isEdit && op?.isNone then
       throwErrorAt tStx "`on edit` names its text operation: `on edit (op : TextOp)`"
-    if !isEdit && op?.isSome then
-      throwErrorAt tStx m!"only `edit` carries a text operation; `{tName}` has none"
+    if tName == "drag" && op?.isNone then
+      throwErrorAt tStx "`on drag` names its sample: `on drag (d : Drag)`"
+    if !isEdit && tName != "drag" && op?.isSome then
+      throwErrorAt tStx m!"`{tName}` takes no argument"
     for it in items do
       unless ["apply", "emit", "post", "sound"].contains it.key do
         throwErrorAt it.ref m!"`{it.key}` is not a handler clause; expected apply or emit, post, sound"
@@ -394,13 +396,14 @@ def triggers : List (String × Name) :=
     mkThm (hns ++ `sound) (← foralls args body) proof
       s!"^{id} {title}, on {tName}: whenever the move is enabled, `apply` meets `post`."
     -- the handler, in the generic form dispatch uses
-    let wrap : Array Term := wrapArgs ++ (if isEdit then #[ο] else #[])
+    let wrap : Array Term := wrapArgs ++ (if op?.isSome then #[ο] else #[])
     let applyFull : Term ← if emits then pure (app (fh ++ `emit) wrap)
       else `(($(app (fh ++ `apply) wrap), []))
     let postFull := app (fh ++ `post) (wrap.push σ')
     let soundFull := app (fh ++ `sound) (wrap ++ (if enabled?.isSome then #[η] else #[]))
-    let h ← if isEdit then
-        `(Cairn.Claims.Handler.edit (enabled := $enabledFull)
+    let ctor := if isEdit then ``Cairn.Claims.Handler.edit else ``Cairn.Claims.Handler.drag
+    let h ← if op?.isSome then
+        `($(cid ctor) (enabled := $enabledFull)
             (fun $σ $κ $ο => $applyFull) (fun $σ $κ $ο $σ' => $postFull)
             (fun $σ $κ $ο $η => $soundFull))
       else
@@ -417,8 +420,9 @@ def triggers : List (String × Name) :=
     presArgs := presArgs.push (ob, ← foralls args pBody)
     let hs := mkIdent `hs
     let use := Syntax.mkApp ob (wrap ++ (if enabled?.isSome then #[η] else #[]) |>.push hs)
-    let pp ← if isEdit then
-        `(Cairn.Claims.Handler.edit_preserves (fun $σ $κ $ο $η $hs => $use))
+    let keep := if isEdit then ``Cairn.Claims.Handler.edit_preserves else ``Cairn.Claims.Handler.drag_preserves
+    let pp ← if op?.isSome then
+        `($(cid keep) (fun $σ $κ $ο $η $hs => $use))
       else
         `(Cairn.Claims.Handler.simple_preserves (fun $σ $κ $η $hs => $use))
     presProofs := presProofs.push pp
@@ -461,6 +465,8 @@ def stepAction (step : Syntax) : CommandElabM (Term × ClaimId) := do
   | none => throwErrorAt step[1] m!"unknown move ^{id}"
   let ctl ← `({ claim := $(lit id), key := $(lit key) : Cairn.ControlRef })
   let a ← match t, arg? with
+    | "drag", some d => `(Cairn.Action.drag $ctl $d)
+    | "drag", none => throwErrorAt step "a `drag` step needs its sample"
     | "edit", some op => `(Cairn.Action.edit $ctl $op)
     | "edit", none => throwErrorAt step "an `edit` step needs its text operation: `edit ^3 (.insert \"a\")`"
     | _, some x => throwErrorAt x m!"`{t}` takes no argument"

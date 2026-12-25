@@ -67,12 +67,21 @@ def menuOf (p : ClaimId) : List Shown → Option (List MenuItem)
 
 end Shown
 
+/-- The owner is `ui.pressed`, never the latest hit. Once a drag starts it consumes
+the release even if its control subsequently opts out. -/
+inductive Capture where
+  | idle
+  | tracking (start : Point) (active : Bool)
+  | cancelled
+deriving Repr, BEq, Inhabited
+
 structure State (S : Type) where
   app : S
   /-- Window size, hover, pressed control, focus, window focus. `view` reads this. -/
   ui : UI := {}
   /-- Click count of the pointerDown that started the current press. -/
   clicks : Nat := 0
+  capture : Capture := .idle
   /-- Last pointer position in the window, `none` after it leaves. Hover follows it. -/
   pointer : Option Point := none
   /-- Backing scale × 100. -/
@@ -465,11 +474,47 @@ def textRoute (s : State S) (str : String) (rep : Option (Nat × Nat)) : State S
   | some r => (openAt s r, [])
   | none => (s, textActions s str rep)
 
+/-! ## Primary drags -/
+
+def Target.draggable (t : Target) : Bool :=
+  t.control.drag && !t.isField && !t.menuButton
+
+/-- Ignore two pixels of hand jitter on either axis. Check up as well as move. -/
+def Capture.consumes (p : Point) : Capture → Bool
+  | .idle => false
+  | .cancelled => true
+  | .tracking o active => active || (p.x - o.x).natAbs ≥ 3 || (p.y - o.y).natAbs ≥ 3
+
+def Capture.advance (c : Capture) (p : Point) : Capture :=
+  match c with
+  | .tracking o _ => .tracking o (c.consumes p)
+  | _ => c
+
+/-- Check the new view even between samples. Removing and restoring the control or
+its opt-in must never revive an old drag. -/
+def Capture.repair (c : Capture) (laid : Laid) (pressed : Option ControlRef) : Capture :=
+  match c, pressed with
+  | _, none => .idle
+  | .tracking _ active, some r =>
+    if (find laid r).any (·.draggable) then c else if active then .cancelled else .idle
+  | _, _ => c
+
+/-- Only the captured control receives the sample. Check it in the current tree,
+including when the pointer is outside the window. -/
+def dragActions (s : State S) (p : Point) (hit : Option ControlRef) (released : Bool) :
+    List Action :=
+  match s.capture, s.ui.pressed.bind (find s.laid) with
+  | .tracking start active, some t =>
+    if t.draggable then [.drag t.ref ⟨start, p, hit, !active, released⟩] else []
+  | _, _ => []
+
 /-- Read one event against the tree on screen. Returns the new interaction state (`app` and
 `laid` untouched) and the actions to deliver, in order. -/
 def route (m : TextMetrics) (s : State S) : Event → State S × List Action
   | .pointerMove p =>
-    (withPointer s p,
+    let s' := withPointer s p
+    ({ s' with capture := s.capture.advance p },
+     if s.capture.consumes p then dragActions s p s'.ui.hover false else
      match s.ui.pressed.bind (find s.laid) with
      | some t =>
        if t.isField && decide (s.ui.focus = some t.ref) then
@@ -477,7 +522,7 @@ def route (m : TextMetrics) (s : State S) : Event → State S × List Action
        else []
      | none => [])
   | .pointerDown p .primary clicks mods =>
-    let s' := { withPointer s p with clicks }
+    let s' := { withPointer s p with clicks, capture := .idle }
     match hitTarget s.laid p with
     | some t =>
       if t.menuButton then
@@ -486,18 +531,20 @@ def route (m : TextMetrics) (s : State S) : Event → State S × List Action
         ({ s' with ui := { s'.ui with pressed := some t.ref, focus := some t.ref } },
          leave s (some t.ref) ++ [.edit t.ref (.setCaret (caretAt m t p) mods.shift)])
       else
-        ({ s' with ui := { s'.ui with pressed := some t.ref, focus := none } }, leave s none)
+        ({ s' with ui := { s'.ui with pressed := some t.ref, focus := none },
+                   capture := if t.control.drag then .tracking p false else .idle }, leave s none)
     | none => ({ s' with ui := { s'.ui with pressed := none, focus := none } }, leave s none)
   | .pointerDown p .secondary _ _ => (secondaryDown s p, [])
   | .pointerUp p .primary _ =>
     let s' := withPointer s p
-    let s' := { s' with ui := { s'.ui with pressed := none } }
-    match s.ui.pressed, hitTarget s.laid p with
-    | some r, some t =>
-      if decide (t.ref = r) && !t.isField then
-        (s', [if s.clicks = 2 then .doublePress t.ref else .press t.ref])
-      else (s', [])
-    | _, _ => (s', [])
+    ({ s' with ui := { s'.ui with pressed := none }, capture := .idle },
+     if s.capture.consumes p then dragActions s p s'.ui.hover true else
+     match s.ui.pressed, hitTarget s.laid p with
+     | some r, some t =>
+       if decide (t.ref = r) && !t.isField then
+         [if s.clicks = 2 then .doublePress t.ref else .press t.ref]
+       else []
+     | _, _ => [])
   | .pointerUp p .secondary _ => (withPointer s p, [])
   | .pointerExit => ({ s with pointer := none, ui := { s.ui with hover := none } }, [])
   | .scroll p dx dy => (wheel s p dx dy, [])
@@ -515,8 +562,8 @@ def route (m : TextMetrics) (s : State S) : Event → State S × List Action
   | .resize size => ({ s with ui := { s.ui with size } }, [])
   | .scale percent => ({ s with scale := percent }, [])
   | .windowFocus b =>
-    ({ s with ui := { s.ui with windowFocused := b, pressed := if b then s.ui.pressed else none } },
-     [])
+    ({ s with ui := { s.ui with windowFocused := b, pressed := if b then s.ui.pressed else none },
+              capture := if b then s.capture else .idle }, [])
   | .clock _ | .reply .. | .subEvent .. => (s, [])
   | .surface p e =>
     if Shown.windowPlace s.surfaces = some p && e.isLocal then route m s e else (s, [])
@@ -868,7 +915,8 @@ def step (app : App S) (cfg : Config) (s : State S) (e : Event) : State S × Lis
   let ui1 := applyFocus c.effs s1.ui
   let (ui, laid) := lay app cfg c.app s1.pointer (requestedScrolls c.effs) ui1
   let surfaces := if c.delivered then shows app cfg c.app else s1.surfaces
-  ({ s1 with app := c.app, ui, laid, world := { c.world with subs, nextSub := next },
+  ({ s1 with app := c.app, ui, laid, capture := s1.capture.repair laid ui.pressed,
+             world := { c.world with subs, nextSub := next },
              subCmds := s1.subCmds ++ cmds.toArray, surfaces }, c.effs)
 
 /-- What `steps` runs after a batch's events: two frame events, so that what an appear move's

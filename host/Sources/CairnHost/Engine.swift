@@ -20,7 +20,7 @@ public struct Published: Sendable {
 /// queue, put the time in front of it (`Event.clock`, docs/effects.md), encode it, `step`,
 /// `frame`, decode, publish, and hand the frame's requests and subscription commands to the
 /// `World`. Events that arrive while Lean is busy form the next batch, so a slow step
-/// batches input instead of falling behind. Consecutive pointer moves keep the last position.
+/// batches input instead of falling behind. Consecutive hover moves keep the last position.
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
     private struct Pending {
@@ -31,6 +31,9 @@ public final class Engine: @unchecked Sendable {
 
     private let cond = NSCondition()
     private var queue: [Pending] = []
+    // In enqueue order, including across batch boundaries. Only Lean can decide
+    // whether an excursion followed by a return to the same point was a drag.
+    private var primaryDown = false
     private var nextSeq: UInt64 = 1
     private var latestPublished: Published?
     private var effects: [Effect] = []
@@ -214,7 +217,14 @@ public final class Engine: @unchecked Sendable {
         for e in events {
             let seq = nextSeq
             nextSeq += 1
-            if var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
+            let keepMove: Bool
+            switch e {
+            case .pointerDown(_, .primary, _, _): primaryDown = true
+            case .pointerUp(_, .primary, _), .windowFocus(false): primaryDown = false
+            default: break
+            }
+            if case .pointerMove = e { keepMove = primaryDown } else { keepMove = false }
+            if !keepMove, var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
                let merged = Self.coalesce(last.event, e) {
                 last.event = merged
                 last.seq = seq
@@ -250,6 +260,7 @@ public final class Engine: @unchecked Sendable {
         let seq = nextSeq
         nextSeq += 1
         closeAttempt = nil
+        primaryDown = false
         restarts.append((size, scalePercent, seq))
         cond.broadcast()
         return seq
