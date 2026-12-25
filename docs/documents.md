@@ -299,7 +299,9 @@ A hover can leave the verdict unchanged. An intervening draft must invalidate
 obsolete consent in Lean. No engine is stopped until all pass. The host drains
 published UI effects once, closes the windows, waits asynchronously for
 owner cleanup and reissues termination. A terminal fault cancels the
-attempt. Close the stopped window explicitly before retrying Quit.
+attempt. Quit during startup, Open or a stopped session gives a single
+dismissible notice, independent of any pending close sheet. Close the
+stopped window explicitly before retrying Quit.
 
 The owner splits input at 4,095 events plus the clock and subdivides
 further on a byte preflight failure. A single unrepresentable native

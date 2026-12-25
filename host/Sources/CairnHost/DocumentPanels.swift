@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
     func confirm(in window: NSWindow, name: String,
                  reply: @escaping @MainActor (DocumentChoice?) -> Void) -> () -> Void
     func report(_ failure: DocumentFailure, in window: NSWindow?)
+    func explainBlockedQuit(stopped: Bool, dismissed: @escaping @MainActor () -> Void)
+}
+
+@_spi(Testing) public extension DocumentPresentation {
+    func explainBlockedQuit(stopped: Bool, dismissed: @escaping @MainActor () -> Void) { dismissed() }
 }
 
 @MainActor final class DocumentPanels: NSObject, DocumentPresentation {
@@ -57,11 +62,33 @@ import UniformTypeIdentifiers
         return { window.endSheet(alert.window, returnCode: .cancel) }
     }
 
-    private var errors: [NSAlert] = []
+    private var errors: [(alert: NSAlert, dismissed: @MainActor () -> Void)] = []
 
     @objc private func dismissError(_ sender: NSButton) {
-        guard let i = errors.firstIndex(where: { $0.window === sender.window }) else { return }
-        errors.remove(at: i).window.orderOut(nil)
+        guard let i = errors.firstIndex(where: { $0.alert.window === sender.window }) else { return }
+        let error = errors.remove(at: i)
+        error.alert.window.orderOut(nil)
+        error.dismissed()
+    }
+
+    // A blocked Quit can coexist with an ordinary close sheet. Never
+    // replace that sheet or enter a nested modal loop.
+    func explainBlockedQuit(stopped: Bool, dismissed: @escaping @MainActor () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Quit is unavailable."
+        alert.informativeText = stopped
+            ? "Close the stopped document window, then try quitting again."
+            : "Finish opening the document, then try quitting again."
+        show(alert, dismissed: dismissed)
+    }
+
+    private func show(_ alert: NSAlert, dismissed: @escaping @MainActor () -> Void = {}) {
+        errors.append((alert, dismissed))
+        let ok = alert.addButton(withTitle: "OK")
+        ok.target = self
+        ok.action = #selector(dismissError)
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
     }
 
     func report(_ failure: DocumentFailure, in window: NSWindow?) {
@@ -76,14 +103,9 @@ import UniformTypeIdentifiers
         case .io: "Check that the file still exists and you have permission to read it."
         case .uncertain: "Check the file on disk before trying again."
         }
-        let ok = alert.addButton(withTitle: "OK")
-        if let window { alert.beginSheetModal(for: window) }
-        else {
-            errors.append(alert)
-            ok.target = self
-            ok.action = #selector(dismissError)
-            alert.window.center()
-            alert.window.makeKeyAndOrderFront(nil)
-        }
+        if let window {
+            alert.addButton(withTitle: "OK")
+            alert.beginSheetModal(for: window)
+        } else { show(alert) }
     }
 }

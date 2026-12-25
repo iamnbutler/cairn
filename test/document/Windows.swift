@@ -21,6 +21,12 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
     var confirmations: [ObjectIdentifier: (DocumentChoice?) -> Void] = [:]
     var picks: [ObjectIdentifier: (URL?) -> Void] = [:]
     var dismissed = 0
+    var notices: [Bool] = []
+    var dismissNotice: (() -> Void)?
+    func explainBlockedQuit(stopped: Bool, dismissed: @escaping @MainActor () -> Void) {
+        notices.append(stopped)
+        dismissNotice = dismissed
+    }
     func noteRecent(_ url: URL) { recentURLs.append(url) }
     func report(_ failure: DocumentFailure, in window: NSWindow?) { failures.append(failure) }
     func pick(in window: NSWindow?, suggestion: String?,
@@ -423,7 +429,9 @@ private extension Windows {
         require(host.attempt == nil, "did not revoke on membership change")
         expired(.discard)
         host.quit()
-        require(host.attempt == nil, "allowed Quit while starting a session")
+        host.quit()
+        require(host.attempt == nil && panels.notices == [false], "missing or duplicate startup explanation")
+        panels.dismissNotice?()
         let broken = document(6)
         focus(b)
         host.quit()
@@ -435,6 +443,19 @@ private extension Windows {
         fault.withLock { $0 = false }
         require(broken.engine.failure == .frame && !a.committed, "bad output retried or partially closed")
         stale(.discard)
+        b.window.performClose(nil)
+        let declineClose = confirm(b)
+        let closing = host.attempt
+        host.quit()
+        host.quit()
+        require(host.attempt == closing && closing?.scope == .window &&
+                panels.notices == [false, true] && !broken.committed, "blocked Quit displaced close")
+        panels.dismissNotice?()
+        host.quit()
+        require(panels.notices == [false, true, true], "notice not dismissible")
+        panels.dismissNotice?()
+        declineClose(nil)
+        until("lost pending sheet reply") { host.attempt == nil }
         broken.window.performClose(nil)
         until("faulted document stuck") { host.documents[6] == nil }
 

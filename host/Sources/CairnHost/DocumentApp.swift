@@ -176,8 +176,20 @@ import UniformTypeIdentifiers
         begin(.window, [document.id: document])
     }
 
+    private var quitNotice: UUID?
+
     public func quit() {
-        guard launching.isEmpty, picker == nil, !quitCommitted else { return }
+        guard !quitCommitted else { return }
+        guard launching.isEmpty, picker == nil, documents.values.allSatisfy(\.ready) else {
+            guard quitNotice == nil else { return }
+            let key = UUID()
+            quitNotice = key
+            let stopped = documents.values.contains { $0.faulted || !$0.engine.acceptsInput }
+            presentation.explainBlockedQuit(stopped: stopped) { [weak self] in
+                if self?.quitNotice == key { self?.quitNotice = nil }
+            }
+            return
+        }
         if documents.isEmpty {
             quitCommitted = true
             finishIfReady()
