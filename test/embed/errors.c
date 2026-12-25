@@ -1,6 +1,5 @@
 // Exercise the failure paths against the same runtime and app as main.c.
 #include "fixture_app.h"
-#include <pthread.h>
 #include <string.h>
 
 static const uint8_t empty[] = {'C','A','E','V', 2,0,0,0, 0,0,0,0};
@@ -59,24 +58,20 @@ static cairn_obj *corrupt(void *ctx, cairn_obj *state) {
     return bad;
 }
 
-int main(int argc, char **argv) {
+static void *probe(void *arg) {
     cairn_exports bad = fixture;
     bad.module = fail_init;
     cairn_session *s;
-    if (argc == 2 && !strcmp(argv[1], "failure")) {
+    if (arg && !strcmp(arg, "failure")) {
         CHECK(cairn_session_open(1, &bad, 1, 1, 1, 100, &s) == CAIRN_INIT_FAILED && !s);
         CHECK(cairn_session_open(1, &fixture, 1, 1, 1, 100, &s) == CAIRN_INIT_FAILED && !s);
-        return 0;
+        return NULL;
     }
     CHECK(cairn_session_open(2, &fixture, 1, 1, 1, 100, &s) == CAIRN_WRONG_ABI && !s);
     CHECK(cairn_session_open(1, NULL, 1, 1, 1, 100, &s) == CAIRN_INVALID && !s);
     CHECK(cairn_session_close(NULL) == CAIRN_INVALID);
     s = open_app(&fixture);
-    pthread_t thread;
-    pthread_attr_t attr;
-    CHECK(!pthread_attr_init(&attr) && !pthread_attr_setstacksize(&attr, 64 << 20));
-    CHECK(!pthread_create(&thread, &attr, other_thread, s));
-    CHECK(!pthread_attr_destroy(&attr) && !pthread_join(thread, NULL));
+    on_lean_thread(other_thread, s);
 
     CHECK(cairn_session_step(s, NULL, 1) == CAIRN_INVALID);
     CHECK(cairn_session_step(s, empty, SIZE_MAX) == CAIRN_INVALID);
@@ -114,4 +109,9 @@ int main(int argc, char **argv) {
         CHECK(cairn_session_close(s) == CAIRN_OK);
     }
     puts("C errors: incompatible module, thread, reentry, events, frame headers and reader rejection passed");
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    on_lean_thread(probe, argc == 2 ? argv[1] : NULL);
 }

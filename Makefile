@@ -88,28 +88,34 @@ fixture-build: lean cairn-tool
 	cd $(FIXTURE) && $(CAIRN) build
 # endregion: make-fixture
 
-# A second host. Only Lake, cairn-link, a C compiler and Lean's runtime libraries.
-# Give the main thread the same stack as Engine's Lean thread.
+# A second host. Compile against the installed toolchain's headers, then let
+# leanc supply the platform's linker and runtime libraries. App before Cairn.
+# Only shim.c has a Clang diagnostic pragma that other compilers may ignore.
 EMBED = build/embed
 CLEAN_SRC = host/Sources/CLean
-EMBED_CC = $(CC) -std=c11 -Wall -Wextra -Werror -I$(CLEAN_SRC)/include \
-	-I$(CLEAN_SRC)/vendor -I$(FIXTURE)/Sources/CFixture/include
-EMBED_LINK = $(EMBED)/shim.o $(EMBED)/metrics.o $(EMBED)/libfixture.a -lc++ -Wl,-stack_size,0x4000000
+EMBED_CC = $(CC) -std=c11 -pthread -Wall -Wextra -Werror \
+	-I$(CLEAN_SRC)/include -I$(FIXTURE)/Sources/CFixture/include
 
 .PHONY: embed-c embed-check
 embed-c:
 	mkdir -p $(EMBED)
-	cd $(FIXTURE)/lean && ../../../bin/cairn-link --lib Fixture --out ../../../$(EMBED)/libfixture.a
-	$(EMBED_CC) -c $(CLEAN_SRC)/shim.c -o $(EMBED)/shim.o
+	(cd $(FIXTURE)/lean && lake query Fixture:static @cairn/Cairn:static @cairn/claims_meta.o) > $(EMBED)/inputs
+	$(EMBED_CC) -isystem "$(LEAN_PREFIX)/include" -Wno-unknown-pragmas \
+		-c $(CLEAN_SRC)/shim.c -o $(EMBED)/shim.o
 	$(EMBED_CC) -c test/embed/metrics.c -o $(EMBED)/metrics.o
-	$(EMBED_CC) test/embed/main.c $(EMBED_LINK) -o $(EMBED)/fixture-c
-	cd $(EMBED) && ./fixture-c
+	$(EMBED_CC) -c test/embed/main.c -o $(EMBED)/main.o
+	$(EMBED_CC) -c test/embed/errors.c -o $(EMBED)/errors.o
+	set -e; cd $(EMBED); \
+		set -- shim.o metrics.o; \
+		while IFS= read -r file; do set -- "$$@" "$$file"; done < inputs; \
+		"$(LEAN_PREFIX)/bin/leanc" -pthread main.o "$$@" -o fixture-c; \
+		"$(LEAN_PREFIX)/bin/leanc" -pthread errors.o "$$@" -o errors
+	cd $(EMBED) && ./fixture-c && ./errors failure && ./errors
 
-# Compile the production adapter and codec without CairnRender so the same
-# strong metrics symbol wins in both binaries. Compare every batch and frame.
+# Keep the Swift reference on the production archive path. Omit CairnRender
+# so the same strong metrics symbol wins in both binaries.
 embed-check: embed-c
-	$(EMBED_CC) test/embed/errors.c $(EMBED_LINK) -o $(EMBED)/errors
-	$(EMBED)/errors failure && $(EMBED)/errors
+	cd $(FIXTURE)/lean && ../../../bin/cairn-link --lib Fixture --out ../../../$(EMBED)/libfixture.a
 	swiftc -swift-version 6 -emit-module -emit-object -whole-module-optimization \
 		-module-name CairnFrame host/Sources/CairnFrame/*.swift \
 		-emit-module-path $(EMBED)/CairnFrame.swiftmodule -o $(EMBED)/CairnFrame.o

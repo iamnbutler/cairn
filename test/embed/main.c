@@ -76,7 +76,8 @@ static void send_batch(cairn_session *s, const char *file, const uint8_t *batch,
     free(input);  // before frame
 }
 
-int main(void) {
+static void *replay(void *unused) {
+    (void)unused;
     cairn_session *s;
     CHECK(cairn_session_open(CAIRN_SESSION_ABI, &fixture, 1, 480, 600, 200, &s) == CAIRN_OK);
     snapshot initial = read_frame(s, "initial.frame");
@@ -105,5 +106,9 @@ int main(void) {
            ready.size, liked.size, rollback.size);
     free(initial.bytes); free(ready.bytes); free(liked.bytes);
     free(again.bytes); free(rollback.bytes); free(fresh.bytes);
-    return 0;
+    return NULL;
+}
+
+int main(void) {
+    on_lean_thread(replay, NULL);
 }

@@ -8,19 +8,32 @@ and provides text measurements.
 
 ## Run the fixture
 
-From the repository root on macOS with the pinned Lean toolchain and Xcode tools, run
-`make embed-c`. It builds a real Fixture archive through `bin/cairn-link` and runs
-[test/embed/main.c](../test/embed/main.c). This target uses C, the vendored Lean
-headers, the app archive and Lean's existing libc++ runtime dependency. The executable
-has no Swift, AppKit or Metal code. The build still uses Apple's linker, `libtool`
-and `plutil`.
+Run `make embed-c` from the repository root. It runs the [C host](../test/embed/main.c)
+and both [session error probes](../test/embed/errors.c) against the real Fixture app.
+One process checks that a failed initializer stays failed. The other checks invalid
+arguments, module mismatch, thread affinity, reentry, bad headers and reader rejection.
+Each session runs on a pthread with a 64 MiB stack.
 
-`make embed-check` also builds the shipping Swift adapter and codec with the same
-archive and the same [test metrics](../test/embed/metrics.c). It compares every
-event batch and frame byte for byte and checks the decoded action, effect and
-rollback. A control run changes PUT to GET in a copy of the trace and must fail
-at the Like frame. The error tests exercise a failed initializer in a separate
-process, module mismatch, thread affinity, reentry, bad headers and reader rejection.
+Use GNU Make, a POSIX shell, a C11 `cc` with pthreads and weak symbol support, and
+the pinned Lean 4.35.0 toolchain (including Lake and `leanc`). The metrics bridge
+assumes little-endian integers. From `test/fixture/lean`, `lake query` builds
+`Fixture:static`, `@cairn/Cairn:static` and `@cairn/claims_meta.o` and writes their
+paths to `build/embed/inputs` at the repository root. The C build uses the installed
+Lean headers and lets `leanc` link those inputs with the platform runtime libraries.
+It needs no Swift or Apple packaging tools.
+
+On macOS, `make embed-check` runs that target and builds the shipping Swift adapter
+and codec using the production `bin/cairn-link` archive and the same
+[test metrics](../test/embed/metrics.c). It compares all three event batches and
+six frames byte for byte and checks the decoded action, effect and rollback. A
+control run changes PUT to GET in a copy of the trace and must fail at the Like frame.
+
+Checked on arm64 macOS with per-process PATH wrappers that fail `plutil`, `nm`,
+`libtool`, `xcrun`, `xcodebuild`, `swift`, `swiftc` and `swift-build`. A clean
+`make embed-c` called none of them. Both C executables linked only libc++ and
+libSystem dynamically (`otool -L`). Link maps showed the strong metrics provider
+from `metrics.o` and no Lean compiler objects. The normal `make embed-check` passed,
+including the control. Linux has not been tested.
 
 Another host can replay the files under `build/embed/` in order. Start at 480 × 600
 logical points and scale 200. Clocks use the same value for monotonic and wall
@@ -41,7 +54,7 @@ asynchronous stop. Closing a session has no effect on external work in flight.
 
 ## Link and start
 
-Build one archive per executable as described in [package.md](package.md).
+For a Swift package, build one archive per executable as described in [package.md](package.md).
 Supply `cairn_exports` as in [fixture_app.h](../test/embed/fixture_app.h).
 Its initializer is the app module's `runtime_initialize_<package>_<Module>`.
 The full initializer can reach compile-time imports absent from the archive.

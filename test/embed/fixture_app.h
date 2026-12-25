@@ -1,5 +1,6 @@
 #pragma once
 #include "fixture.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -9,6 +10,15 @@
         exit(1); \
     } \
 } while (0)
+
+// Give every session owner the same stack as Engine's Lean thread.
+static void on_lean_thread(void *(*run)(void *), void *arg) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    CHECK(!pthread_attr_init(&attr) && !pthread_attr_setstacksize(&attr, 64 << 20));
+    CHECK(!pthread_create(&thread, &attr, run, arg));
+    CHECK(!pthread_attr_destroy(&attr) && !pthread_join(thread, NULL));
+}
 
 // Only the executable names the app's four symbols.
 static cairn_obj *start(void *ctx, uint32_t w, uint32_t h, uint32_t scale) {
