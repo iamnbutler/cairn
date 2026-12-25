@@ -104,7 +104,9 @@ Canceling the picker before staging requires no registry operation.
 - **Definite write failure** leaves the destination untouched by this call.
   The input lease remains current. A requested retry after a transient
   `.io(errno)` or a smaller output after `.tooLarge` checks everything again.
-  Investigate `.unsafe` or `.changed` before proceeding. A failed reread or
+  A save that finds the file has grown beyond its accepted size returns
+  `.changed`, even if a fresh read would exceed the budget. Investigate
+  `.unsafe` or `.changed` before proceeding. A failed reread or
   recheck retains its input reference but suspends writes. For a rejected
   observation keep its new reference and use recheck or reread.
 - **Uncertain installation** (`.uncertain`) means rename succeeded and verification
@@ -123,20 +125,34 @@ No dot components, empty components, encoded separators, NULs, queries or
 fragments. Parents may traverse symlinks. The service pins the resolved directory
 and checks the original parent path again. It reserves the directory and leaf
 name across absence and replacement, plus the device and inode of each held
-file. Name matching assumes canonical Unicode decomposition and, on
-case-insensitive volumes, Foundation case folding match APFS. A conservative
-collision can refuse a distinct spelling. Use ordinary single-link regular
+file. Absent names use canonical decomposition and, on case-insensitive
+volumes, Foundation case folding with the APFS equivalents for Cyrillic
+U+1C80–U+1C88. This assumes matching Unicode tables. Untested spellings can
+collide conservatively or escape early detection if the tables differ.
+Inode checks and exclusive creation still apply. Use ordinary single-link regular
 files owned by the effective user, without special mode bits. Saves require
 read and write access. Final symlinks, hard links and special files are refused.
 
-Writes compare the exact accepted bytes and inode before and after preparing a
-private sibling. Replacement uses `fcopyfile(COPYFILE_METADATA)` for supported
-metadata including ACLs and extended attributes. It checks owner, group, mode,
-Finder info and Finder tags before rename. The modification time is refreshed.
-New files request mode 0600 subject to creation policy. Expect a new inode.
-System-managed attributes, unusual flags and all timestamps are outside the
-guarantee. A first create uses `RENAME_EXCL`. After rename the service verifies
-the parent, installed inode and contents before reporting success.
+Writes compare the exact accepted bytes and inode before and after preparing
+the replacement. The parent must allow creating a temporary directory. The
+service removes and checks inherited permissions on that empty directory
+(mode 0700) before creating the payload inside it. **New files** start private,
+mode 0600 with no extended access control list (ACL), even when the parent
+normally grants access to new files. First installation uses `RENAME_EXCL`.
+
+**Replacement** uses `fcopyfile` for ordinary stat metadata and supported
+extended attributes. It copies the original ACL separately, preserving entry
+order and inherited flags, including the case of no ACL. It compares owner,
+group, mode, binary ACL, Finder info and Finder tags on the source and staged
+file before rename. A mismatch or inability to check stops the save. After
+rename it checks these fields, parent, installed inode and contents again.
+Expect a new inode and refreshed modification time. System-managed attributes,
+unusual flags and preservation of all timestamps are outside the guarantee.
+
+Cleanup is best effort. Before removing a failed write, the service attempts
+to truncate the staged data, restrict its mode and remove its ACL. If cleanup
+is denied a hidden `.cairn-…` directory can remain. Treat any residue as
+private document data. Errors or a crash can leave bytes in that directory.
 
 **Exclude competing external writers** including other processes, sync engines
 and bypasses within this process. An external change between operations can be

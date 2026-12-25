@@ -80,7 +80,16 @@ struct LocalDocumentPath {
         guard sensitive >= 0 else { throw Failure.unsafe }
         // Canonically order marks before folding (U+0345 becomes a letter).
         let normalized = leaf.decomposedStringWithCanonicalMapping
-        key = sensitive == 0 ? normalized.folding(options: .caseInsensitive, locale: nil) : normalized
+        if sensitive == 0 {
+            // Foundation's fold misses these historic Cyrillic forms that
+            // APFS equates with their modern capitals. Fold via those capitals.
+            let mapped = normalized.unicodeScalars.map { scalar in
+                (0x1C80...0x1C88).contains(scalar.value) ? scalar.properties.uppercaseMapping : String(scalar)
+            }.joined()
+            key = mapped.folding(options: .caseInsensitive, locale: nil)
+        } else {
+            key = normalized
+        }
     }
 
     func sameName(as other: Self) -> Bool {
@@ -93,9 +102,9 @@ struct LocalDocumentPath {
         guard Identity(info) == directory.id else { throw Failure.changed }
     }
 
-    private func inspect(_ leaf: String) throws -> stat? {
+    private func inspect(_ leaf: String, in folder: Handle? = nil) throws -> stat? {
         var info = stat()
-        if fstatat(directory.fd, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 { return info }
+        if fstatat((folder ?? directory).fd, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 { return info }
         if errno == ENOENT { return nil }
         throw Failure.io(errno)
     }
@@ -123,8 +132,8 @@ struct LocalDocumentPath {
         let before = try file.info()
         try validate(before)
         guard file.id == expected else { throw Failure.changed }
-        guard before.st_size >= 0, before.st_size <= maxBytes else { throw Failure.tooLarge }
         if let verifying, before.st_size != verifying.count { throw Failure.changed }
+        guard before.st_size >= 0, before.st_size <= maxBytes else { throw Failure.tooLarge }
         // During a write compare in chunks against bytes already held by the
         // caller. Only a fresh observation needs another whole-file buffer.
         var bytes = [UInt8]()
@@ -151,16 +160,53 @@ struct LocalDocumentPath {
         return Snapshot(file: file, bytes: verifying ?? bytes)
     }
 
-    private func copyMetadata(from source: Handle, to temp: Handle) throws {
-        let original = try source.info()
-        guard fcopyfile(source.fd, temp.fd, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0,
-              futimes(temp.fd, nil) == 0 else { throw Failure.io(errno) }
-        let copy = try temp.info()
-        guard copy.st_uid == original.st_uid, copy.st_gid == original.st_gid,
-              copy.st_mode == original.st_mode else { throw Failure.unsafe }
-        for attr in ["com.apple.FinderInfo", "com.apple.metadata:_kMDItemUserTags"] {
-            guard try attribute(attr, source) == attribute(attr, temp) else { throw Failure.unsafe }
+    // The external ACL representation preserves entry order, permissions
+    // and flags (including inherited). Compare the bytes, not account names.
+    private func acl(_ file: Handle, copyingTo target: Handle? = nil) throws -> [UInt8]? {
+        guard let list = acl_get_fd(file.fd) else {
+            if errno == ENOENT { return nil } // no extended ACL on this fd
+            throw Failure.io(errno)
         }
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        let size = acl_size(list)
+        guard size > 0 else { throw Failure.unsafe }
+        var bytes = [UInt8](repeating: 0, count: size)
+        let n = bytes.withUnsafeMutableBytes { acl_copy_ext($0.baseAddress, list, size) }
+        guard n == size else { throw Failure.unsafe }
+        if let target, acl_set_fd(target.fd, list) != 0 { throw Failure.io(errno) }
+        return bytes
+    }
+
+    private func clearACL(_ file: Handle) throws {
+        guard let empty = acl_init(0) else { throw Failure.io(errno) }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        guard acl_set_fd(file.fd, empty) == 0 else { throw Failure.io(errno) }
+        guard try acl(file) == nil else { throw Failure.unsafe }
+    }
+
+    private struct Metadata: Equatable {
+        let uid: uid_t
+        let gid: gid_t
+        let mode: mode_t
+        let acl: [UInt8]?
+        let finderInfo: [UInt8]?
+        let tags: [UInt8]?
+    }
+
+    private func metadata(_ file: Handle) throws -> Metadata {
+        let info = try file.info()
+        return try Metadata(uid: info.st_uid, gid: info.st_gid, mode: info.st_mode,
+                            acl: acl(file), finderInfo: attribute("com.apple.FinderInfo", file),
+                            tags: attribute("com.apple.metadata:_kMDItemUserTags", file))
+    }
+
+    private func copyMetadata(from source: Handle, to temp: Handle) throws {
+        // COPYFILE_ACL can discard inherited entries and retain permissions
+        // from the destination. Install the complete original separately.
+        let flags = copyfile_flags_t(COPYFILE_STAT | COPYFILE_XATTR)
+        guard fcopyfile(source.fd, temp.fd, nil, flags) == 0,
+              futimes(temp.fd, nil) == 0 else { throw Failure.io(errno) }
+        _ = try acl(source, copyingTo: temp)
     }
 
     private func attribute(_ name: String, _ file: Handle) throws -> [UInt8]? {
@@ -182,14 +228,39 @@ struct LocalDocumentPath {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
         let source = try read(expected: baseline.id, verifying: baseline.bytes, writable: true)
 
+        let original = try source.file.map(metadata)
+
+        // A 0600 sibling alone can still inherit an everyone-read ACL. Remove
+        // inheritance from an empty directory before creating the payload.
         let fd = directory.fd
         let scratch = ".cairn-" + UUID().uuidString
-        let temp = try Handle(openat(fd, scratch, O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR | O_CLOEXEC, 0o600))
+        guard mkdirat(fd, scratch, 0o700) == 0 else { throw Failure.io(errno) }
+        let folder = try Handle(openat(fd, scratch, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC))
+        defer {
+            if let found = try? inspect(scratch), Identity(found) == folder.id {
+                unlinkat(fd, scratch, AT_REMOVEDIR)
+            }
+        }
+        try clearACL(folder)
+        let privateDir = try folder.info()
+        guard privateDir.st_uid == geteuid(), privateDir.st_mode & 0o777 == 0o700 else { throw Failure.unsafe }
+
+        let temp = try Handle(openat(folder.fd, "data", O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR | O_CLOEXEC, 0o600))
         var installed = false
         defer {
-            if !installed, let found = try? inspect(scratch), Identity(found) == temp.id {
-                unlinkat(fd, scratch, 0)
+            if !installed {
+                // Even if deletion has been denied, try to leave no payload.
+                _ = ftruncate(temp.fd, 0)
+                _ = fchmod(temp.fd, 0o600)
+                try? clearACL(temp)
+                if let found = try? inspect("data", in: folder), Identity(found) == temp.id {
+                    unlinkat(folder.fd, "data", 0)
+                }
             }
+        }
+        let initial = try metadata(temp)
+        guard initial.uid == geteuid(), initial.mode & 0o7777 == 0o600, initial.acl == nil else {
+            throw Failure.unsafe
         }
         try bytes.withUnsafeBytes { buffer in
             guard let start = buffer.baseAddress else { return }
@@ -204,14 +275,18 @@ struct LocalDocumentPath {
         guard fsync(temp.fd) == 0 else { throw Failure.io(errno) }
 
         Self.interleave?(.prepared)
-        guard let ready = try inspect(scratch), Identity(ready) == temp.id else { throw Failure.changed }
+        guard let ready = try inspect("data", in: folder), Identity(ready) == temp.id else {
+            throw Failure.changed
+        }
         try validate(ready)
         _ = try read(expected: baseline.id, verifying: baseline.bytes, writable: true)
         // Pinned directory on both sides. Only a first save has a kernel
         // no-clobber guarantee. Existing files require cooperative writers.
         let flags = RENAME_NOFOLLOW_ANY | (baseline.id == nil ? RENAME_EXCL : 0)
         Self.interleave?(.beforeRename)
-        guard renameatx_np(fd, scratch, fd, name, UInt32(flags)) == 0 else {
+        guard try source.file.map(metadata) == original else { throw Failure.changed }
+        guard try metadata(temp) == (original ?? initial) else { throw Failure.unsafe }
+        guard renameatx_np(folder.fd, "data", fd, name, UInt32(flags)) == 0 else {
             if errno == EEXIST { throw Failure.changed }
             throw Failure.io(errno)
         }
@@ -219,6 +294,7 @@ struct LocalDocumentPath {
         Self.interleave?(.afterRename)
         let snapshot = Snapshot(file: temp, bytes: bytes)
         let observed = try? read(expected: temp.id, verifying: bytes)
-        return (snapshot, observed != nil)
+        let installedMetadata = try? metadata(temp)
+        return (snapshot, observed != nil && installedMetadata == (original ?? initial))
     }
 }

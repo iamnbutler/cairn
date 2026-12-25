@@ -526,23 +526,23 @@ import Testing
         try scratch { dir in
             let book = dir.appendingPathComponent("file")
             let large = dir.appendingPathComponent("large")
-            let owner = files.begin(maxBytes: 2)
-            let other = files.begin(maxBytes: 3)
+            let owner = files.begin(maxBytes: 4)
+            let other = files.begin(maxBytes: 5)
             defer { files.end(owner); files.end(other) }
             try Data([0, 1]).write(to: book)
-            try Data([2, 3, 4]).write(to: large)
+            try Data([2, 3, 4, 5, 6]).write(to: large)
             #expect(throws: Failure.tooLarge) { try files.observe(large, for: owner) }
             let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
             #expect(throws: Failure.tooLarge) { try files.stage(large, for: owner, replacing: lease) }
-            #expect(try files.observe(large, for: other).bytes == [2, 3, 4])
-            #expect(throws: Failure.tooLarge) { try files.write([5, 6, 7], to: lease, for: owner) }
+            #expect(try files.observe(large, for: other).bytes == [2, 3, 4, 5, 6])
+            #expect(throws: Failure.tooLarge) { try files.write([5, 6, 7, 8, 9], to: lease, for: owner) }
             #expect(try Data(contentsOf: book) == Data([0, 1]))
-            try Data([0, 1, 2]).write(to: book)
-            #expect(throws: Failure.tooLarge) { try files.write([9], to: lease, for: owner) }
+            try Data(0...8).write(to: book)
+            #expect(throws: Failure.changed) { try files.write([9], to: lease, for: owner) }
             #expect(throws: Failure.tooLarge) { try files.reread(lease, for: owner) }
             #expect(throws: Failure.tooLarge) { try files.recheck(lease, for: owner) }
-            #expect(try Data(contentsOf: book) == Data([0, 1, 2]))
-            #expect(try Data(contentsOf: large) == Data([2, 3, 4]))
+            #expect(try Data(contentsOf: book) == Data(0...8))
+            #expect(try Data(contentsOf: large) == Data([2, 3, 4, 5, 6]))
         }
     }
 
@@ -571,6 +571,175 @@ import Testing
             let authorized = try files.accept(actual.lease, for: owner)
             _ = try files.write([3], to: authorized, for: owner)
             #expect(try Data(contentsOf: book) == Data([3]))
+        }
+    }
+
+    // Use the Darwin everyone group, without resolving any local account.
+    private static func setACL(_ url: URL, _ rule: String?) throws {
+        let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:"
+        let list = try #require(rule.map { acl_from_text(text + $0 + "\n") } ?? acl_init(0))
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        try #require(acl_set_file(url.path, ACL_TYPE_EXTENDED, list) == 0)
+    }
+
+    private static func aclText(_ url: URL) throws -> String? {
+        guard let acl = acl_get_file(url.path, ACL_TYPE_EXTENDED) else {
+            let code = errno
+            try #require(code == ENOENT && FileManager.default.fileExists(atPath: url.path))
+            return nil
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        let text = try #require(acl_to_text(acl, nil))
+        defer { acl_free(text) }
+        return String(cString: text)
+    }
+
+    @Test func exactACLDespiteChangedParentInheritance() throws {
+        for rule in [nil, "deny,only_inherit,file_inherit:execute", "deny:execute"] {
+            try scratch { dir in
+                let owner = files.begin()
+                defer { files.end(owner) }
+                let book = dir.appendingPathComponent("file")
+                defer { try? Self.setACL(dir, nil) }
+                if let rule, rule.contains("inherit") { try Self.setACL(dir, rule) }
+                try Data([1]).write(to: book)
+                try #require(chmod(book.path, 0o600) == 0)
+                if let rule, !rule.contains("inherit") { try Self.setACL(book, rule) }
+                try Self.setACL(dir, rule == nil ? "allow,file_inherit:read" : nil)
+                let before = try Self.aclText(book)
+                if let rule {
+                    try #require(before?.contains("deny") == true && before?.contains("execute") == true)
+                    try #require(before?.contains("inherited") == rule.contains("inherit"))
+                } else {
+                    try #require(before == nil)
+                }
+                let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+                _ = try files.write([2], to: lease, for: owner)
+                let after = try Self.aclText(book)
+                #expect(after == before)
+                #expect(try Data(contentsOf: book) == Data([2]))
+            }
+        }
+    }
+
+    @Test func firstSaveIsPrivateDespiteParentACL() throws {
+        try scratch { dir in
+            try Self.setACL(dir, "allow,file_inherit,directory_inherit:read,execute")
+            let book = dir.appendingPathComponent("new")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            _ = try LocalDocumentPath.$interleave.withValue({ step in
+                if step == .prepared {
+                    do {
+                        let folder = try Self.stagingFolder(dir)
+                        #expect(try Self.aclText(folder) == nil)
+                        let staged = folder.appendingPathComponent("data")
+                        #expect(try Self.aclText(staged) == nil)
+                        #expect(try Data(contentsOf: staged) == Data([3]))
+                    } catch { Issue.record(error) }
+                }
+            }) { try files.write([3], to: lease, for: owner) }
+            var info = stat()
+            try #require(lstat(book.path, &info) == 0)
+            #expect(info.st_mode & 0o777 == 0o600)
+            #expect(try Self.aclText(book) == nil)
+            #expect(try Data(contentsOf: book) == Data([3]))
+        }
+    }
+
+    private static func stagingFolder(_ dir: URL) throws -> URL {
+        let children = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        return try #require(children.first { $0.lastPathComponent.hasPrefix(".cairn-") })
+    }
+
+    @Test func rejectMismatchedCopyAndLateModeChange() throws {
+        for changeSource in [false, true] {
+            try scratch { dir in
+                let owner = files.begin()
+                defer { files.end(owner) }
+                let book = dir.appendingPathComponent("file")
+                try Data([1]).write(to: book)
+                try #require(chmod(book.path, 0o644) == 0)
+                let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+                LocalDocumentPath.$interleave.withValue({ step in
+                    guard step == .prepared else { return }
+                    if changeSource {
+                        #expect(chmod(book.path, 0o600) == 0)
+                    } else {
+                        do {
+                            let staged = try Self.stagingFolder(dir)
+                            let copy = staged.appendingPathComponent("data")
+                            try Self.setACL(copy, "allow:read")
+                        } catch { Issue.record(error) }
+                    }
+                }) {
+                    let expected = changeSource ? Failure.changed : .unsafe
+                    #expect(throws: expected) { try files.write([2], to: lease, for: owner) }
+                }
+                var info = stat()
+                try #require(lstat(book.path, &info) == 0)
+                #expect(info.st_mode & 0o777 == (changeSource ? 0o600 : 0o644))
+                #expect(try Self.aclText(book) == nil)
+                #expect(try Data(contentsOf: book) == Data([1]))
+                #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["file"])
+            }
+        }
+    }
+
+    @Test func absentCyrillicAliases() throws {
+        try scratch { dir in
+            guard pathconf(dir.path, _PC_CASE_SENSITIVE) == 0 else { return }
+            let owner = files.begin()
+            defer { files.end(owner) }
+            for value in 0x1C80...0x1C88 {
+                let next = files.begin()
+                defer { files.end(next) }
+                let letter = String(try #require(Unicode.Scalar(value)))
+                let a = dir.appendingPathComponent(letter)
+                let b = dir.appendingPathComponent(letter.uppercased())
+                try Data([1]).write(to: a)
+                try #require(try Data(contentsOf: b) == Data([1]))
+                try fm.removeItem(at: a)
+                let seen = try files.observe(a, for: owner)
+                #expect(throws: Failure.owned(owner)) { try files.stage(b, for: next, replacing: nil) }
+                try files.release(seen.lease, for: owner)
+            }
+        }
+    }
+
+    @Test func deniedCleanupLeavesPrivateEmptyPayload() throws {
+        guard geteuid() != 0 else { return }
+        try scratch { dir in
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let book = dir.appendingPathComponent("file")
+            try Data([1]).write(to: book)
+            try #require(chmod(book.path, 0o644) == 0)
+            try Self.setACL(book, "allow:read")
+            let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            LocalDocumentPath.$interleave.withValue({ step in
+                guard step == .beforeRename else { return }
+                do {
+                    let folder = try Self.stagingFolder(dir)
+                    #expect(chmod(folder.path, 0o500) == 0)
+                    #expect(chmod(dir.path, 0o500) == 0)
+                } catch { Issue.record(error) }
+            }) {
+                #expect(throws: Failure.io(EACCES)) { try files.write([2], to: lease, for: owner) }
+            }
+            try #require(chmod(dir.path, 0o700) == 0)
+            let folder = try Self.stagingFolder(dir)
+            defer { chmod(folder.path, 0o700) }
+            let file = folder.appendingPathComponent("data")
+            for item in [folder, file] {
+                var info = stat()
+                try #require(lstat(item.path, &info) == 0)
+                #expect(info.st_mode & 0o077 == 0)
+                #expect(try Self.aclText(item) == nil)
+            }
+            #expect(try Data(contentsOf: file).isEmpty)
+            #expect(try Data(contentsOf: book) == Data([1]))
         }
     }
 }
