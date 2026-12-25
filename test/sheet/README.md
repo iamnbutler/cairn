@@ -304,7 +304,9 @@ points in ordinary and wide cells and both forms of the bar. A one-point
 move must still hit the same pre-press boundary. A longer drag must select
 the intervening digits in either direction. The replay checks insertion and
 field Undo with and without frames between mouse events, including after
-panning. At both scales it checks the rendered header rule from A through H.
+panning. At both scales the replay checks the header and freeze rules against
+the actual visible cells at both horizontal scroll limits. The divider hit
+area extends five points beyond H. The rules stop at the last cell.
 
 The grid replay deliberately sends an oversized replacement mark (342 copies
 of 界) through `NSTextInputClient` in addition to rejecting a paste during
@@ -315,20 +317,22 @@ history intact. The original toolbar checks still require zero divergences.
 These are synthetic input-client calls. A live third-party input method may
 respond to AppKit's `discardMarkedText` by ending its own composition.
 
-For integration with the host that queues paste behind earlier clipboard
-effects, run `test/sheet/.build/debug/Sheet --grid-check --clipboard-order`
-as an additional invocation. It submits Copy or Cut, a destination click,
-Paste, another click and typing without intervening frames. It pumps main
-until the final sequence is shown. On the original host at `d444f6d3` this
-separate probe exposes stale board text (9988). The normal gate on that base
-exercises settled Copy, Cut and Paste.
+The native gate also runs two separate linked checks. Each uses fresh
+state and a private clipboard. `check.py` requires positive evidence for
+every case.
 
-The companion `--grid-check --editor-identity` invocation needs the host's
-explicit replacement guard. It clicks from A1 to B1 with both values set to
-1234, sends an explicit insert or mark before adopting the B1 frame, then
-presses Return. Both cells must retain 1234. It covers both immediate input
-and a published but unapplied frame, a fresh correction, Undo and rapid
-implicit typing. The original host lacks this guard.
+- `--grid-check --clipboard-order` submits Copy or Cut, a destination click,
+  Paste, another click and typing without intervening frames. It pumps main
+  until the final sequence is shown. Both destinations must receive 67,
+  even with 9988 left on the board. The main grid replay also exercises
+  settled Copy, Cut and Paste.
+- `--grid-check --editor-identity` clicks from A1 to B1 with both values
+  set to 1234, sends an explicit insert or mark before adopting the B1
+  frame, then presses Return. Both cells must retain 1234. It also rejects
+  two corrections based on a refused 342-character mark, including an
+  in-bounds span. Each case runs immediately and after publication without
+  frame adoption. Controls include valid consecutive marks, a fresh retry,
+  switching between both views of the draft, Undo and rapid implicit typing.
 
 Ordinary Cairn.Fuzz runs the standard runtime with move-presence and
 per-direction history-slot checks at seeds 0 and 77. Separately,

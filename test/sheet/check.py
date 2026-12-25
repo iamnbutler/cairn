@@ -73,6 +73,28 @@ def check_capture():
     require(steps[2]["at"] == [x + w // 2, y + h // 2], "D6 missed the actual target")
 
 
+def check_clipboard_order():
+    lines = Path("build/clipboard-order.log").read_text().splitlines()
+    require("worksheet grid PASS" in lines, "missing no-gap clipboard replay")
+    for cut in ("false", "true"):
+        require(any(line.startswith(f"no-gap cut={cut} destination=67 ") for line in lines),
+                f"missing private clipboard destination for cut={cut}")
+
+
+def check_editor_identity():
+    lines = Path("build/editor-identity.log").read_text().splitlines()
+    require("worksheet grid PASS" in lines and
+            "grid · stale insert and mark blocked, fresh explicit and rapid implicit accepted" in lines and
+            "grid · acknowledged retry and sequential explicit marks" in lines, "missing editor identity replay")
+    for published in ("false", "true"):
+        for mark in ("false", "true"):
+            require(f"unadopted B1 published {published} mark {mark} after Return 1234 1234" in lines,
+                    "missing equal-value cell switch")
+        for target in ("{1, 342}", "{2, 1}"):
+            require(f"grid · unapplied replacement {target} published {published} Return 1234" in lines,
+                    "missing rejected-mark replacement")
+
+
 def check_fuzz():
     for directory in ("fuzz", "fuzz77"):
         check_walk(report(directory + "/Worksheet.json"))
@@ -89,4 +111,5 @@ def check_walk(result):
 
 
 if __name__ == "__main__":
-    {"audit": check_audit, "link": check_link, "fuzz": check_fuzz, "capture": check_capture}[sys.argv[1]]()
+    {"audit": check_audit, "link": check_link, "fuzz": check_fuzz, "capture": check_capture,
+     "clipboard-order": check_clipboard_order, "editor-identity": check_editor_identity}[sys.argv[1]]()

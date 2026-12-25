@@ -302,6 +302,68 @@ enum GridCheck {
             try require(try cell(1).value == "1234" && cell(2).value == "9", "implicit typing after click")
             try require(view.shadowDivergences.isEmpty, "unexpected replacement divergence")
             print("grid · stale insert and mark blocked, fresh explicit and rapid implicit accepted")
+
+            // A replacement can be based on a predicted mark that Lean refused.
+            // Check both an impossible span and a stale but numerically valid span.
+            try click(cell(1))
+            try settle()
+            try paste("1234")
+            let middle = NSRange(location: 1, length: 1)
+            let longMark = String(repeating: "界", count: 342)
+            func startReplacement() throws {
+                try click(cell(1), 2)
+                view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
+                try settle()
+                try require(try node(17).label == "A1" && frame.textInput?.selection.start == 4, "replacement baseline")
+            }
+            func predictMark(_ text: String) {
+                view.setMarkedText(text, selectedRange: NSRange(location: 0, length: 0), replacementRange: middle)
+            }
+            for published in [false, true] {
+                for target in [NSRange(location: 1, length: 342), NSRange(location: 2, length: 1)] {
+                    try startReplacement()
+                    predictMark(longMark)
+                    if published {
+                        let seq = engine.lastSeq
+                        try require(engine.wait(through: seq) != nil && (view.shown?.throughSeq ?? 0) < seq,
+                                    "first refusal should be published but unapplied")
+                    }
+                    view.insertText("7", replacementRange: target)
+                    type("\r", 36)
+                    try settle()
+                    try require(try cell(1).value == "1234" && frame.textInput?.text == "1234" &&
+                                !view.hasMarkedText(), "stale IME target \(target) committed")
+                    print("grid · unapplied replacement", target, "published", published, "Return", try cell(1).value)
+                }
+            }
+            try startReplacement()
+            let originalInput = frame.textInput
+            let beforeRefusal = view.shadowDivergences.count
+            predictMark(longMark)
+            try settle()
+            try require(frame.textInput == originalInput && view.shadowDivergences.count == beforeRefusal + 1 &&
+                        view.textShadow.state == frame.textInput.map(FieldState.init), "explicit refusal")
+            predictMark("9")
+            try settle()
+            try require(view.hasMarkedText() && frame.textInput?.text == "1934", "first explicit retry")
+            let noRange = NSRange(location: NSNotFound, length: 0)
+            view.insertText("9", replacementRange: noRange)
+            type("\r", 36)
+            try settle()
+            try require(try cell(1).value == "1934", "explicit retry commit")
+            try menu("^14")
+            try settle()
+            try startReplacement()
+            predictMark("8")
+            predictMark("90")
+            view.insertText("5", replacementRange: NSRange(location: 1, length: 2))
+            try settle()
+            try require(frame.textInput?.text == "1534" && !view.hasMarkedText() &&
+                        view.shadowDivergences.count == beforeRefusal + 1, "valid chained replacements")
+            type("\u{1b}", 53)
+            try settle()
+            try require(try cell(1).value == "1234", "Escape after chained replacements")
+            print("grid · acknowledged retry and sequential explicit marks")
             return
         }
 
@@ -804,16 +866,27 @@ enum GridCheck {
         try click(cell(19))
         try settle([.pointerExit])
         try snapshot("grid-c3", small: true)
-        for scale in [1, 2] {
-            let image = try Renderer().image(frame, scale: Float(scale))
-            let first = try cell(1).rect, last = try cell(8).rect
-            let x = Int(first.x) * scale, end = Int(last.x + last.w) * scale
-            let y = Int(first.y) * scale - 1
-            let rule = image.pixel(x + 12 * scale, y), paper = image.pixel(end + 5 * scale, y)
-            try require(rule != paper && (x..<end).allSatisfy { image.pixel($0, y) == rule } &&
+        func checkRules(frozen: Bool) throws {
+            let cells = try (UInt32(1)...8).map { try cell($0).rect }.filter { $0.w > 0 }
+            guard let first = cells.first, let last = cells.last else { throw SaveCheck.Failure("no row 1") }
+            let row = try node(20, 8).rect
+            try require(first.x == row.x + row.w, "row 1 has a leading gap")
+            for scale in [1, 2] {
+                let image = try Renderer().image(frame, scale: Float(scale))
+                let end = Int(last.x + last.w) * scale
+                func check(_ part: String, _ start: Int32, _ bottom: Int32) throws {
+                    let x = Int(start) * scale, y = Int(bottom) * scale - 1
+                    let rule = image.pixel(x + 12 * scale, y), paper = image.pixel(1, y)
+                    try require(rule != paper && image.pixel(x - 1, y) != rule &&
+                        (x..<end).allSatisfy { image.pixel($0, y) == rule } &&
                         (end..<(end + 5 * scale)).allSatisfy { image.pixel($0, y) == paper },
-                        "gap or overhang at sheet header endpoints \(scale)x")
+                        "\(part) rule gap or overhang at \(start)..<\(last.x + last.w), \(scale)x")
+                }
+                try check("header", first.x, first.y)
+                if frozen { try check("frozen", row.x, first.y + first.h + 1) }
+            }
         }
+        try checkRules(frozen: false)
         let grip = try center(node(18))
         let initialWidth = try cell(1).rect.w
         mouse(.mouseMoved, grip)
@@ -1056,6 +1129,7 @@ enum GridCheck {
         try settle()
         try require(try node(19, 1).checked == true && entry().focused, "freeze checkbox")
         let first = try cell(1).rect
+        try checkRules(frozen: true)
         let scroll = try center(cell(33))
         try wheel(center(node(12)), dx: 0, dy: 108)
         try require(try cell(9).rect.h == 36, "scrolled from inspector")
@@ -1100,7 +1174,9 @@ enum GridCheck {
         let b = try center(node(18, 1))
         drag(b, at(b, 88))
         try settle()
+        try checkRules(frozen: true)
         try wheel(scroll, dx: 5000, dy: 5000)
+        try checkRules(frozen: true)
         let h16 = try cell(128).rect
         try require(try h16.w == initialWidth && h16.h == 36 && cell(8).rect.x == h16.x &&
                     cell(8).rect.y == first.y && center(node(20, 7)).x == center(cell(128)).x &&

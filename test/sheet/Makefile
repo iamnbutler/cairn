@@ -50,6 +50,12 @@ native: build
 	.build/debug/Sheet --grid-check >build/grid.log || { cat build/grid.log; exit 1; }
 	cat build/grid.log
 	@grep -qx 'worksheet grid PASS' build/grid.log || { echo 'sheet: missing grid replay'; exit 1; }
+	.build/debug/Sheet --grid-check --clipboard-order >build/clipboard-order.log || { cat build/clipboard-order.log; exit 1; }
+	cat build/clipboard-order.log
+	python3 check.py clipboard-order
+	.build/debug/Sheet --grid-check --editor-identity >build/editor-identity.log || { cat build/editor-identity.log; exit 1; }
+	cat build/editor-identity.log
+	python3 check.py editor-identity
 
 test: capture native
 	rm -f build/fuzz/Worksheet.json build/fuzz77/Worksheet.json

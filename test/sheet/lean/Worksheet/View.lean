@@ -241,7 +241,12 @@ def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [
       number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
         none (cols.map fun c => cell g s ui ⟨r, c⟩) ]
-  let pinned := if s.frozenRows == 0 then [] else rows.take s.frozenRows ++ [line muted]
+  let pinned := if s.frozenRows == 0 then [] else
+    -- The trailing grip owns five points beyond the last data column.
+    -- End the frozen divider at the visible cells, including after a pan.
+    let visible := min g.viewport.w.toNat (g.columns.toList.sum - (ui.scrollOf xAxis).toNat)
+    rows.take s.frozenRows ++ [
+      .box { width := .fixed (g.index + visible), height := .fixed 1, background := some muted } none [] ]
   .box { width := .fill, height := .fixed (24 + g.viewport.h.toNat) } none
     (head :: pinned ++ [.box (ui.scrolling yAxis { width := .fill, height := .fill })
       none (rows.drop s.frozenRows)])
