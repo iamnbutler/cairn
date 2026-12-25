@@ -31,8 +31,8 @@ What it covers, in one window (lean/Fixture.lean):
   when a reply is lost, with Refresh (^23) fetching each post's count. `cairn fuzz` checks ^22
   (a post at rest shows what the server holds) and ^24 (its count is the server's) against a
   fake server whose replies fail before it acts and are lost after, and whose other accounts
-  like and unlike (lean/Fixture/Fuzz.lean); `lake exe likeMutant` checks that it catches a Like
-  that takes a lost write for a refused one (lean/Fixture/LikeMutant.lean);
+  like and unlike (lean/Fixture/Fuzz.lean). [Like sensitivity](#like-sensitivity) tests the
+  first press and the lost-reply check against deliberately broken copies of the app;
 - menus (docs/surfaces.md): each item's ⋯ button (`^25#k`, a menu button) and its checkbox's
   secondary click open the item's menu, Mark Done (`^26#k`) and Delete (`^27#k`, greyed until the
   item is done); the app's own menus in the menu bar (^28): Clear Done (^29) in the app menu and a
@@ -55,3 +55,40 @@ the app's window).
 
 Changing the fixture never moves a Cairn claim. Its own ids follow the usual rules all the same:
 `cd lean && lake exe ledger update --scope fixture --root Checks --lock ../claims.lock`.
+
+## Like sensitivity
+
+`make check` runs `make fuzz-quick`, which runs [likeMutant](lean/Fixture/LikeMutant.lean).
+To see the detections and the shrunk replay, run just that executable from the repo root.
+
+```sh
+cd test/fixture/lean
+LEAN_ABORT_ON_NONLINEAR=1 lake exe likeMutant
+```
+
+For each post, the original and five faulty copies start fresh with the same window, metrics,
+seed and `press ^21#k`. The fuzzer clicks the control through the runtime. The press must be
+enabled and delivered exactly once. Before any reply, the original must pass all four checks.
+Each twin must fail only its named check on all four posts (20 detections in total).
+
+| Check on ^21 | What the first press must do | Fault |
+|---|---|---|
+| `checked` | Show only post k liked in the model and the laid-out controls | Render the old Likes |
+| `putCount` | Emit one effect and send one request, even counting duplicate ids the runtime filters | Drop or duplicate the PUT |
+| `put` | Send request 0, `PUT http://127.0.0.1:9/like/k` with body `1`, through to the fake host | Address the next post |
+| `ticket` | Remember request 0 as the first write for k in flight and advance the next id to 1 | Forget the ticket |
+
+The expected values in `pressFailures` come from the input and fixture protocol. Keep them
+independent of the app's press and request builders. This oracle covers fresh presses only.
+
+For ^22, the original runs 100 sequences of 80 steps. The fuzzer shrinks a failure of the
+receiver that treats a lost reply as a refusal. Both apps replay the **same setup and operations**.
+The host must actually lose a reply after serving it. The original must settle with no requests
+left and pass `serverDrained`. The faulty receiver must fail `server` on ^22 at the loss itself.
+
+To add a first-press fault, add a row to `twins` with a name, expected claim and check, and an
+app copy. Use `afterPress` to change one result of the real move, or change just the view.
+Update the expected detection count in `checkPresses` and this table. To test the harness,
+temporarily change the drop row's `putCount` to `checked`, or replace its app copy with `app`.
+Rerun the command above. Both edits must exit nonzero, for a different check or for a survivor
+(`got []`). Undo the edit and rerun to confirm the suite passes.
