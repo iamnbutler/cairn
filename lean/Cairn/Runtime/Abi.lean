@@ -43,11 +43,61 @@ variable {S : Type}
 def initState (app : App S) (cfg : Config) (w h scalePercent : UInt32) : State S :=
   start app cfg ⟨w.toNat, h.toNat⟩ scalePercent.toNat
 
-/-- Run a batch of events. The state's `effects` become this batch's effects. -/
+def runBytes (run : State S → Event → State S × List Effect) (b : Boundary)
+    (s : State S) (events : ByteArray) : State S :=
+  let (s', effs) := runBatch run { s with effects := #[], subCmds := #[] } (b.decode events)
+  { s' with effects := effs.toArray }
+
+/-- Run a batch of events. The state's effects become this batch's effects. -/
 def stepBytes (app : App S) (cfg : Config) (b : Boundary) (s : State S) (events : ByteArray) :
     State S :=
-  let (s', effs) := steps app cfg { s with effects := #[], subCmds := #[] } (b.decode events)
-  { s' with effects := effs.toArray }
+  runBytes (step app cfg) b s events
+
+/-- Compare letters without case. Shift is a separate modifier. Keep disabled
+matches to reject ambiguous shortcuts even if only one candidate is enabled. -/
+def shortcutMatches (items : List MenuItem) (sc : Shortcut) : List (ControlRef × Bool) :=
+  let normalize := fun (s : Shortcut) => match s.key with
+    | .char c => { s with key := .char c.toLower }
+    | _ => s
+  (Frame.ofMenu items).toList.filterMap fun r =>
+    if r.shortcut.map normalize == some (normalize sc) then r.control.map (·, r.enabled) else none
+
+/-- Optional menu-key interpretation at the batch boundary. Resolve after every
+earlier event, against a uniquely addressed bar. Clicks already name their ref.
+Window keys and all other ordinary input retain their original semantics. -/
+def stepWithMenuKeys (app : App S) (cfg : Config) (s : State S) (e : Event) :
+    State S × List Effect :=
+  match e with
+  | .surface p (.key k mods) =>
+    match s.surfaces.filter (·.place == p) with
+    | [.bar _ items] =>
+      match shortcutMatches items ⟨k, mods⟩ with
+      | [(r, true)] =>
+        if (MenuItem.refs items).count r == 1 then step app cfg s (.menuSelect p r) else (s, [])
+      | _ => (s, [])
+    | [.window ..] => step app cfg s e
+    | _ => (s, [])
+  | _ => step app cfg s e
+
+theorem menu_key_selects (app : App S) (cfg : Config) (s : State S)
+    (p : ClaimId) (items : List MenuItem) (sc : Shortcut) (r : ControlRef)
+    (bar : s.surfaces.filter (·.place == p) = [.bar p items])
+    (unique : shortcutMatches items sc = [(r, true)]) (once : (MenuItem.refs items).count r = 1) :
+    stepWithMenuKeys app cfg s (.surface p (.key sc.key sc.mods)) = step app cfg s (.menuSelect p r) := by
+  simp only [stepWithMenuKeys, bar, unique, once, BEq.rfl, ↓reduceIte]
+
+theorem menu_key_unavailable (app : App S) (cfg : Config) (s : State S)
+    (p : ClaimId) (items : List MenuItem) (sc : Shortcut)
+    (bar : s.surfaces.filter (·.place == p) = [.bar p items])
+    (missing : shortcutMatches items sc = [] ∨ ∃ r, shortcutMatches items sc = [(r, false)]) :
+    stepWithMenuKeys app cfg s (.surface p (.key sc.key sc.mods)) = (s, []) := by
+  rcases missing with h | ⟨_, h⟩ <;> simp only [stepWithMenuKeys, bar, h]
+
+/-- Pair with NativeToolbar.queuedShortcuts. The fold, effect collection and
+end-of-batch frame events are the same as for stepBytes. -/
+def stepBytesWithMenuKeys (app : App S) (cfg : Config) (b : Boundary) (s : State S)
+    (events : ByteArray) : State S :=
+  runBytes (stepWithMenuKeys app cfg) b s events
 
 /-- A panel's `UI`: its size, and nothing focused, hovered or pressed (it takes no input). -/
 def panelUI (size : Size) : UI := { size, windowFocused := false }

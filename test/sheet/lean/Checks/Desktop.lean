@@ -23,7 +23,7 @@ abbrev Screen := Runtime.State Model
 def launch : Screen := start app {} (app.minSize initial) 200
 
 def send (rs : Screen) (es : Array Event) : Screen :=
-  stepBytes app {} Frame.boundary rs (encodeEvents es)
+  stepBytesWithMenuKeys app {} Frame.boundary rs (encodeEvents es)
 
 def click (rs : Screen) (r : ControlRef) : Screen :=
   match find rs.laid r with
@@ -125,6 +125,31 @@ def saving := send writable #[.menuSelect 9 saveRef]
 #guard saving.app.doc.pending && saving.effects.contains (.request 1 (.writeFile fileName (Codec.encode opening)))
 #guard (send writable #[.menuSelect 9 saveRef, .menuSelect 9 saveRef, .menuSelect 9 reopenRef]).app == saving.app
 #guard (send saving #[.menuSelect 9 saveRef, .menuSelect 9 reopenRef]).effects.isEmpty
+
+-- Menu keys are resolved in order, even within a single encoded batch.
+def shortcut (c : Char) (shift := false) : Event :=
+  .surface 9 (.key (.char c) { command := true, shift })
+
+#guard (send pasted #[.insertText "6", shortcut 'z']).app == (send pasted #[.insertText "6", .undo]).app
+#guard (send pasted #[shortcut 'z', shortcut 'z' true]).app.book == pasted.app.book
+def quickSave := send writable #[.insertText "6", .key .enter {}, shortcut 's', shortcut 's']
+#guard quickSave.app.book.current.get ⟨2, 1⟩ == some 6 && quickSave.app.doc.pending &&
+  quickSave.app.nextReq == 2 &&
+  quickSave.effects == #[.focus editor, .request 1 (.writeFile fileName (Codec.encode quickSave.app.book.current))]
+#guard (send writable #[shortcut 's' true]).app == writable.app
+#guard (send saving #[shortcut 's']).app == saving.app
+#guard (stepBytes app {} Frame.boundary writable (encodeEvents #[shortcut 's'])).app == writable.app
+
+def menuSave : MenuItem := .button saveRef "Save" true (some { key := .char 's' })
+def ambiguous : MenuItem := .button undoRef "Other" false (some { key := .char 'S' })
+def ignored (surfaces : List Shown) : Bool :=
+  let result := send { writable with surfaces } #[shortcut 's']
+  result.app == writable.app && result.effects.isEmpty
+
+#guard ignored [] && ignored [.bar 11 [menuSave]] && ignored [.bar 9 []]
+#guard ignored [.bar 9 [menuSave, ambiguous]] && ignored [.bar 9 [menuSave, .button saveRef "Again"]]
+#guard ignored [.bar 9 [menuSave], .bar 9 []] && ignored [.bar 9 [menuSave], .window 9 "Window" ⟨1, 1⟩]
+#guard ignored [.status 9 (some { symbol := "star", label := "Status", control := undoRef, menu := [menuSave] })]
 
 end Tests
 end Sheet.Desktop

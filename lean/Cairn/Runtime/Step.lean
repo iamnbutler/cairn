@@ -887,10 +887,14 @@ def _root_.Cairn.UI.letGo (ui : UI) : UI :=
 def State.shown (s : State S) : State S := { s with ui := s.ui.letGo }
 
 /-- A batch of events, in order, then `frameEvents`; then the frame is shown (`State.shown`). -/
-def steps (app : App S) (cfg : Config) (s : State S) (es : List Event) : State S × List Effect :=
+def runBatch (run : State S → Event → State S × List Effect) (s : State S) (es : List Event) : State S × List Effect :=
   let (s', effs) := (es ++ frameEvents).foldl
-    (fun (s, effs) e => let (s', e') := step app cfg s e; (s', effs ++ e')) (s, [])
+    (fun (s, effs) e => let (s', e') := run s e; (s', effs ++ e')) (s, [])
   (s'.shown, effs)
+
+/-- The ordinary batch path uses the events exactly as supplied. -/
+def steps (app : App S) (cfg : Config) (s : State S) (es : List Event) : State S × List Effect :=
+  runBatch (step app cfg) s es
 
 /-- The first state: the app's `init` at a window size, laid out, with the app's `initFocus`
 if that control is focusable. -/
