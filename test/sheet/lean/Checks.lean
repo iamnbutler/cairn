@@ -1,4 +1,5 @@
 import Sheet
+import Checks.Codec
 import Checks.Desktop
 
 /-! App-facing examples and a reference calculation, run by `lake build`. -/
