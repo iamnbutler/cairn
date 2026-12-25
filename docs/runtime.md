@@ -11,7 +11,7 @@ names a control on screen, and every control names a claim.
 | `Step.lean` | `Config`, `State`, `route`, `settle`, `step`, `steps`, `start`, `cursor` |
 | `Proofs.lean` | soundness of focus/hover/press, no action without a control, step-level pressable |
 | `ScrollProofs.lean` | the clamp, a scroll leaves the app alone, appear exactly, Tab reveals |
-| `Abi.lean` | `Boundary`, `initState`, `stepBytes`, `frameBytes` (the Lean side of the app ABI) |
+| `Abi.lean` | `Boundary`, `initState`, `stepBytes`, `stepBytesWithMenuKeys`, `frameBytes` (the Lean side of the app ABI) |
 | `Tests.lean` | `#guard` checks on a small app |
 
 ## State
@@ -357,7 +357,20 @@ lean_object *cairn_app_frame(lean_object *state);                     // consume
 - `cairn_app_step` consumes the state and the event bytes and returns the new state. The
   [C session](embedding.md) transfers the old reference directly and increments the state
   reference count before calling `cairn_app_frame`.
-- `events` is a batch, decoded by `Boundary.decode` and run in order (`steps`).
+- `events` is a batch, decoded by `Boundary.decode` and run in order. Both byte
+  entry points use `runBatch`, including clock delivery, effect accumulation,
+  both appear passes and the final release of virtual list anchors. The default
+  `stepBytes` uses the ordinary `step` for every event, as does `steps`.
+- To opt into [ordered menu shortcuts](host.md#native-command-toolbar), pair
+  `NativeToolbar(..., queuedShortcuts: true)` with `Runtime.stepBytesWithMenuKeys`
+  in the app and replay. At each event, `stepWithMenuKeys` resolves a
+  `surface p (key k mods)` addressed to a single, distinct `.bar` in the current
+  surfaces. A unique shortcut and ref must match and be enabled. Letters compare
+  case-insensitively and all modifier bits must agree. A second match, even
+  disabled, is ambiguous. Success runs the ordinary `step` on `menuSelect p ref`
+  (`menu_key_selects`). A missing or disabled match does nothing
+  (`menu_key_unavailable`). A window keeps its usual local keys. Other surface
+  kinds cannot supply a menu shortcut. This leaves `route_surface_other` intact.
 - The frame carries the effects and subscription commands of the most recent `cairn_app_step`,
   and the earliest timer's deadline as `wake`. The host requests one
   frame after each step and runs its effects once; a second frame of the same state repeats them.

@@ -1096,9 +1096,14 @@ enabled item, nothing for a greyed one. Conformance chooses items through the so
   File, Edit and View headings. It mirrors a matching record in the button and its menu
   representation, including when the latter is used for label-only display. This placement
   and validation extend the default layout tested by `menubar.render`. Lean rechecks every
-  `menuSelect` against its current enabled refs. `NativeToolbarTests` checks the legacy path,
+  `menuSelect` against its current enabled refs. With `NativeToolbar.queuedShortcuts`
+  and `Runtime.stepBytesWithMenuKeys`, the host relies on AppKit main-thread key
+  dispatch, the document first responder, menu visibility, key equivalents, modifier
+  masks and the applied frame sequence. It queues only a displayed shortcut during
+  pending input. Lean resolves it in order. `NativeToolbarTests` checks the legacy path,
   toggles, removal and restored refs. The linked worksheet's `--toolbar-check` drives AppKit
-  items, menus and key equivalents in a never-shown window, including a stale Save. These
+  items, installed menus and key equivalents in a never-shown window, including
+  stale clicks, a pending Save and shortcuts sent before applying a frame. These
   tests exercise programmatic customization with autosave off. They do not open the system
   customization palette, exercise persistence across launches or verify WindowServer output.
 - **Status item image.** The SF Symbol name exists on the running macOS; a missing one is logged

@@ -455,9 +455,13 @@ error. `button` is `0` primary, `1` secondary.
 - **Surfaces.** A bare local event (tags 0–17) is the window's, as in version 1. `surface`
   addresses a local event to the surface with that place: its inner record must be a local
   event (not `clock`, `reply`, `subEvent`, `surface` or a menu event), else the batch is an
-  error, so `surface` never nests. Panels ignore the mouse, so today the host sends `surface`
-  only from tests; the runtime routes it to the window when the place is the window's and drops
-  it otherwise (`route_surface_other`).
+  error, so `surface` never nests. Ordinary routing accepts the window's place and drops
+  other places (`route_surface_other`). A [toolbar app](host.md#native-command-toolbar)
+  can pair `NativeToolbar.queuedShortcuts` with `Runtime.stepBytesWithMenuKeys`.
+  While input is pending, the host sends `surface` with the menu bar's distinct
+  place and an inner `key`. The opt-in batch step resolves this against the current
+  bar before routing, using the same event encoding. Tests also send local events
+  addressed to surfaces.
 - **Menus.** `menuOpen` and `menuClose` come from the status item's `NSMenuDelegate`;
   `menuOpen` is a press on the item's `control`. `menuSelect` names the status item's place and
   the chosen item's control ref. With the menu bar surface's place, `menuSelect` chooses one of

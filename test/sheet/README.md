@@ -54,6 +54,13 @@ slots use `sheet^4` and `sheet^5` for committed writes. Each switches independen
 to `sheet^10` or `sheet^10#1` while the corresponding field history is available.
 A stale press still has to name a currently enabled menu item.
 
+For rapid shortcuts the Swift layout opts into `queuedShortcuts: true` and
+[the worksheet ABI](lean/Worksheet/Abi.lean) and replay both use
+`Runtime.stepBytesWithMenuKeys`. If the previous input has yet to appear on
+screen, a key names the menu bar and shortcut. Lean resolves it after that input.
+For example, Return followed immediately by ⌘S saves the new value. The same
+sequence with a held, stale menu selection keeps the original command ref.
+
 ## Save and reopen
 
 - On the first clock the app requests `bakery.sheet`. The host confines it to
@@ -143,8 +150,11 @@ After building, run `test/sheet/.build/debug/Sheet --toolbar-check` alone or
 use `make -C test/sheet native` for both native replays. The
 [toolbar check](Sources/Sheet/ToolbarCheck.swift) attaches the live configuration
 to a never-shown window with private pasteboard, inert devices, held requests
-and no toolbar autosave. It presses AppKit buttons, chooses menu items, offers
-synthetic keys to the main menu, delivers stale Save and delayed replies, and
+and no toolbar autosave. It installs the main menu before the first sync,
+checks stock Edit shortcut restoration, presses AppKit buttons, chooses menu
+items and sends synthetic keys. It tests typing then ⌘Z, ⌘Z then ⇧⌘Z and
+Return then ⌘S without applying an intervening frame. It delivers held and
+stale items, stale Save and delayed replies, and
 exercises customization, hiding, label-only mode and forced overflow below
 the live minimum width. It leaves `toolbar.log` and `toolbar-check/*.png` in
 `test/sheet/build/`. Each `*-combined.png` places same-frame offscreen Metal

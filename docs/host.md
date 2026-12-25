@@ -74,9 +74,28 @@ show in the titlebar. For example, the following app has a Save command at `^7`.
 let toolbar = NativeToolbar(identifier: "Editor.Commands", items: [
     .flexibleSpace,
     .command(ControlRef(claim: 7), symbol: "square.and.arrow.down", priority: .high)
-])
+], queuedShortcuts: true)
 CairnApp.main(CairnApp.Config(title: "Editor", size: size, toolbar: toolbar) { LeanCore(app) })
 ```
+
+The example opts into ordered shortcuts. Pair `queuedShortcuts: true` with this
+Lean call in `cairn_app_step` and use the same call in replays.
+
+```lean
+Runtime.stepBytesWithMenuKeys app cfg Frame.boundary s events
+```
+
+When earlier input is still pending, a visible menu command's Command or Control
+shortcut in the document view sends `surface(barPlace, key)`. This includes a
+shortcut disabled on the previous frame, such as Save immediately after Return.
+Lean resolves the key against the menu after processing the preceding input.
+It must match exactly one enabled command with a unique ref. Keep a disabled
+record present if the shortcut may become available on the next input.
+Hidden commands have no shortcut here. The main menu handles settled keys,
+other responders and unrelated equivalents as usual. A click, including an
+accessibility press, always names the displayed ref. The defaults are
+`queuedShortcuts: false` and `Runtime.stepBytes`. See [runtime](runtime.md)
+for the batch semantics.
 
 Use a stable identifier unique to the layout. AppKit shares layouts by identifier.
 Use `.space` and `.flexibleSpace` to separate groups. Each command takes an
@@ -97,7 +116,10 @@ from the menus with the toolbar hidden.
 Use `Config.makeWindow(view:surfaces:first:)` with a detached `SurfaceHost` to
 exercise the same construction path in tools. Keep the host alive, forward frames
 from `HostView.onApply` to `SurfaceHost.apply`, and shut the view down when done.
-The factory leaves the window offscreen. See the
+The factory leaves the window offscreen. To test installed menus, set a prohibited
+activation policy, install `CairnApp.menu(title:)` as `NSApp.mainMenu` before
+the first sync, use a live host with only a window and menu bar, and pass
+`persistToolbar: false` to the factory to isolate the toolbar layout. See the
 [worksheet replay](../test/sheet/Sources/Sheet/ToolbarCheck.swift) and
 [host tests](../host/Tests/CairnHostTests/NativeToolbarTests.swift).
 
@@ -305,7 +327,8 @@ Counter moved to v1.)
 | window key / resign | `windowFocus(Bool)` |
 | Shift-F10, the PC Menu key | `key(.menu, mods)` (`KeyMapping.menuKey`, before any text handling) |
 | a control's menu: item chosen, menu returned | `menuSelect(window, ref)`, then `menuClose(window)` (`ControlMenuHost`) |
-| the app's menu bar items, by click, key equivalent or native toolbar | `menuSelect(place, ref)` (`MenuBarHost`) |
+| the app's menu bar items, by click, settled key equivalent or native toolbar | `menuSelect(place, ref)` (`MenuBarHost`) |
+| a pending menu shortcut with both sides opted in | `surface(barPlace, key)` → current `menuSelect` if enabled and unambiguous |
 
 - **Pointer.** Positions are logical points, y down, from the view's top-left, rounded down. A
   tracking area (`mouseMoved`, `enteredAndExited`, `activeAlways`, `inVisibleRect`) delivers
