@@ -24,16 +24,38 @@ public struct Published: Sendable {
 /// Consecutive bare hover moves keep the last position unless one ends a press.
 /// Scrolls stay in order because Lean picks a target and clamps its offset for each event.
 public final class Engine: @unchecked Sendable {
+    // Only native explicit ranges computed from outstanding predictions
+    // need a snapshot. The string shares storage with the shadow until
+    // AppKit's next edit. No field comparisons under the admission lock.
+    private final class RangeBasis {
+        let field: FieldState?
+        let through: UInt64
+
+        init(_ field: FieldState?, through: UInt64) {
+            self.field = field
+            self.through = through
+        }
+
+        func matches(_ input: TextInput?) -> Bool {
+            guard let field, let input else { return false }
+            return field.control == input.control && field.secure == input.secure &&
+                field.text.utf8.elementsEqual(input.text.utf8)
+        }
+    }
+
     private struct Pending {
         var event: DocumentEvent
         var entry: Bool
         var seq: UInt64
         var time: Double
+        var basis: RangeBasis?
     }
 
     private let cond = NSCondition()
     private var queue: [Pending] = []
     private var nextSeq: UInt64 = 1
+    private var lastRange: UInt64 = 0
+    private var restartedAt: UInt64 = 0 // owner thread only
     private var latestPublished: Published?
     /// Startup and wake steps can replace the frame without accepting a new sequence.
     private var advancingClock = false
@@ -56,7 +78,7 @@ public final class Engine: @unchecked Sendable {
 
     // Protected by cond. An attempt is a sequence barrier, never a cached verdict.
     // Restart invalidates it on admission and blocks new attempts until reset.
-    private var closeAttempt: (seq: UInt64, origin: CloseOrigin)?
+    private var closeAttempt: (seq: UInt64, origin: CloseOrigin, refused: Bool)?
     private var closeCommitted = false
     private var needsCloseStep: Bool { (closeAttempt?.seq ?? 0) > through }
 
@@ -80,7 +102,7 @@ public final class Engine: @unchecked Sendable {
 
     private func requestClose(_ origin: CloseOrigin) {
         guard closeAttempt == nil, restarts.isEmpty else { return }
-        closeAttempt = (nextSeq, origin)
+        closeAttempt = (nextSeq, origin, false)
         nextSeq += 1
         cond.broadcast()
     }
@@ -88,6 +110,7 @@ public final class Engine: @unchecked Sendable {
     /// Called only by the owner at publication. Admission and commit cannot cross.
     private func resolveClose(_ decision: CloseDecision) -> CloseOrigin? {
         guard let attempt = closeAttempt, attempt.seq <= through else { return nil }
+        if attempt.refused { closeAttempt = nil; return nil }
         switch decision {
         case .wait: break
         case .decline: closeAttempt = nil
@@ -241,11 +264,16 @@ public final class Engine: @unchecked Sendable {
         _ = enqueue([.pointerMove(point)], time: time, fromWorld: false, entry: true)
     }
 
-    private func enqueue(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool = false) -> UInt64 {
+    func sendReplacement(_ event: Event, basedOn field: FieldState?, through: UInt64, time: Double) -> UInt64 {
+        enqueue([event], time: time, fromWorld: false, basis: RangeBasis(field, through: through))
+    }
+
+    private func enqueue(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool = false,
+                         basis: RangeBasis? = nil) -> UInt64 {
         if Self.logEvents && !isDocument { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
-        return enqueueLocked(events, time: time, fromWorld: fromWorld, entry: entry)
+        return enqueueLocked(events, time: time, fromWorld: fromWorld, entry: entry, basis: basis)
     }
 
     /// AX synthesizes pointer events from a particular applied frame. Admit and
@@ -260,7 +288,8 @@ public final class Engine: @unchecked Sendable {
         return enqueueLocked(events, time: time, fromWorld: false, entry: false)
     }
 
-    private func enqueueLocked(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool) -> UInt64 {
+    private func enqueueLocked(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool,
+                               basis: RangeBasis? = nil) -> UInt64 {
         guard !events.isEmpty else { return nextSeq - 1 }
         guard accepting, !fromWorld || restarts.isEmpty else { return nextSeq }
         for e in events {
@@ -272,7 +301,8 @@ public final class Engine: @unchecked Sendable {
                 last.seq = seq
                 queue[queue.count - 1] = last  // keeps the older time: latency counts from it
             } else {
-                queue.append(Pending(event: .input(e), entry: entry, seq: seq, time: time))
+                if basis != nil { lastRange = seq }
+                queue.append(Pending(event: .input(e), entry: entry, seq: seq, time: time, basis: basis))
             }
         }
         cond.broadcast()  // test waiters share the condition
@@ -399,6 +429,16 @@ public final class Engine: @unchecked Sendable {
     private func ordered(_ batch: ArraySlice<Pending>, held: Bool, window: UInt32?) -> [DocumentEvent] {
         var events: [DocumentEvent] = sendsClock && !held ? [.input(.clock(HostClock.now()))] : []
         for item in batch {
+            if let basis = item.basis, basis.through < restartedAt || !basis.matches(latest?.frame.textInput) {
+                // This isolated sequence still publishes a frame. Main can
+                // reconcile and waiters can advance, without applying a
+                // replacement to a different field or Unicode spelling.
+                cond.lock()
+                if isDocument { refuseDocumentInput() }
+                else { closeAttempt?.refused = true }
+                cond.unlock()
+                continue
+            }
             // Entry alone is neither held motion nor evidence of a lost up.
             // The next real sample, release or hover will supply the position.
             if item.entry && primaryDown { continue }
@@ -529,19 +569,23 @@ public final class Engine: @unchecked Sendable {
             guard phase == .running else { cond.unlock(); return }
             // Drain through at most one restart. A later start must never mask an
             // error opening or reading an earlier one.
-            let restart = restarts.first
+            var end = inputBoundary ?? queue.endIndex
+            if restarts.count > 1 {
+                end = min(end, queue.firstIndex { $0.seq > restarts[1].seq } ?? queue.endIndex)
+            }
+            // A split before a pre-restart edit must not advance through
+            // the restart first. A post-restart range needs its new frame.
+            let restart = restarts.first.flatMap { r in
+                end < queue.count && queue[end].seq < r.seq ? nil : r
+            }
             if restart != nil { scheduleWake(nil) }
             let batch: [Pending]
-            if restarts.count <= 1, let end = clipboardBoundary {
-                batch = Array(queue[..<end])
-                queue.removeFirst(end)
-            } else if restarts.count > 1 {
-                let end = queue.firstIndex { $0.seq > restarts[1].seq } ?? queue.endIndex
-                batch = Array(queue[..<end])
-                queue.removeFirst(end)
-            } else {
+            if end == queue.endIndex {
                 batch = queue
                 queue.removeAll(keepingCapacity: true)
+            } else {
+                batch = Array(queue[..<end])
+                queue.removeFirst(end)
             }
             // Snapshot the barrier with the batch. An attempt arriving during a
             // step (even a clock-only one) must wait for another step.
@@ -567,6 +611,7 @@ public final class Engine: @unchecked Sendable {
                 cond.lock()
                 guard phase == .running else { cond.unlock(); return }
                 restarts.removeFirst()
+                restartedAt = r.seq
                 cond.unlock()
                 core.close()
                 primaryDown = false
@@ -688,7 +733,7 @@ extension Engine {
             if remaining.isEmpty { waitForInput() }
             guard phase == .running else { cond.unlock(); return }
             if remaining.isEmpty {
-                let end = clipboardBoundary ?? queue.endIndex
+                let end = inputBoundary ?? queue.endIndex
                 remaining = queue[..<end]
                 queue.removeFirst(end)
             }
@@ -730,7 +775,7 @@ extension Engine {
                 frame = try session.advance(bytes)
                 inputTime = batch.first?.time
                 covered = batch.last?.seq ?? covered
-                remaining = remaining.dropFirst(n)
+                remaining = remaining.count == n ? [] : remaining.dropFirst(n)
                 elapsed = (hostNow() - start) * 1000
                 break
             }
@@ -773,9 +818,14 @@ extension Engine {
     // A native writer steps alone. Its zero or more clipboard effects
     // belong to its captured board, even if the view has since switched.
     // A pending restart runs before the first post-restart reservation.
-    private var clipboardBoundary: Int? {
-        guard !copies.isEmpty || !blocked.isEmpty else { return nil }
+    // A dependent replacement also steps alone, against the frame
+    // immediately preceding its sequence, even in a single queue drain.
+    private var inputBoundary: Int? {
+        guard lastRange > through || !copies.isEmpty || !blocked.isEmpty else { return nil }
         for (i, input) in queue.enumerated() {
+            if input.basis != nil {
+                return i == 0 && input.seq < (restarts.first?.seq ?? .max) ? 1 : i
+            }
             if blocked.contains(input.seq) { return i }
             if copies[input.seq] != nil { return i == 0 && restarts.isEmpty ? 1 : i }
         }

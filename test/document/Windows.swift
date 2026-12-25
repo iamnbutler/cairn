@@ -639,6 +639,52 @@ private extension Windows {
         d.window.performClose(nil)
         confirm(d)(.discard)
         until("composition close") { d.committed }
+        dependentRange()
+    }
+
+    static func dependentRange() {
+        let count = host.documents.count
+        host.newDocument()
+        until("range editor") { host.documents.count > count && host.documents.values.allSatisfy { $0.ready } }
+        let d = host.main!, v = d.view, e = d.engine
+        let mark = String(repeating: "界", count: 174763)
+        focus(d)
+        for published in [false, true] {
+            for marking in [false, true] {
+                e.send([.selectAll, .insertText("1234"), .key(.enter, Mods())])
+                d.settle()
+                let first = NSRange(location: 1, length: 1)
+                let sel = NSRange(location: 0, length: 0)
+                func compose() { v.setMarkedText(mark, selectedRange: sel, replacementRange: first) }
+                if published {
+                    compose()
+                    require(e.wait(through: e.lastSeq) != nil, "unpublished composition")
+                }
+                // The same gate as a reserved Paste keeps the complete
+                // burst in one queue until even the close is admitted.
+                let gate = e.reserve(.pointerExit, copy: nil, blocked: true)!
+                if !published { compose() }
+                if marking {
+                    v.setMarkedText("7", selectedRange: sel, replacementRange: .init(location: 2, length: 1))
+                } else {
+                    v.insertText("7", replacementRange: .init(location: 1, length: mark.utf16.count))
+                }
+                e.send([.key(.enter, Mods())])
+                d.window.performClose(nil)
+                e.resolve(gate, .pointerExit)
+                d.settle()
+                require(d.text == "1234" && v.textShadow.state?.text == "1234" && !v.hasMarkedText(),
+                        "replacement targeted the old draft")
+                until("dependent refusal did not cancel close") { host.attempt == nil }
+                v.insertText("7", replacementRange: .init(location: 2, length: 1))
+                d.settle()
+                require(d.text == "1274", "fresh explicit retry failed")
+            }
+        }
+        d.window.performClose(nil)
+        confirm(d)(.discard)
+        until("range close") { d.committed }
+        print("windows: stale explicit ranges refused in queued and published bursts, fresh retry delivered")
     }
 
     static func declinedBinding() throws {

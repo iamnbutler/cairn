@@ -25,10 +25,18 @@ extension HostView: @preconcurrency NSTextInputClient {
 
     // MARK: Edits: sent to Lean, and applied to the textShadow at once
 
+    private func sendText(_ event: Event, replacing range: Range<Int>?) -> UInt64 {
+        if range != nil, textShadow.predicted {
+            return engine.sendReplacement(event, basedOn: textShadow.state,
+                                          through: shown?.throughSeq ?? 0, time: inputTime())
+        }
+        return send([event], time: inputTime())
+    }
+
     public func insertText(_ string: Any, replacementRange: NSRange) {
         let s = Self.string(string)
         let replace = replacement(replacementRange)
-        let seq = send([.insertText(s, replacing: Self.scalarRange(replace))], time: inputTime())
+        let seq = sendText(.insertText(s, replacing: Self.scalarRange(replace)), replacing: replace)
         textShadow.insert(s, replacing: replace, seq: seq)
     }
 
@@ -37,8 +45,8 @@ extension HostView: @preconcurrency NSTextInputClient {
         let ix = TextIndex(s)
         let sel = ix.scalars(selectedRange) ?? (ix.scalarCount..<ix.scalarCount)
         let replace = replacement(replacementRange)
-        let seq = send([.setMarked(s, selStart: UInt32(sel.lowerBound), selLen: UInt32(sel.count),
-                                   replacing: Self.scalarRange(replace))], time: inputTime())
+        let seq = sendText(.setMarked(s, selStart: UInt32(sel.lowerBound), selLen: UInt32(sel.count),
+                                      replacing: Self.scalarRange(replace)), replacing: replace)
         textShadow.setMarked(s, selection: sel, replacing: replace, seq: seq)
     }
 

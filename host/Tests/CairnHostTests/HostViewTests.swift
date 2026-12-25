@@ -14,6 +14,9 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
     private var marked: Range<Int>?
     private var received: [Event] = []
     var ignoreEdits = false
+    var rejectedMark: String?
+    var switchOnMark = false
+    var guarded = false
 
     var events: [Event] { lock.withLock { received } }
 
@@ -36,6 +39,7 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
                     marked = nil
                     sel = (lo + s.unicodeScalars.count)..<(lo + s.unicodeScalars.count)
                 case let .setMarked(s, a, n, r):
+                    if s == rejectedMark { continue }
                     let lo = replace(r.map { Int($0.start)..<Int($0.end) } ?? marked ?? sel, s)
                     let len = s.unicodeScalars.count
                     marked = len == 0 ? nil : lo..<(lo + len)
@@ -50,9 +54,12 @@ final class EchoFieldCore: AppCore, @unchecked Sendable {
     func frame() throws -> Frame {
         lock.withLock {
             var u = String.UnicodeScalarView(); u.append(contentsOf: text)
-            let input = textInput(String(u), UInt32(sel.lowerBound), UInt32(sel.upperBound),
+            var input = textInput(String(u), UInt32(sel.lowerBound), UInt32(sel.upperBound),
                                   marked: marked.map { (UInt32($0.lowerBound), UInt32($0.upperBound)) })
-            return Frame(size: Size(w: 200, h: 100), draws: [], ax: [], textInput: input, cursor: .text, effects: [])
+            if switchOnMark && marked != nil { input.control = .init(claim: 2) }
+            var frame = Frame(size: Size(w: 200, h: 100), draws: [], ax: [], textInput: input, cursor: .text, effects: [])
+            if guarded { frame.closeDecision = .accept }
+            return frame
         }
     }
 }
@@ -284,5 +291,88 @@ extension HostViewTextInputTests {
         #expect(record.diagnostic.contains("mark=3..<26"))
         #expect(record.diagnostic.contains("sel=6..<6"))
         #expect(record.diagnostic.contains("^1 bytes=6"))
+    }
+}
+
+extension HostViewTextInputTests {
+    @Test func explicitRangesRequireThePredictedField() {
+        let mark = String(repeating: "界", count: 342)
+        for published in [false, true] {
+            for range in [NSRange(location: 2, length: 1), NSRange(location: 1, length: 342)] {
+                let core = EchoFieldCore()
+                core.rejectedMark = mark
+                core.guarded = true
+                let v = make(core), e = v.engine
+                let board = NSPasteboard(name: .init("cairn.range." + UUID().uuidString))
+                v.pasteboard = board
+                defer { v.shutDown(); board.releaseGlobally() }
+                e.send([.insertText("1234", replacing: .init(start: 0, end: 3))])
+                settle(v)
+                func compose() {
+                    v.setMarkedText(mark, selectedRange: .init(location: 0, length: 0),
+                                    replacementRange: .init(location: 1, length: 1))
+                }
+                if published {
+                    compose()
+                    #expect(e.wait(through: e.lastSeq) != nil)
+                }
+                let gate = e.reserve(.pointerExit, copy: nil, blocked: true)!
+                if !published { compose() }
+                v.insertText("7", replacementRange: range)
+                e.send([.key(.enter, Mods())])
+                #expect(!e.shouldClose(.window))
+                e.resolve(gate, .pointerExit)
+                settle(v)
+                #expect(e.acceptsInput)
+                #expect(v.textShadow.state?.text == "1234")
+                #expect(v.shown?.throughSeq == e.lastSeq)
+                v.insertText("7", replacementRange: .init(location: 2, length: 1))
+                settle(v)
+                #expect(v.textShadow.state?.text == "1274")
+            }
+        }
+    }
+
+    @Test func explicitRangesUseExactBytesAndIncarnation() {
+        let core = EchoFieldCore()
+        let decomposed = "e\u{301}"
+        core.rejectedMark = decomposed
+        let v = make(core), e = v.engine
+        let board = NSPasteboard(name: .init("cairn.range." + UUID().uuidString))
+        v.pasteboard = board
+        defer { v.shutDown(); board.releaseGlobally() }
+        e.send([.insertText("é34", replacing: .init(start: 0, end: 3))])
+        settle(v)
+        let first = NSRange(location: 0, length: 1), sel = NSRange(location: 0, length: 0)
+        v.setMarkedText(decomposed, selectedRange: sel, replacementRange: first)
+        v.setMarkedText("7", selectedRange: sel, replacementRange: .init(location: 2, length: 1))
+        settle(v)
+        #expect(v.textShadow.state?.text == "é34")
+        // Valid consecutive replacements against a prediction still work.
+        v.setMarkedText("文", selectedRange: sel, replacementRange: first)
+        v.setMarkedText("字", selectedRange: sel, replacementRange: first)
+        v.insertText("1", replacementRange: first)
+        settle(v)
+        #expect(v.textShadow.state?.text == "134")
+        v.setMarkedText("1", selectedRange: sel, replacementRange: first)
+        let seq = e.restart(size: .init(w: 200, h: 100), scalePercent: 100)
+        #expect(e.wait(through: seq) != nil)
+        v.insertText("2", replacementRange: first)
+        settle(v)
+        #expect(v.textShadow.state?.text == "134")
+        v.insertText("5", replacementRange: .init(location: NSNotFound, length: 0))
+        settle(v)
+        #expect(v.textShadow.state?.text == "534")
+        // A different field can contain the exact same bytes.
+        core.switchOnMark = true
+        v.setMarkedText("5", selectedRange: sel, replacementRange: first)
+        v.insertText("9", replacementRange: first)
+        settle(v)
+        #expect(v.textShadow.state?.text == "534")
+        #expect(v.textShadow.state?.control == ControlRef(claim: 2))
+        // The raw Engine API still forwards explicit ranges unchanged.
+        e.send([.insertText("9", replacing: .init(start: 0, end: 1))])
+        settle(v)
+        #expect(v.textShadow.state?.text == "934")
     }
 }
