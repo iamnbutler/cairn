@@ -12,8 +12,9 @@ order, the accessibility tree, and the focused field's text-input state.
   rect when it clips (`Style.clips`: `clip`, or a scroll box). A scroll box paints only the
   children whose visible part (`rect ∩ clip`) is non-empty; the rest are scrolled out of view. Text paints one `text` at its baseline origin. A field paints its
   background and border, then, clipped to its rect, its selection rects, its text (or its
-  placeholder at half alpha when the text is empty), and its caret when focused and the selection
-  is empty.
+  placeholder at half alpha when the text is empty), and a caret for a collapsed selection
+  in the focused field of an active window. Other fields show selections in muted grey.
+  Deactivating a window leaves logical focus, accessibility and text input intact.
 * **Accessibility.** One `AxNode` per control (boxes with a control, fields) and per text, in
   paint order, each with its visible rect (`rect ∩ clip`). A scroll box without a control has
   a node of its own, role `scrollArea`, and is its children's parent; a node's parent is the
@@ -40,6 +41,11 @@ namespace Frame
 
 /-- Selection highlight: the macOS accent blue at 30%. -/
 def selectionColor : Color := ⟨0, 122, 255, 77⟩
+
+def inactiveSelectionColor : Color := ⟨128, 128, 128, 77⟩
+
+def paintFocus (ui : UI) : Option ControlRef :=
+  if ui.windowFocused then ui.focus else none
 
 /-- Where an image of `f.width`×`f.height` pixels is painted for the box `r`, in logical points:
 the box itself for `fill` (or when either has no area); for `contain` the largest rect of the
@@ -124,7 +130,7 @@ def halfAlpha (c : Color) : Color := { c with a := c.a / 2 }
 /-- What a field paints inside its clip. -/
 def fieldDraws (focus : Option ControlRef) (ts : TextStyle) (c : Control) (v : FieldView)
     (origin : Point) (caret : Rect) (sel : List Rect) : List Draw :=
-  sel.map (fun s => .rect s (some selectionColor) 0 none) ++
+  sel.map (fun s => .rect s (some (if focus == some c.ref then selectionColor else inactiveSelectionColor)) 0 none) ++
     (if v.text.isEmpty then
       (if v.placeholder.isEmpty then [] else [.text origin ts.font (halfAlpha ts.color) v.placeholder])
     else [.text origin ts.font ts.color v.text]) ++
@@ -205,7 +211,7 @@ end
 /-- The canvas for a laid tree. The runtime fills in `cursor`. -/
 def ofLaid (ui : UI) (l : Laid) : Canvas where
   size := ui.size
-  draws := (paint ui.focus l).toArray
+  draws := (paint (paintFocus ui) l).toArray
   ax := axOf ui.focus none #[] l
   textInput := textInputOf ui.focus l
 
@@ -453,7 +459,7 @@ end
 
 /-- **Clips are balanced** in every frame `ofLaid` builds. -/
 theorem balanced_ofLaid (ui : UI) (l : Laid) : Balanced (ofLaid ui l).draws.toList := by
-  have := clipDepth_paint ui.focus l 0 []
+  have := clipDepth_paint (paintFocus ui) l 0 []
   simpa [Balanced, ofLaid, clipDepth] using this
 
 end Frame

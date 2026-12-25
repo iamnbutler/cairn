@@ -37,6 +37,31 @@ private def f := ofLaid { focus := some ⟨2, 0⟩ } sample
 #guard (ofLaid { focus := none } sample).textInput.isNone
 #guard (f.textInput.map (·.textOrigin)) == some ⟨14, 57⟩
 
+-- Window deactivation changes only paint. Keep the IME's marked text,
+-- insertion point and selection exactly as the focused field reported them.
+private def live : UI := { focus := some field.ref }
+private def inactive := { live with windowFocused := false }
+private def muted : Draw := .rect ⟨24, 44, 20, 16⟩ (some ⟨128, 128, 128, 77⟩) 0 none
+private def blue : Draw := .rect ⟨24, 44, 20, 16⟩ (some selectionColor) 0 none
+private def dim := ofLaid inactive sample
+#guard f.draws.contains blue && dim.draws.contains muted && !dim.draws.contains blue
+#guard dim.ax == f.ax && dim.textInput == f.textInput
+#guard (ofLaid { focus := some button.ref } sample).draws.contains muted
+
+private def caret : Rect := ⟨44, 44, 1, 16⟩
+private def mark : Laid := .field ⟨10, 40, 200, 24⟩ win {} {} field
+  { text := "héllo", caret := 5, anchor := 5, marked := some (2, 5) } ⟨14, 57⟩ caret []
+private def bar : Draw := .rect caret (some ⟨0, 0, 0, 255⟩) 0 none
+private def editing := ofLaid live mark
+private def paused := ofLaid inactive mark
+#guard editing.draws.contains bar && !paused.draws.contains bar
+#guard paused.ax == editing.ax && paused.textInput == editing.textInput &&
+  paused.textInput.any fun t => t.caret == caret && t.marked == some (2, 5) && t.selection == (5, 5)
+#guard [sample, mark].all fun tree =>
+  let restored := ofLaid { inactive with windowFocused := true } tree
+  let before := ofLaid live tree
+  restored.ax == before.ax && restored.draws == before.draws && restored.textInput == before.textInput
+
 end Frame.Examples
 
 

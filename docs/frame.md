@@ -504,10 +504,13 @@ checked against Lean's decoder, so a bad batch means a host bug.
   or a border), then its children, wrapped in `pushClip`/`popClip` of its rect when it clips
   (`clip`, or any scroll box). A scroll box paints only the children whose visible rect is
   non-empty. Text paints one `text` at its baseline origin `(rect.x, baseline)`. A field paints its
-  background and border, then, clipped to its rect: one rect per selection rect in
-  `Frame.selectionColor` (accent blue at 30%), its text (or its placeholder at half alpha when
-  the text is empty), and a caret rect in the text colour when it is focused and its selection
-  is empty.
+  background and border, then clips the selection, text and caret to the field.
+  The focused field in an active window paints each selection rect in `Frame.selectionColor`
+  (accent blue at 30%) and a caret in the text colour when the selection is empty.
+  Other fields, including every field in an inactive window, use `Frame.inactiveSelectionColor`
+  (grey at 30%) and hide the caret. Empty fields show the placeholder at half alpha.
+  Losing window focus changes only the paint focus. Logical focus, accessibility and the
+  text input record, including selection, marked text and caret geometry, stay intact.
 - **Accessibility.** One node per control (a box with a control, or a field) and per text, in
   paint order, and one per scroll box without a control (role `scrollArea`, no label). A node's
   parent is the nearest enclosing control or scroll box; its rect is its laid rect intersected
