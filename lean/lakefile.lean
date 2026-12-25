@@ -148,3 +148,75 @@ lean_lib TrustedFuzz where
   roots := #[`Cairn.Fuzz.Trusted.Export]
   globs := #[.one `Cairn.Fuzz.Trusted.Export, .one `Cairn.Fuzz.Trusted.Gen, .one `Cairn.Frame.Dump]
   defaultFacets := #[LeanLib.staticFacet]
+
+namespace Verification
+open Lean System
+
+/-- Build the Lean artifacts of *all* libraries and executables. Get the module list from
+Lake's globs and import graph, never from the contents of a warm build directory. -/
+def buildModules (ws : Workspace) : IO (Array Lake.Module) := do
+  let mut roots := ws.root.leanExes.map (·.root)
+  for lib in ws.root.leanLibs do
+    roots := roots ++ (← lib.getModuleArray)
+  ws.runBuild (cfg := {verbosity := .quiet, outLv := .error}) do
+    let mut mods := OrdModuleSet.empty
+    let mut jobs := Job.nil
+    for m in roots do
+      mods := mods.insert m
+      mods := mods.appendArray (← (← m.transImports.fetch).await)
+      jobs := jobs.mix (← m.leanArts.fetch)
+    return jobs.map fun _ => mods.toArray.filter (·.pkg.keyName == ws.root.keyName)
+
+/-- Compare paths as well as names. A module in a dependency or another source tree
+cannot stand in for this file. -/
+def checkSources (ws : Workspace) (dirs : List FilePath) (mods : Array Lake.Module) : IO Unit := do
+  let mut sources : NameMap FilePath := {}
+  for dir in dirs do
+    for file in ← dir.walkDir (fun p => pure (p.fileName != some ".lake")) do
+      if file.extension != some "lean" || file == ("./lakefile.lean" : FilePath) then continue
+      let name ← moduleNameOfFileName file (some dir)
+      if sources.contains name then throw <| IO.userError s!"duplicate source for {name}: {file}"
+      sources := sources.insert name (← IO.FS.realPath file)
+  for m in mods do
+    unless sources.find? m.name == some (← IO.FS.realPath m.leanFile) do
+      throw <| IO.userError s!"missing source for {m.name}: {m.leanFile}"
+    sources := sources.erase m.name
+    unless (← Lean.SearchPath.findModuleWithExt ws.leanPath "olean" m.name) == some m.oleanFile do
+      throw <| IO.userError s!"missing or shadowed object file for {m.name}"
+  for (name, file) in sources do
+    throw <| IO.userError s!"not built: {name} ({file})"
+  if mods.isEmpty then throw <| IO.userError "empty package"
+
+/-- leanchecker takes module prefixes. Confirm that it actually replayed every input. -/
+def replayModules (ws : Workspace) (mods : Array Lake.Module) : IO Unit := do
+  let roots := (mods.map (·.name.getRoot.toString)).toList.eraseDups.toArray
+  -- Bound memory use. Each replay worker imports a module's entire environment.
+  let output ← IO.Process.run {
+    cmd := "leanchecker", args := #["-v"] ++ roots
+    env := ws.augmentedEnvVars ++ #[("LEAN_NUM_THREADS", some "4")]}
+  let lines := output.splitOn "\n"
+  for m in mods do
+    unless lines.contains s!"replaying {m.name}" do
+      throw <| IO.userError s!"not replayed: {m.name}"
+
+end Verification
+
+/-- In each workspace, check the root package. Run tools with conflicting mains separately. -/
+script verify args do
+  let ws ← getWorkspace
+  let some exe := (ws.findPackageByName? `cairn).bind (·.findLeanExe? `audit)
+    | throw <| IO.userError "missing cairn/audit"
+  let audit ← ws.runBuild exe.fetch
+  let mods ← Verification.buildModules ws
+  Verification.checkSources ws ("." :: args.map System.FilePath.mk) mods
+  let roots := ws.root.leanExes.map (·.root.name)
+  let (exes, libs) := mods.partition (fun m => roots.contains m.name)
+  for group in #[libs] ++ exes.map (fun m => #[m]) do
+    if group.isEmpty then continue
+    let report ← IO.Process.run {
+      cmd := audit.toString, env := ws.augmentedEnvVars
+      args := #["--verify-modules"] ++ group.map (·.name.toString) }
+    IO.print report
+  Verification.replayModules ws mods
+  IO.println s!"verify {ws.root.prettyName}: audited and replayed {mods.size} modules"
+  return 0

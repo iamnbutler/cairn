@@ -23,8 +23,12 @@ host: lean
 
 build: host
 
-audit: lean
-	cd lean && lake build audit && lake env .lake/build/bin/audit CairnAll Cairn.Fuzz
+.PHONY: audit-tool
+audit-tool: lean
+	cd lean && lake build audit
+
+audit: audit-tool
+	cd lean && lake env .lake/build/bin/audit CairnAll Cairn.Fuzz
 
 # Claim ids: every id in claims.lock is still issued (or retired, or moved to another package),
 # none is reused, and every claim in the code is locked; first, the ledger's own tests
@@ -33,21 +37,28 @@ ledger: lean
 	cd lean && lake build Cairn.Claims.LedgerTests
 	cd lean && lake exe ledger check --root CairnAll --root Cairn.Fuzz.Trusted.Claims
 
-# Replay every declaration through the kernel. Catches proofs that skipped kernel checking
-# (debug.skipKernelTC), which #print axioms and the audit cannot see. The sandboxed mode needs
-# Linux (bubblewrap); on macOS we run unsandboxed, which is fine for our own code.
-kernel: lean
+# The source gate includes every Lean target, even tools which each define main.
+# Materialize oleans in the package instead of using the CLI's artifact cache.
+VERIFY_PACKAGES = $(FIXTURE)/lean test/fuzz-scope/dep $(FUZZ_SCOPE) test/sheet/lean
+.PHONY: verify
+verify: export LAKE_ARTIFACT_CACHE = false
+verify: audit-tool
+	cd lean && lake run cairn/verify ../tools/conformance/lean
+	@set -e; for pkg in $(VERIFY_PACKAGES); do (cd "$$pkg" && lake run cairn/verify); done
+	python3 tools/verify/test.py
+
+# Keep Lake's independent default-target export and kernel checks as well.
+kernel: verify
 	cd lean && lake check --inadvisably-no-sandbox
 	cd $(FUZZ_SCOPE) && lake check --inadvisably-no-sandbox
 
 # Constructs that bypass the kernel or swap in unchecked code (research/lean/), and import cycles
 # between directories of lean/ (docs/packages-and-std.md, "The graph").
 lint:
-	@! grep -rnE 'implemented_by|skipKernelTC|native_decide|bv_decide|^\s*axiom ' \
-	  lean/Cairn $(FIXTURE)/lean/Fixture $(FIXTURE)/lean/*.lean \
-	  $(FUZZ_SCOPE)/*.lean $(FUZZ_SCOPE)/App $(FUZZ_SCOPE)/Clash \
-	  test/fuzz-scope/dep/*.lean test/fuzz-scope/dep/Dep \
-	  || (echo "lint: forbidden construct (see AGENTS.md, Lean rules)"; exit 1)
+	@grep -rnE --include='*.lean' --exclude-dir=.lake \
+	  'implemented_by|skipKernelTC|native_decide|bv_decide|^[[:space:]]*axiom ' \
+	  lean tools/conformance/lean $(VERIFY_PACKAGES); \
+	  test $$? = 1 || (echo "lint: forbidden construct or unreadable source (see AGENTS.md)"; exit 1)
 	@bun tools/lint/dircycles.ts lean
 
 # Swift tests: renderer goldens, pixel probes, text metrics (offscreen; needs a Metal device),

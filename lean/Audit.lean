@@ -1,12 +1,14 @@
 import Lean
 
-/-! `lake exe audit [--json PATH] [Module…]`: every theorem in Cairn's own modules may depend
-only on Lean's three standard axioms. Fails on `sorryAx`, `Lean.ofReduceBool` (from
-`native_decide`), or any axiom we declared ourselves.
+/-! `lake exe audit [--json PATH] [Module…]`: each public theorem under the selected roots may depend
+only on Lean's three standard axioms. Fails on `sorryAx`, `Lean.ofReduceBool`, or any axiom
+we declared ourselves.
 
 With `--json PATH` it also writes every theorem it checked, with its disallowed axioms, as
 `{"allowed": [...], "theorems": {"<name>": {"ok": true, "extraAxioms": []}, …}}`. The map
-(`tools/map`) reads it to mark a claim's evidence proved. -/
+(`tools/map`) reads it to mark a claim's evidence proved.
+
+`lake run cairn/verify` uses the separate `--verify-modules` mode on exact module names. -/
 
 open Lean
 
@@ -27,7 +29,25 @@ def jsonPath : List String → Option String × List String
   | a :: rest => let (j, r) := jsonPath rest; (j, a :: r)
   | [] => (none, [])
 
-def main (args : List String) : IO UInt32 := do
+/-- Use Lean's own transitive axiom sets, including the cached sets for imports.
+The private view also contains unused declarations and generated helpers. -/
+def auditModules (env : Environment) (mods : Array Name) : IO Nat := do
+  let mut n := 0
+  for m in mods do
+    let some i := env.getModuleIdx? m | throw <| IO.userError s!"not imported: {m}"
+    let data := env.header.moduleData[i.toNat]!
+    let file ← findOLean m
+    if data.isModule && (!(← (OLeanLevel.server.adjustFileName file).pathExists) ||
+        !(← (OLeanLevel.private.adjustFileName file).pathExists)) then
+      throw <| IO.userError s!"missing private data for {m}"
+    for c in data.constNames do
+      let (axs, _) ← (collectAxioms c : CoreM _).toIO {fileName := "verify", fileMap := default} {env}
+      let extra := axs.filter (· ∉ allowed)
+      unless extra.isEmpty do throw <| IO.userError s!"{m}: {c} depends on {extra}"
+      n := n + 1
+  return n
+
+def report (args : List String) : IO UInt32 := do
   let (json, args) := jsonPath args
   let roots := if args.isEmpty then [`CairnAll, `Cairn.Fuzz] else args.map String.toName
   initSearchPath (← findSysroot)
@@ -56,3 +76,15 @@ def main (args : List String) : IO UInt32 := do
       ("allowed", toJson (allowed.map (·.toString))),
       ("theorems", Json.mkObj results.toList)]).compress
   return if bad.isEmpty && checked > 0 then 0 else 1
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let "--verify-modules" :: names := args | return ← report args
+  if names.isEmpty then throw <| IO.userError "expected module names"
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let mods := names.toArray.map String.toName
+  let env ← importModules (mods.map ({module := ·})) {} (level := .private) (loadExts := true)
+  let n ← auditModules env mods
+  let group := if names.length == 1 then names.head! else s!"{names.length} modules"
+  IO.println s!"verify {group}: {n} constants"
+  return 0

@@ -25,9 +25,8 @@ together.
 
 ## Rules
 
-- **No `sorry`, no new axioms.** `make check` audits every theorem's axioms; only `propext`,
-  `Classical.choice` and `Quot.sound` are allowed. `native_decide` adds a compiler axiom, so
-  don't use it in proofs that count toward GOAL.md; note any exception in `docs/trusted.md`.
+- **No `sorry`, no new axioms.** Only `propext`, `Classical.choice` and `Quot.sound` are allowed
+  (see "Lean verification" below). Document any exception in `docs/trusted.md`.
 - **Ids are the contract.** Never renumber, reuse or delete a claim id. Retire it instead.
   Changing what a claim means needs a new id.
 - **Pure Lean core.** `update`, `view`, `layout`, `hitTest` and encoding are total, pure functions.
@@ -48,8 +47,7 @@ From [research/lean/](research/lean/), measured on our toolchain:
 
 - **Banned:** `implemented_by` (runs unchecked code), `debug.skipKernelTC`, `native_decide`,
   `bv_decide` (each adds its own axiom) and `axiom`. `make lint` greps for them. `make kernel`
-  replays every declaration through the kernel, because the axiom audit can't see a skipped
-  kernel check.
+  includes kernel replay because the axiom audit cannot see a skipped kernel check.
 - **Spec and fast code:** pair them with `@[csimp]` and a proof. `partial def` is opaque to proofs.
 - **Recursion over `Node` and `Laid`:** `children.map f` silently becomes well-founded and
   irreducible, so `rfl`, `decide` and `#guard` stop working. Write a structural pair (`f` with
@@ -65,6 +63,30 @@ From [research/lean/](research/lean/), measured on our toolchain:
   live state with a `Task`; either one copies on every write. Run benches with
   `LEAN_ABORT_ON_NONLINEAR=1` to catch it. The host's Lean thread needs a large stack (64 MB).
 - Only `ByteArray`s cross to Swift, never Lean structures: Lean reorders their scalar fields.
+
+## Lean verification
+
+`make check` runs `make kernel`, including `make verify`. The gate covers the framework
+(`lean/` and `tools/conformance/lean/`), fixture (`test/fixture/lean/`, including `Checks/`),
+both `test/fuzz-scope/` packages and `test/sheet/lean/`.
+
+- Compare every `.lean` path except the package lakefile and `.lake/` outputs with Lake's
+  library globs, executable roots and their local imports. Build their Lean artifacts, including
+  nondefault tools. A source missing from the graph fails even if its old object still exists.
+- Use Lean's `collectAxioms` on every saved constant in those modules, including unused private
+  proofs, definitions and generated helpers. Import executable roots separately. The public
+  `lake exe audit [--json PATH] [Module…]` still reports non-internal theorems and axioms
+  in the selected import closure under `Cairn` and the roots' first name components.
+- Run the pinned `leanchecker` on the compiled modules, including private data, and verify
+  each module appears in the replay. Matching module prefixes can also replay stale objects.
+  Lean's replay skips unsafe and partial constants.
+  The existing `lake check` default-target exports remain separate checks.
+
+Anonymous `example` commands elaborate during the build but leave no persistent theorem for
+either pass. Use a named theorem for evidence. The proof primer also makes warnings errors
+in `App.Claims`. Expected failures under `#guard_msgs` check diagnostics. Declarations discarded
+by those tests are outside replay. The gate trusts Lake, Lean's build artifacts and module
+initializers. It does not verify native code, research snippets or other repositories.
 
 ## Toolchain
 
