@@ -52,4 +52,473 @@ import Testing
             #expect(try Data(contentsOf: book) == Data([2]))
         }
     }
+
+    private typealias Failure = LocalDocumentFiles.Failure
+    private let files = LocalDocumentFiles.shared
+
+    @Test func secondWindowFindsFirstOwner() throws {
+        try scratch { dir in
+            let (book, alias) = try paths(dir)
+            try Data([0]).write(to: book)
+            let first = files.begin()
+            let second = files.begin()
+            defer { files.end(first); files.end(second) }
+            let observed = try files.observe(alias, for: first)
+            #expect(observed.bytes == [0])
+            #expect(throws: Failure.owned(first)) { try files.observe(book, for: second) }
+            #expect(throws: Failure.unaccepted) { try files.write([1], to: observed.lease, for: first) }
+            let lease = try files.accept(observed.lease, for: first)
+            #expect(throws: Failure.stale) { try files.write([2], to: lease, for: second) }
+            let receipt = try files.write([1], to: lease, for: first)
+            #expect(throws: Failure.owned(first)) { try files.observe(book, for: second) }
+            #expect(throws: Failure.stale) { try files.write([2], to: lease, for: first) }
+            #expect(try Data(contentsOf: book) == Data([1]))
+
+            // Both the new inode at another path and the old name are held.
+            let moved = dir.appendingPathComponent("moved")
+            try fm.moveItem(at: book, to: moved)
+            #expect(throws: Failure.owned(first)) { try files.observe(moved, for: second) }
+            #expect(throws: Failure.owned(first)) { try files.observe(book, for: second) }
+            try Data([1]).write(to: book)
+            #expect(throws: Failure.owned(first)) { try files.observe(book, for: second) }
+            #expect(throws: Failure.changed) { try files.write([2], to: receipt, for: first) }
+            files.end(first)
+            let next = try files.observe(book, for: second)
+            #expect(next.bytes == [1])
+            #expect(throws: Failure.stale) { try files.observe(moved, for: first) }
+            #expect(throws: Failure.stale) { try files.write([2], to: receipt, for: first) }
+        }
+    }
+
+    @Test func finderMetadataSurvivesReplacement() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            try Data([0]).write(to: book)
+            try #require(chmod(book.path, 0o640) == 0)
+            let tags = try PropertyListSerialization.data(fromPropertyList: ["Red\n6"], format: .binary, options: 0)
+            let info = Data([0,0,0,0,0,0,0,0,0,12] + Array(repeating: UInt8(0), count: 22))
+            let attributes = ["com.apple.FinderInfo": info, "com.apple.metadata:_kMDItemUserTags": tags,
+                              "org.cairn.test": Data([0, 1, 255])]
+            for (key, data) in attributes {
+                let result = data.withUnsafeBytes { setxattr(book.path, key, $0.baseAddress, data.count, 0, 0) }
+                try #require(result == 0)
+            }
+            let observed = try files.observe(book, for: owner)
+            var lease = try files.accept(observed.lease, for: owner)
+            for bytes: [UInt8] in [[], [3], [UInt8](repeating: 4, count: 65539)] {
+                var before = stat()
+                try #require(lstat(book.path, &before) == 0)
+                lease = try files.write(bytes, to: lease, for: owner)
+                var after = stat()
+                try #require(lstat(book.path, &after) == 0)
+                #expect(before.st_ino != after.st_ino)
+                #expect(before.st_uid == after.st_uid && before.st_gid == after.st_gid)
+                #expect(after.st_mode & 0o7777 == 0o640)
+                #expect(try Data(contentsOf: book) == Data(bytes))
+                for (key, data) in attributes {
+                    var copy = Data(count: data.count)
+                    let n = copy.withUnsafeMutableBytes { getxattr(book.path, key, $0.baseAddress, $0.count, 0, 0) }
+                    #expect(n == data.count)
+                    #expect(copy == data)
+                }
+            }
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["file"])
+        }
+    }
+
+    @Test func stagedSaveAsKeepsCurrentUntilPromotion() throws {
+        try scratch { dir in
+            let (book, alias) = try paths(dir)
+            let destination = dir.appendingPathComponent("other")
+            try Data([1]).write(to: book)
+            try Data([2]).write(to: destination)
+            let owner = files.begin()
+            let next = files.begin()
+            defer { files.end(owner); files.end(next) }
+            let original = try files.observe(book, for: owner)
+            let old = try files.accept(original.lease, for: owner)
+            #expect(throws: Failure.owned(owner)) { try files.stage(alias, for: owner, replacing: old) }
+            #expect(throws: Failure.stale) { try files.stage(destination, for: owner, replacing: nil) }
+            #expect(throws: Failure.busy) { try files.observe(destination, for: owner) }
+
+            let choice = try files.stage(destination, for: owner, replacing: old)
+            #expect(choice.bytes == [2])
+            #expect(throws: Failure.unaccepted) { try files.write([1], to: choice.lease, for: owner) }
+            #expect(throws: Failure.busy) { try files.stage(destination, for: owner, replacing: old) }
+            #expect(throws: Failure.owned(owner)) { try files.observe(destination, for: next) }
+            try files.release(choice.lease, for: owner)
+            let temporary = try files.observe(destination, for: next)
+            #expect(throws: Failure.owned(next)) { try files.stage(destination, for: owner, replacing: old) }
+            try files.release(temporary.lease, for: next)
+
+            let retry = try files.stage(destination, for: owner, replacing: old)
+            #expect(throws: Failure.stale) { try files.release(choice.lease, for: owner) }
+            let candidate = try files.accept(retry.lease, for: owner)
+            #expect(throws: Failure.unaccepted) { try files.promote(candidate, for: owner) }
+            try Data([3]).write(to: destination)
+            #expect(throws: Failure.changed) { try files.write([1], to: candidate, for: owner) }
+            #expect(throws: Failure.unaccepted) { try files.promote(candidate, for: owner) }
+            try files.release(candidate, for: owner)
+            #expect(try Data(contentsOf: destination) == Data([3]))
+            #expect(try Data(contentsOf: book) == Data([1]))
+
+            // No edits to the source. The app explicitly requests a copy.
+            let staged = try files.stage(destination, for: owner, replacing: old)
+            let authorized = try files.accept(staged.lease, for: owner)
+            #expect(throws: Failure.busy) { try files.write([4], to: old, for: owner) }
+            let receipt = try files.write([1], to: authorized, for: owner)
+            #expect(throws: Failure.busy) { try files.release(old, for: owner) }
+            #expect(throws: Failure.stale) { try files.release(authorized, for: owner) }
+            #expect(throws: Failure.stale) { try files.promote(authorized, for: owner) }
+            #expect(throws: Failure.stale) { try files.promote(receipt, for: next) }
+            #expect(throws: Failure.unaccepted) { try files.write([4], to: receipt, for: owner) }
+            #expect(throws: Failure.owned(owner)) { try files.observe(book, for: next) }
+            #expect(throws: Failure.owned(owner)) { try files.observe(destination, for: next) }
+            let new = try files.promote(receipt, for: owner)
+            #expect(throws: Failure.stale) { try files.promote(receipt, for: owner) }
+            #expect(throws: Failure.stale) { try files.write([4], to: old, for: owner) }
+            #expect(try files.observe(book, for: next).bytes == [1])
+            _ = try files.write([5], to: new, for: owner)
+            #expect(try Data(contentsOf: destination) == Data([5]))
+            #expect(try Data(contentsOf: book) == Data([1]))
+        }
+    }
+
+    @Test func absentNameAliasesAndUntitledSaveAs() throws {
+        try scratch { dir in
+            let (book, alias) = try paths(dir)
+            let url = book.deletingLastPathComponent().appendingPathComponent("Caf\u{e9}")
+            let parent = alias.deletingLastPathComponent()
+            let equivalent = parent.appendingPathComponent("Cafe\u{301}")
+            let upper = parent.appendingPathComponent("CAFÉ")
+            let owner = files.begin()
+            let next = files.begin()
+            defer { files.end(owner); files.end(next) }
+            let staged = try files.stage(url, for: owner, replacing: nil)
+            #expect(staged.bytes == nil)
+            #expect(throws: Failure.owned(owner)) { try files.observe(equivalent, for: next) }
+            let sensitive = pathconf(parent.path, _PC_CASE_SENSITIVE)
+            if sensitive == 0 {
+                #expect(throws: Failure.owned(owner)) { try files.observe(upper, for: next) }
+            } else {
+                try #require(sensitive == 1)
+                let distinct = try files.observe(upper, for: next)
+                try files.release(distinct.lease, for: next)
+            }
+            let lease = try files.accept(staged.lease, for: owner)
+            let receipt = try files.write([], to: lease, for: owner)
+            let bound = try files.promote(receipt, for: owner)
+            #expect(try Data(contentsOf: equivalent).isEmpty)
+            #expect(throws: Failure.owned(owner)) { try files.observe(equivalent, for: next) }
+            try files.release(bound, for: owner)
+            #expect(try files.observe(equivalent, for: next).bytes == [])
+        }
+    }
+
+    @Test func refusedReadAndRecheck() throws {
+        try scratch { dir in
+            let file = dir.appendingPathComponent("book")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let absent = try files.observe(file, for: owner)
+            #expect(throws: Failure.unaccepted) { try files.recheck(absent.lease, for: owner) }
+            let allowed = try files.accept(absent.lease, for: owner)
+            try Data().write(to: file)
+            #expect(throws: Failure.changed) { try files.write([0], to: allowed, for: owner) }
+            let empty = try files.reread(allowed, for: owner)
+            #expect(empty.bytes == [])
+            #expect(throws: Failure.changed) { try files.recheck(empty.lease, for: owner) }
+            try fm.removeItem(at: file)
+            let restored = try files.recheck(empty.lease, for: owner)
+            let written = try files.write([0, 2], to: restored, for: owner)
+
+            // Equal length, same inode, even the same modification date.
+            let original = try fm.attributesOfItem(atPath: file.path)
+            try Data([0, 3]).write(to: file)
+            try fm.setAttributes([.modificationDate: try #require(original[.modificationDate])], ofItemAtPath: file.path)
+            #expect(throws: Failure.changed) { try files.write([9], to: written, for: owner) }
+            let bad = try files.reread(written, for: owner)
+            #expect(bad.bytes == [0, 3])
+            #expect(throws: Failure.stale) { try files.accept(written, for: owner) }
+            #expect(throws: Failure.unaccepted) { try files.write([9], to: bad.lease, for: owner) }
+            #expect(throws: Failure.changed) { try files.recheck(bad.lease, for: owner) }
+            #expect(try Data(contentsOf: file) == Data([0, 3]))
+
+            try fm.removeItem(at: file)
+            try fm.createDirectory(at: file, withIntermediateDirectories: false)
+            #expect(throws: Failure.unsafe) { try files.reread(bad.lease, for: owner) }
+            #expect(throws: Failure.unaccepted) { try files.accept(bad.lease, for: owner) }
+            try fm.removeItem(at: file)
+            try Data([0, 2]).write(to: file)
+            #expect(throws: Failure.unaccepted) { try files.write([9], to: bad.lease, for: owner) }
+            let checked = try files.recheck(bad.lease, for: owner)
+            try Data([8]).write(to: file, options: .atomic)
+            let replacement = try files.reread(checked, for: owner)
+            let accepted = try files.accept(replacement.lease, for: owner)
+            #expect(throws: Failure.stale) { try files.release(replacement.lease, for: owner) }
+            _ = try files.write([9], to: accepted, for: owner)
+            #expect(try Data(contentsOf: file) == Data([9]))
+        }
+    }
+
+    @Test func normalizationPrecedesCaseFolding() throws {
+        try scratch { dir in
+            // U+0345 case-folds to iota. Canonical mark ordering must
+            // happen before that transform, while it is still a mark.
+            let left = try #require(URL(string: dir.absoluteString + "a%CD%85%CC%80"))
+            let right = try #require(URL(string: dir.absoluteString + "a%CC%80%CD%85"))
+            let owner = files.begin()
+            let next = files.begin()
+            defer { files.end(owner); files.end(next) }
+            try Data([0]).write(to: left)
+            try #require(try Data(contentsOf: right) == Data([0]))
+            try fm.removeItem(at: left)
+            _ = try files.observe(left, for: owner)
+            #expect(throws: Failure.owned(owner)) { try files.observe(right, for: next) }
+        }
+    }
+
+    @Test func unsafePathsAndLinks() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let link = dir.appendingPathComponent("link")
+            let pipe = dir.appendingPathComponent("pipe")
+            let missing = dir.appendingPathComponent("no-parent/child")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            try Data([0]).write(to: book)
+            try fm.createSymbolicLink(at: link, withDestinationURL: book)
+            try #require(mkfifo(pipe.path, 0o600) == 0)
+            for url in [link, pipe, dir, try #require(URL(string: "file://remote" + book.path)),
+                        try #require(URL(string: book.absoluteString + "%00more")),
+                        try #require(URL(string: book.absoluteString + "%2Fchild")),
+                        try #require(URL(string: dir.absoluteString + "x/../file")),
+                        try #require(URL(string: book.absoluteString + "?query"))] {
+                #expect(throws: Failure.unsafe) { try files.observe(url, for: owner) }
+            }
+            #expect(throws: Failure.io(ENOENT)) { try files.observe(missing, for: owner) }
+            try fm.removeItem(at: link)
+            try fm.linkItem(at: book, to: link)
+            #expect(throws: Failure.unsafe) { try files.observe(book, for: owner) }
+            try fm.removeItem(at: link)
+            let observation = try files.observe(book, for: owner)
+            let lease = try files.accept(observation.lease, for: owner)
+            try fm.linkItem(at: book, to: link)
+            #expect(throws: Failure.unsafe) { try files.write([1], to: lease, for: owner) }
+            try fm.removeItem(at: book)
+            try fm.createSymbolicLink(at: book, withDestinationURL: link)
+            #expect(throws: Failure.unsafe) { try files.write([1], to: lease, for: owner) }
+            #expect(try fm.destinationOfSymbolicLink(atPath: book.path) == link.path)
+            #expect(try Data(contentsOf: link) == Data([0]))
+        }
+    }
+
+    @Test func parentSubstitutionRefusesEvenFirstSave() throws {
+        try scratch { dir in
+            let (book, alias) = try paths(dir)
+            let parent = alias.deletingLastPathComponent()
+            let substitute = dir.appendingPathComponent("other")
+            try fm.createDirectory(at: substitute, withIntermediateDirectories: false)
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let observation = try files.observe(alias, for: owner)
+            let lease = try files.accept(observation.lease, for: owner)
+            try fm.removeItem(at: parent)
+            try fm.createSymbolicLink(at: parent, withDestinationURL: substitute)
+            #expect(throws: Failure.changed) { try files.write([1], to: lease, for: owner) }
+            #expect(throws: Failure.changed) { try files.reread(lease, for: owner) }
+            #expect(!fm.fileExists(atPath: book.path))
+            #expect(try fm.contentsOfDirectory(atPath: substitute.path).isEmpty)
+        }
+    }
+
+    @Test func movedInodeCannotBeAdoptedFromAnotherOwner() throws {
+        try scratch { dir in
+            let a = dir.appendingPathComponent("one")
+            let b = dir.appendingPathComponent("two")
+            let one = files.begin()
+            let two = files.begin()
+            defer { files.end(one); files.end(two) }
+            try Data([0]).write(to: a)
+            try Data([0]).write(to: b)
+            let first = try files.accept(files.observe(a, for: one).lease, for: one)
+            let second = try files.accept(files.observe(b, for: two).lease, for: two)
+            try #require(rename(a.path, b.path) == 0)
+            #expect(throws: Failure.changed) { try files.write([1], to: first, for: one) }
+            #expect(throws: Failure.changed) { try files.write([2], to: second, for: two) }
+            #expect(throws: Failure.owned(one)) { try files.reread(second, for: two) }
+            #expect(throws: Failure.owned(one)) { try files.recheck(second, for: two) }
+            #expect(try Data(contentsOf: b) == Data([0]))
+        }
+    }
+
+    @Test func permissionFailuresKeepBytes() throws {
+        try scratch { dir in
+            guard geteuid() != 0 else { return } // root may bypass these checks
+            let book = dir.appendingPathComponent("file")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            try Data([3]).write(to: book)
+            let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            try #require(chmod(book.path, 0) == 0)
+            defer { chmod(book.path, 0o600) }
+            #expect(throws: Failure.io(EACCES)) { try files.write([4], to: lease, for: owner) }
+            try #require(chmod(book.path, 0o600) == 0)
+            try #require(chmod(dir.path, 0o500) == 0)
+            defer { chmod(dir.path, 0o700) }
+            #expect(throws: Failure.io(EACCES)) { try files.write([4], to: lease, for: owner) }
+            #expect(try Data(contentsOf: book) == Data([3]))
+            try #require(chmod(dir.path, 0o700) == 0)
+            _ = try files.write([4], to: lease, for: owner)
+            #expect(try Data(contentsOf: book) == Data([4]))
+        }
+    }
+
+    @Test func firstSaveDoesNotClobberLateArrival() throws {
+        try scratch { dir in
+            let url = dir.appendingPathComponent("file")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let lease = try files.accept(files.observe(url, for: owner).lease, for: owner)
+            LocalDocumentPath.$interleave.withValue({ step in
+                if step == .beforeRename { // after the last existence check
+                    do { try Data([9]).write(to: url, options: .withoutOverwriting) }
+                    catch { Issue.record(error) }
+                }
+            }) {
+                #expect(throws: Failure.changed) { try files.write([1], to: lease, for: owner) }
+            }
+            #expect(try Data(contentsOf: url) == Data([9]))
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["file"])
+        }
+    }
+
+    @Test func changedWhilePreparingReplacement() throws {
+        try scratch { dir in
+            let url = dir.appendingPathComponent("file")
+            let owner = files.begin()
+            defer { files.end(owner) }
+            try Data([0]).write(to: url)
+            let lease = try files.accept(files.observe(url, for: owner).lease, for: owner)
+            LocalDocumentPath.$interleave.withValue({ step in
+                if step == .prepared {
+                    do { try Data([9]).write(to: url) }
+                    catch { Issue.record(error) }
+                }
+            }) {
+                #expect(throws: Failure.changed) { try files.write([1], to: lease, for: owner) }
+            }
+            #expect(try Data(contentsOf: url) == Data([9]))
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["file"])
+        }
+    }
+
+    @Test func uncertainInstallCannotPromoteOrRetry() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let url = dir.appendingPathComponent("choice")
+            let moved = dir.appendingPathComponent("moved")
+            let owner = files.begin()
+            let other = files.begin()
+            defer { files.end(owner); files.end(other) }
+            try Data([0]).write(to: book)
+            let old = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            let choice = try files.stage(url, for: owner, replacing: old)
+            let candidate = try files.accept(choice.lease, for: owner)
+            LocalDocumentPath.$interleave.withValue({ step in
+                if step == .afterRename { #expect(rename(url.path, moved.path) == 0) }
+            }) {
+                #expect(throws: Failure.uncertain) { try files.write([1], to: candidate, for: owner) }
+            }
+            #expect(throws: Failure.unaccepted) { try files.write([2], to: candidate, for: owner) }
+            #expect(throws: Failure.unaccepted) { try files.promote(candidate, for: owner) }
+            for path in [book, url, moved] {
+                #expect(throws: Failure.owned(owner)) { try files.observe(path, for: other) }
+            }
+            try files.release(candidate, for: owner)
+            _ = try files.write([3], to: old, for: owner)
+            #expect(try Data(contentsOf: moved) == Data([1]))
+            #expect(try Data(contentsOf: book) == Data([3]))
+        }
+    }
+
+    @Test func concurrentOpenAndDuplicateWrite() throws {
+        try scratch { dir in
+            let (book, alias) = try paths(dir)
+            try Data([0]).write(to: book)
+            let registry = LocalDocumentFiles.shared
+            let owners = [registry.begin(), registry.begin()]
+            defer { for owner in owners { registry.end(owner) } }
+            let granted = Mutex<[(Int, LocalDocumentFiles.Lease)]>([])
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                do {
+                    let result = try registry.observe(index == 0 ? book : alias, for: owners[index])
+                    granted.withLock { $0.append((index, result.lease)) }
+                } catch {
+                    #expect(error as? Failure == .owned(owners[1 - index]))
+                }
+            }
+            let winners = granted.withLock { $0 }
+            try #require(winners.count == 1)
+            let (index, observation) = winners[0]
+            let owner = owners[index]
+            let lease = try registry.accept(observation, for: owner)
+            let saved = Mutex<[UInt8]>([])
+            DispatchQueue.concurrentPerform(iterations: 2) { n in
+                let byte = UInt8(n + 1)
+                do {
+                    _ = try registry.write([byte], to: lease, for: owner)
+                    saved.withLock { $0.append(byte) }
+                } catch {
+                    #expect(error as? Failure == .stale)
+                }
+            }
+            let successes = saved.withLock { $0 }
+            #expect(successes.count == 1)
+            #expect(try Data(contentsOf: book) == Data(successes))
+        }
+    }
+
+    @Test func retirementWaitsForPhysicalWrite() throws {
+        try scratch { dir in
+            let book = dir.appendingPathComponent("file")
+            let registry = LocalDocumentFiles.shared
+            let owner = registry.begin()
+            let next = registry.begin()
+            defer { registry.end(owner); registry.end(next) }
+            let lease = try registry.accept(registry.observe(book, for: owner).lease, for: owner)
+            let entered = DispatchSemaphore(value: 0)
+            let retiring = DispatchSemaphore(value: 0)
+            let retired = DispatchSemaphore(value: 0)
+            let proceed = DispatchSemaphore(value: 0)
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                defer { done.signal() }
+                LocalDocumentPath.$interleave.withValue({ step in
+                    if step == .beforeRename {
+                        entered.signal()
+                        #expect(proceed.wait(timeout: .now() + 10) == .success)
+                    }
+                }) {
+                    do { _ = try registry.write([1], to: lease, for: owner) }
+                    catch { Issue.record(error) }
+                }
+            }
+            try #require(entered.wait(timeout: .now() + 10) == .success)
+            DispatchQueue.global().async {
+                retiring.signal()
+                registry.end(owner)
+                retired.signal()
+            }
+            #expect(retiring.wait(timeout: .now() + 10) == .success)
+            #expect(retired.wait(timeout: .now() + 0.05) == .timedOut)
+            proceed.signal()
+            try #require(done.wait(timeout: .now() + 10) == .success)
+            try #require(retired.wait(timeout: .now() + 10) == .success)
+            #expect(try registry.observe(book, for: next).bytes == [1])
+            #expect(throws: Failure.stale) { try registry.write([2], to: lease, for: owner) }
+        }
+    }
 }
