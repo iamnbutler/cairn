@@ -437,6 +437,30 @@ in cairn_examples' `make check`, against the released Cairn.
   `NSSound` is used on the main thread. `writeFile`'s atomicity is Foundation's
   `Data.write(options: .atomic)` on one volume.
 
+### Document saves
+
+[`Cairn.DocumentSave`](../lean/Cairn/DocumentSave.lean) proves which revision an app may
+acknowledge. `canClose` means the current revision is acknowledged and no write is pending.
+Interpreting this as saved content relies on the following contract.
+
+- Keep one writer per file, including aliases, with a stable path, a correct clean baseline
+  and a faithful encoder. Thread the returned state through every step. Undo and redo pass
+  content to `edit`, never an old state. Exclude external changes and unfinished writes
+  from earlier sessions. Dropping their replies alone cannot stop those writes.
+- Allocate increasing request ids across all documents and other requests in this app
+  session. The ticket is the actual request id. The component checks its own lower bound
+  and the wire's u32 limit. At exhaustion it emits nothing and stays dirty. The app must
+  still fit the path, bytes and enclosing frame ([frame.md](frame.md#what-fits)).
+- Dispatch each returned `writeFile` once, without cancellation. Route `Msg.reply` with its
+  original id. Under ^911 and ^914 the host answers only for that request, after the write
+  finishes. A `done` means the supplied bytes replaced the file atomically. A `failed`
+  releases the slot without acknowledging anything. No earlier write may still take effect
+  after its answer. Progress requires delivery of a terminal reply. Until then even a
+  repeated Save sends nothing. After failure or an intervening edit, Save again explicitly.
+
+This covers the host's report of replacement. It provides no guarantee of survival across
+a crash or power loss.
+
 ## Yap's host effects (workstream T)
 
 See [effects.md](effects.md), "Yap's host effects". As for workstream Q's effects, Lean decides

@@ -13,6 +13,7 @@ public import Cairn.Surface
 public import Cairn.App
 public import Cairn.VList
 public import Cairn.Optimistic
+public import Cairn.DocumentSave
 public import Cairn.Claims.Move
 public import Cairn.Claims.Machine
 public import Cairn.Claims.Core
