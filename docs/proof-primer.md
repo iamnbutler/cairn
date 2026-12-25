@@ -79,13 +79,19 @@ Omit the clause and Cairn tries bounded unfolding and instance search. On failur
 as for the unbounded existential in `proofOnly`, the proof stands without a `check`.
 
 ```sh
-lake exe fuzz Claims --seed 0 --iterations 1 --steps 3 --out build/primer
+lake exe fuzz Claims --seed 0 --iterations 1 --steps 3 -v --out build/primer
 cat build/primer/Claims.json
 ```
 
-Under `claims`, expect `^3` “not runnable” and `^4` passing four checks (initial state
-plus three steps). That's [executable evidence](fuzz.md) for one model run. The file
-also proves `positive.check s = true ↔ positive.holds s` for every state.
+Compare the verbose trace with `claims` in the JSON.
+
+- `^1` says “not run” even though the trace shows three presses. Model mode sends
+  actions straight to `update` and runs no move-specific checks here.
+- `^3` says “not runnable” because search found no decision procedure.
+- `^4` passes four checks (initial state plus three steps).
+
+That's [executable evidence](fuzz.md) for one model run. The file also proves
+`positive.check s = true ↔ positive.holds s` for every state.
 
 ## 5. Preserve ids
 
@@ -94,5 +100,5 @@ Keep scoped ids across proof edits. Give changed meanings fresh ids and retire
 obsolete claims. Never reuse ids or hand-edit `claims.lock`. Review hash warnings
 and use the owning package's [ledger tool](claims.md#the-ledger).
 
-From the lane root, `make check` includes `make fuzz-scope` and both the framework
-and fixture ledger checks.
+From the lane root, `make fuzz-scope` audits the example and checks this walkthrough.
+`make check` also runs lint, kernel replay and both framework and fixture ledger checks.

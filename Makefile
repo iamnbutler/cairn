@@ -38,11 +38,15 @@ ledger: lean
 # Linux (bubblewrap); on macOS we run unsandboxed, which is fine for our own code.
 kernel: lean
 	cd lean && lake check --inadvisably-no-sandbox
+	cd $(FUZZ_SCOPE) && lake check --inadvisably-no-sandbox
 
 # Constructs that bypass the kernel or swap in unchecked code (research/lean/), and import cycles
 # between directories of lean/ (docs/packages-and-std.md, "The graph").
 lint:
-	@! grep -rnE 'implemented_by|skipKernelTC|native_decide|bv_decide|^\s*axiom ' lean/Cairn $(FIXTURE)/lean/Fixture $(FIXTURE)/lean/*.lean \
+	@! grep -rnE 'implemented_by|skipKernelTC|native_decide|bv_decide|^\s*axiom ' \
+	  lean/Cairn $(FIXTURE)/lean/Fixture $(FIXTURE)/lean/*.lean \
+	  $(FUZZ_SCOPE)/*.lean $(FUZZ_SCOPE)/App $(FUZZ_SCOPE)/Clash \
+	  test/fuzz-scope/dep/*.lean test/fuzz-scope/dep/Dep \
 	  || (echo "lint: forbidden construct (see AGENTS.md, Lean rules)"; exit 1)
 	@bun tools/lint/dircycles.ts lean
 
@@ -297,9 +301,12 @@ fuzz-quick: lean cairn-tool
 # dependency each with a machine in a module ending in `Claims`. The app lists only its own,
 # `Claims`; `--deps` adds the dependency's as `fuzzdep/Claims`; building `Clash` checks that two
 # of the app's own machines with one name are a compile error. Both are fuzzed briefly.
+# The primer uses App.Claims. The audit needs a root per namespace, even for imports.
 FUZZ_SCOPE = test/fuzz-scope/app
 fuzz-scope: lean
 	cd $(FUZZ_SCOPE) && lake build -q && lake build -q fuzz
+	cd $(FUZZ_SCOPE) && lake exe audit App.Claims Dep.Claims Clash.Claims
+	python3 test/fuzz-scope/primer.py
 	test "$$($(FUZZ_SCOPE)/.lake/build/bin/fuzz --list)" = "$$(printf 'Claims\tApp.Claims')"
 	test "$$($(FUZZ_SCOPE)/.lake/build/bin/fuzz --list --deps)" = "$$(printf 'Claims\tApp.Claims\nfuzzdep/Claims\tDep.Claims')"
 	cd $(FUZZ_SCOPE) && for t in Claims fuzzdep/Claims; do .lake/build/bin/fuzz $$t --iterations 20 --steps 10 --out build/fuzz > /dev/null || exit 1; done

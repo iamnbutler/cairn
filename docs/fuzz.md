@@ -451,9 +451,9 @@ Nothing the fuzzer prints holds what was typed into a secure field: its `insert`
 shrunk sequences, flows and `build/fuzz/<App>.json`. Shrinking replays the real text, so a
 printed flow's witness has bullets where the text was.
 
-Moves' `post`s and the invariants are proved, so checks 1 and 2 at the model level should never
-fail; they are cheap and guard the machinery. Presence and pressability are proved per app and
-per state, if at all, so that is where the fuzzer earns its keep.
+In model mode the fuzzer sends actions straight to `machine.update` and checks runnable
+invariants. The performed, presence and pressability checks need an `App`. A move's
+`sound` proof establishes its `post` independently of these runtime checks.
 
 ## Seeds and replay
 
@@ -524,9 +524,11 @@ still unanswered when sequences ended; with a server, `served` (requests it hand
 checks.
 
 `mode` is `runtime` (through `Runtime.step` and the view) or `model` (no `App`: actions into
-`machine.update`). `pass` is `true`, `false`, or `null` with a `note`: `not run` (no step
-exercised it), `not runnable: no Decidable instance`, `n/a` (flows, places, assumptions), or
-`retired`. The run exits 1 if any sequence failed.
+`machine.update`). `pass` is `true`, `false`, or `null` with a `note`. `not run` means no
+check ran for that claim. A move can say this even when the
+[model trace](proof-primer.md#4-verify-a-runnable-invariant) shows a press.
+Other notes include `not runnable: no Decidable instance`, `n/a` (flows,
+places, assumptions) and `retired`. The run exits 1 if any sequence failed.
 
 **Sequence JSON** is meant for J's conformance driver to replay a fuzz sequence on the real app:
 
