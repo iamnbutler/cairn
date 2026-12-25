@@ -14,8 +14,7 @@ public struct Published: Sendable {
 }
 
 /// Owns the app on a thread of its own (the Lean thread). Other threads only enqueue events and
-/// read the latest published frame; nothing here ever waits on Lean except `wait(through:)`,
-/// which is for tests.
+/// read the latest published frame. Only the two explicit waits block on Lean.
 ///
 /// The Lean thread loops: wait for events (or the frame's `wake` deadline), take the whole
 /// queue, put the time in front of it (`Event.clock`, docs/effects.md), encode it, `step`,
@@ -36,8 +35,10 @@ public final class Engine: @unchecked Sendable {
     private var latestPublished: Published?
     private var effects: [Effect] = []
     private var unpresented: [(version: Int, time: Double)] = []
-    private var running = false
-    private var stopping = false
+    private enum Phase { case ready, running, stopping, stopped }
+    private var phase = Phase.ready
+    private var terminalFailure: SessionFailure?
+    private var accepting: Bool { phase == .ready || phase == .running }
     /// A pending `restart`: the size and scale to start at, and the sequence number it takes.
     private var restartRequest: (size: Size, scalePercent: UInt32, seq: UInt64)?
 
@@ -89,8 +90,8 @@ public final class Engine: @unchecked Sendable {
 
     public func start() {
         cond.lock()
-        guard !running else { cond.unlock(); return }
-        running = true
+        guard phase == .ready else { cond.unlock(); return }
+        phase = .running
         cond.unlock()
         let t = Thread { [self] in run() }
         t.name = "cairn.lean"
@@ -99,13 +100,40 @@ public final class Engine: @unchecked Sendable {
         t.start()
     }
 
-    /// Asks the Lean thread to finish after its current batch.
+    /// Asynchronous and final. An already committed publication may finish delivery.
     public func stop() {
         cond.lock()
-        scheduleWake(nil)
-        stopping = true
-        cond.broadcast()
+        if accepting { endSession() }
         cond.unlock()
+    }
+
+    /// Called with cond locked. Wake readers before any potentially blocking cleanup.
+    private func endSession() {
+        phase = phase == .ready ? .stopped : .stopping
+        scheduleWake(nil)
+        wakeDue = false
+        queue.removeAll()
+        restartRequest = nil
+        effects.removeAll()
+        cond.broadcast()
+    }
+
+    /// The first failed operation, retained after cleanup. A normal stop leaves this nil.
+    public var failure: SessionFailure? {
+        cond.lock()
+        defer { cond.unlock() }
+        return terminalFailure
+    }
+
+    /// Wait for owner-thread close and World reset. For tests and tools, never the Lean thread.
+    public func waitUntilStopped(timeout: Double = 5) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        cond.lock()
+        defer { cond.unlock() }
+        while phase != .stopped {
+            if !cond.wait(until: deadline) { return phase == .stopped }
+        }
+        return true
     }
 
     /// Enqueues events and returns the sequence number of the last one (or of the last event
@@ -115,10 +143,12 @@ public final class Engine: @unchecked Sendable {
         if Self.logEvents { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
+        guard accepting || events.isEmpty else { return nextSeq }
         for e in events {
             let seq = nextSeq
             nextSeq += 1
-            if var last = queue.last, let merged = Self.coalesce(last.event, e) {
+            if var last = queue.last, last.seq > (restartRequest?.seq ?? 0),
+               let merged = Self.coalesce(last.event, e) {
                 last.event = merged
                 last.seq = seq
                 queue[queue.count - 1] = last  // keeps the older time: latency counts from it
@@ -149,6 +179,7 @@ public final class Engine: @unchecked Sendable {
     public func restart(size: Size, scalePercent: UInt32) -> UInt64 {
         cond.lock()
         defer { cond.unlock() }
+        guard accepting else { return nextSeq }
         let seq = nextSeq
         nextSeq += 1
         restartRequest = (size, scalePercent, seq)
@@ -163,7 +194,8 @@ public final class Engine: @unchecked Sendable {
         return latestPublished
     }
 
-    /// The highest sequence number handed out so far.
+    /// The highest accepted sequence. After stop or failure, nonempty sends and
+    /// restarts return lastSeq + 1 without queuing or advancing it.
     public var lastSeq: UInt64 {
         cond.lock()
         defer { cond.unlock() }
@@ -185,7 +217,7 @@ public final class Engine: @unchecked Sendable {
         cond.lock()
         defer { cond.unlock() }
         while (latestPublished?.throughSeq ?? 0) < seq || latestPublished == nil {
-            if !cond.wait(until: deadline) { return nil }
+            guard accepting, cond.wait(until: deadline) else { return nil }
         }
         return latestPublished
     }
@@ -219,16 +251,16 @@ public final class Engine: @unchecked Sendable {
         sendsClock && !held ? [.clock(HostClock.now())] + events : events
     }
 
-    private var isClockHeld: Bool {
+    private var shouldBoot: Bool {
         cond.lock()
         defer { cond.unlock() }
-        return clockHeld
+        return phase == .running && sendsClock && !clockHeld
     }
 
     /// Waits for input, a restart or a stop, or the wake deadline (then returns with nothing
     /// queued). Called with `cond` locked.
     private func waitForInput() {
-        while queue.isEmpty && !stopping && restartRequest == nil && !wakeDue { cond.wait() }
+        while queue.isEmpty && phase == .running && restartRequest == nil && !wakeDue { cond.wait() }
         wakeDue = false
     }
 
@@ -259,20 +291,36 @@ public final class Engine: @unchecked Sendable {
 
     private func run() {
         let core = makeCore()
+        do {
+            try drive(core)
+        } catch {
+            let failure = error as? SessionFailure ?? .frame
+            cond.lock()
+            terminalFailure = failure
+            endSession()
+            cond.unlock()
+            FileHandle.standardError.write(Data("cairn: session failed (\(failure))\n".utf8))
+        }
+        core.close()
+        // Replies call send under World's lock. Never hold cond across reset.
+        world.reset()
+        cond.lock()
+        phase = .stopped
+        cond.broadcast()
+        cond.unlock()
+    }
+
+    private func drive(_ core: AppCore) throws {
         core.start(size: initialSize, scalePercent: initialScale)
-        publish(core, throughSeq: 0, inputTime: nil, stepMs: 0)
-        if sendsClock {  // the first clock: the app hears the time and runs its init effects
-            core.step(timed([], held: isClockHeld))
-            publish(core, throughSeq: 0, inputTime: nil, stepMs: 0)
+        try publish(core, throughSeq: 0, inputTime: nil, stepMs: 0)
+        if shouldBoot {  // the app hears the time and runs its init effects
+            core.step([.clock(HostClock.now())])
+            try publish(core, throughSeq: 0, inputTime: nil, stepMs: 0)
         }
         while true {
             cond.lock()
             waitForInput()
-            if stopping {
-                cond.unlock()
-                world.reset()  // the app's subscriptions stop with it; late answers are dropped
-                break
-            }
+            guard phase == .running else { cond.unlock(); return }
             let batch = queue
             queue.removeAll(keepingCapacity: true)
             let restart = restartRequest
@@ -286,12 +334,21 @@ public final class Engine: @unchecked Sendable {
             if let r = restart {
                 // Events sent before the restart run first; those sent after it run on the new state.
                 let before = batch.filter { $0.seq < r.seq }, after = batch.filter { $0.seq > r.seq }
-                if !before.isEmpty { core.step(timed(before.map(\.event), held: held)) }
+                // Validate even the intermediate frames. Otherwise start can erase a failed
+                // step, or a step can run against an unreadable initial state.
+                if !before.isEmpty {
+                    core.step(timed(before.map(\.event), held: held))
+                    _ = try core.frame()
+                }
+                core.close()
                 world.reset()
                 core.start(size: r.size, scalePercent: r.scalePercent)
                 // Held, the app boots on the driver's first clock, as the model does: no empty batch.
-                if !(held && after.isEmpty) { core.step(timed(after.map(\.event), held: held)) }
-                publish(core, throughSeq: after.last?.seq ?? r.seq, inputTime: nil, stepMs: 0)
+                if !(held && after.isEmpty) {
+                    _ = try core.frame()
+                    core.step(timed(after.map(\.event), held: held))
+                }
+                try publish(core, throughSeq: after.last?.seq ?? r.seq, inputTime: nil, stepMs: 0)
                 continue
             }
 
@@ -300,24 +357,18 @@ public final class Engine: @unchecked Sendable {
             let stepMs = (hostNow() - t0) * 1000
             if batch.isEmpty {
                 // A timer's deadline: only the clock.
-                publish(core, throughSeq: lastThrough, inputTime: nil, stepMs: stepMs)
+                try publish(core, throughSeq: lastThrough, inputTime: nil, stepMs: stepMs)
             } else {
-                publish(core, throughSeq: batch.last!.seq, inputTime: batch.map(\.time).min(), stepMs: stepMs)
+                try publish(core, throughSeq: batch.last!.seq, inputTime: batch.map(\.time).min(), stepMs: stepMs)
             }
         }
     }
 
     private var version = 0
 
-    private func publish(_ core: AppCore, throughSeq: UInt64, inputTime: Double?, stepMs: Double) {
+    private func publish(_ core: AppCore, throughSeq: UInt64, inputTime: Double?, stepMs: Double) throws {
         let t0 = hostNow()
-        let frame: Frame
-        do {
-            frame = try core.frame()
-        } catch {
-            FileHandle.standardError.write("cairn: undecodable frame (\(error)); keeping the last one\n".data(using: .utf8)!)
-            return
-        }
+        let frame = try core.frame()
         let t1 = hostNow()
         stats.record(.lean, ms: stepMs + (t1 - t0) * 1000)
         if let inputTime { stats.record(.inputToFrame, ms: (t1 - inputTime) * 1000) }
@@ -325,6 +376,7 @@ public final class Engine: @unchecked Sendable {
         let p = Published(frame: frame, version: version, throughSeq: throughSeq, inputTime: inputTime)
         world.drawing(frame)
         cond.lock()
+        guard phase == .running else { cond.unlock(); return }
         latestPublished = p
         through = throughSeq
         scheduleWake(clockHeld ? nil : frame.wake)

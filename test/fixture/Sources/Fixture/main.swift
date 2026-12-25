@@ -310,6 +310,8 @@ enum SelfTest {
         if label("Couldn't like post 3: the server said 403") == nil { fail("missing refusal for post 3") }
 
         engine.stop()
+        guard engine.waitUntilStopped() else { fail("Engine shutdown timed out") }
+        checkEngineSessions(fixture, size: size)
         print("selftest: PASS (Fixture: focus, type, Enter, Add, toggle, delete, timer, Tab, AX, paint, secure field, virtual list, scrollTo, kept offset, badge, announce, Like AXPress and refusal)")
     }
 }

@@ -12,23 +12,34 @@ private final class FaultCore: AppCore {
     let reading = DispatchSemaphore(value: 0)
     let resume = DispatchSemaphore(value: 0)
     let input = Inbox()
-    private var reads = 0
+    private let failAt: Int
+    private var owner: pthread_t?
+    private(set) var reads = 0
+    private(set) var closes = 0
+    private(set) var wrongThread = false
 
-    func start(size: Size, scalePercent: UInt32) {}
+    init(failAt: Int = 2) { self.failAt = failAt }
+
+    func start(size: Size, scalePercent: UInt32) { owner = pthread_self() }
+    func close() {
+        if owner != pthread_self() { wrongThread = true }
+        owner = nil
+        closes += 1
+    }
+
     func step(_ events: [Event]) { input.add(events) }
     func frame() throws -> Frame {
         reads += 1
-        switch reads {
-        case 1:
-            return Frame(size: size, draws: [], effects: [.beep, .request(id: 0, .readFile(path: "held"))],
-                         subs: [.start(id: 7, .every(ms: 60_000))], wake: HostClock.monoMs() + 60_000)
-        case 2:
+        if reads == failAt {
             reading.signal()
             #expect(resume.wait(timeout: .now() + 5) == .success)
             return try Frame(bytes: [])
-        default:
-            return Frame(size: size, draws: [], effects: [.request(id: 1, .writeFile(path: "next", data: [1]))])
         }
+        if reads == 1 {
+            return Frame(size: size, draws: [], effects: [.beep, .request(id: 0, .readFile(path: "held"))],
+                         subs: [.start(id: 7, .globalKey(code: 1, modifier: nil))], wake: HostClock.monoMs() + 60_000)
+        }
+        return Frame(size: size, draws: [], effects: [.request(id: 1, .writeFile(path: "next", data: [1]))])
     }
 }
 
@@ -38,13 +49,25 @@ private final class FaultCore: AppCore {
         let held = DispatchSemaphore(value: 0)
         let reply = Mutex<(@Sendable (Reply) -> Void)?>(nil)
         let wrote = DispatchSemaphore(value: 0)
+        // Block reset inside subscription teardown. Waiters must already be free to return.
+        let resetting = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        var devices = Devices.inert
+        devices.keys = KeySource(trusted: { true }) { _ in
+            return {
+                resetting.signal()
+                #expect(finish.wait(timeout: .now() + 5) == .success)
+            }
+        }
         let world = World(handlers: Handlers(table: [
             0: { _, answer in reply.withLock { $0 = answer }; held.signal() },
             1: { _, _ in wrote.signal() },
-        ]), devices: .inert)
+        ]), devices: devices)
         let engine = Engine(size: size, scalePercent: 200, world: world, clock: false) { core }
+        let published = Mutex<[Int]>([])
+        engine.onPublish = { p in published.withLock { $0.append(p.version) } }
         engine.start()
-        defer { engine.stop() }
+        defer { finish.signal(); engine.stop() }
         try #require(engine.wait(through: 0)?.version == 1)
         try #require(held.wait(timeout: .now() + 3) == .success)
         let bad = engine.send([.pointerExit])
@@ -52,15 +75,92 @@ private final class FaultCore: AppCore {
         #expect(world.running == [7])
         #expect(world.unanswered == [0])
         let next = engine.send([.key(.tab, Mods())])
+        let waiters = DispatchGroup()
+        let waiting = DispatchSemaphore(value: 0)
+        let successes = Mutex<[UInt64]>([])
+        for seq in [bad, next] {
+            DispatchQueue.global().async(group: waiters) {
+                waiting.signal()
+                if engine.wait(through: seq, timeout: 10) != nil { successes.withLock { $0.append(seq) } }
+            }
+            try #require(waiting.wait(timeout: .now() + 3) == .success)
+        }
         core.resume.signal()
-        #expect(engine.wait(through: bad) == nil)
-        #expect(engine.wait(through: next) == nil)
-        #expect(core.input.all == [.pointerExit])
-        #expect(wrote.wait(timeout: .now() + 0.1) == .timedOut)
+        try #require(resetting.wait(timeout: .now() + 3) == .success)
+        try #require(waiters.wait(timeout: .now() + 2) == .success)
+        #expect(successes.withLock { $0.isEmpty })
+        #expect(engine.failure == .frame)
+        #expect(!engine.waitUntilStopped(timeout: 0))
+        finish.signal()
+        try #require(engine.waitUntilStopped())
+        #expect(engine.latest?.throughSeq == 0)
+        #expect(engine.wait(through: 0)?.version == 1)
+        #expect(published.withLock { $0 } == [1])
         #expect(engine.takeEffects().isEmpty)
         #expect(world.running.isEmpty)
         #expect(world.unanswered.isEmpty)
         reply.withLock { $0?(.bytes([])) }
+
+        engine.start()
+        let rejected = engine.send([.pointerExit])
+        let restart = engine.restart(size: size, scalePercent: 200)
         #expect(engine.lastSeq == next)
+        #expect(rejected > next && restart > next)
+        #expect(engine.wait(through: rejected) == nil)
+        #expect(engine.wait(through: restart) == nil)
+        #expect(core.input.all == [.pointerExit])
+        #expect(core.reads == 2 && core.closes == 1 && !core.wrongThread)
+        #expect(wrote.wait(timeout: .now() + 0.1) == .timedOut)
+    }
+
+    @Test func failedInitialFrameSkipsBootAndInput() throws {
+        let core = FaultCore(failAt: 1)
+        let engine = Engine(size: size, scalePercent: 200) { core }
+        let seq = engine.send([.pointerExit])
+        core.resume.signal()
+        engine.start()
+        defer { engine.stop() }
+        try #require(engine.waitUntilStopped())
+        #expect(engine.failure == .frame)
+        #expect(engine.wait(through: 0) == nil)
+        #expect(engine.wait(through: seq) == nil)
+        #expect(engine.latest == nil && core.input.all.isEmpty)
+        #expect(core.reads == 1 && core.closes == 1 && !core.wrongThread)
+    }
+
+    @Test func failedRestartSkipsFollowingBatch() throws {
+        let core = FaultCore()
+        let world = World(devices: .inert)
+        world.holdRequests()
+        let engine = Engine(size: size, scalePercent: 200, world: world, clock: false) { core }
+        let restart = engine.restart(size: size, scalePercent: 200)
+        let next = engine.send([.pointerExit])
+        core.resume.signal()
+        engine.start()
+        defer { engine.stop() }
+        try #require(engine.waitUntilStopped())
+        #expect(engine.failure == .frame)
+        #expect(engine.wait(through: restart) == nil)
+        #expect(engine.wait(through: next) == nil)
+        #expect(core.input.all.isEmpty)
+        #expect(core.reads == 2 && core.closes == 2 && !core.wrongThread)
+    }
+
+    @Test func normalStopIsFinal() throws {
+        let core = FaultCore()
+        let world = World(devices: .inert)
+        world.holdRequests()
+        let engine = Engine(size: size, scalePercent: 200, world: world) { core }
+        engine.onPublish = { [weak engine] _ in engine?.stop() }
+        engine.start()
+        try #require(engine.waitUntilStopped())
+        engine.stop()
+        #expect(engine.failure == nil)
+        #expect(engine.wait(through: 0)?.version == 1)
+        let seq = engine.send([.pointerExit])
+        #expect(seq > 0 && engine.wait(through: seq) == nil)
+        #expect(core.input.all.isEmpty)
+        #expect(core.reads == 1 && core.closes == 1 && !core.wrongThread)
+        #expect(world.running.isEmpty)
     }
 }

@@ -16,13 +16,19 @@ public struct FrameV1Codec: BoundaryCodec {
     public func decodeFrame(_ bytes: UnsafeRawBufferPointer) throws -> Frame { try Frame(decoding: bytes) }
 }
 
-/// What the host runs. Every call happens on the Lean thread, in order: `start` once, then any
-/// number of `step` and `frame`.
+/// Engine runs each session on its Lean thread. It reads a frame after start and each
+/// step, then closes on the same thread before restarting or exiting.
 public protocol AppCore: AnyObject {
     /// Create the state for a window of `size` logical points at backing scale `scalePercent`.
     func start(size: Size, scalePercent: UInt32)
     func step(_ events: [Event])
     func frame() throws -> Frame
+    func close()
+}
+
+extension AppCore {
+    /// Cores without thread-bound resources need no cleanup.
+    public func close() {}
 }
 
 /// A Lean app: its module initializer and its three exports. Every Lean argument is owned
@@ -75,8 +81,11 @@ public enum LeanRuntime {
     }
 }
 
-private struct SessionError: Error {
-    let status: cairn_status
+/// The operation that ended a session. A failed read includes rejection by the decoder.
+public enum SessionFailure: Error, Equatable, Sendable {
+    case open(cairn_status)
+    case step(cairn_status)
+    case frame
 }
 
 /// An AppCore on the Lean thread. C owns the session. The adapters below
@@ -85,7 +94,7 @@ public final class LeanCore: AppCore {
     private let app: LeanApp
     private var session: OpaquePointer?
     // AppCore.start and step don't throw. Report a failure on the next frame.
-    private var status = CAIRN_OK
+    private var failure: SessionFailure?
 
     public init(_ app: LeanApp) { self.app = app }
 
@@ -100,15 +109,17 @@ public final class LeanCore: AppCore {
             init: { LeanCore.exports($0).initialize($1, $2, $3) },
             step: { LeanCore.exports($0).step($1!, $2!) },
             frame: { LeanCore.exports($0).frame($1!) })
-        status = cairn_session_open(UInt32(CAIRN_SESSION_ABI), &table, exitOnPanic,
-                                    UInt32(max(0, size.w)), UInt32(max(0, size.h)), scalePercent, &session)
+        let status = cairn_session_open(UInt32(CAIRN_SESSION_ABI), &table, exitOnPanic,
+                                        UInt32(max(0, size.w)), UInt32(max(0, size.h)), scalePercent, &session)
+        if status != CAIRN_OK { failure = .open(status) }
     }
 
     public func step(_ events: [Event]) {
-        guard let session, status == CAIRN_OK else { return }
-        status = app.codec.encode(events).withUnsafeBufferPointer {
+        guard let session, failure == nil else { return }
+        let status = app.codec.encode(events).withUnsafeBufferPointer {
             cairn_session_step(session, $0.baseAddress, $0.count)
         }
+        if status != CAIRN_OK { failure = .step(status) }
     }
 
     private struct Read {
@@ -117,10 +128,10 @@ public final class LeanCore: AppCore {
     }
 
     public func frame() throws -> Frame {
-        guard status == CAIRN_OK else { throw SessionError(status: status) }
+        if let failure { throw failure }
         guard let session else { throw CodecError.noState }
         var read = Read(codec: app.codec)
-        status = withUnsafeMutablePointer(to: &read) { pointer in
+        let status = withUnsafeMutablePointer(to: &read) { pointer in
             cairn_session_frame(session, { context, bytes, count in
                 let read = context!.assumingMemoryBound(to: Read.self)
                 let raw = UnsafeRawBufferPointer(start: bytes, count: count)
@@ -133,7 +144,9 @@ public final class LeanCore: AppCore {
                 }
             }, pointer)
         }
-        guard let result = read.result else { throw SessionError(status: status) }
+        if status != CAIRN_OK { failure = .frame }
+        // Direct callers still get the decoder's specific error on the rejecting read.
+        guard let result = read.result else { throw SessionFailure.frame }
         return try result.get()
     }
 
@@ -149,7 +162,7 @@ public final class LeanCore: AppCore {
             precondition(result == CAIRN_OK, "Close the session on its Lean thread")
             self.session = nil
         }
-        status = CAIRN_OK
+        failure = nil
     }
 
     deinit { close() }
