@@ -59,7 +59,12 @@ extension HostView: @preconcurrency NSTextInputClient {
 
     public override func doCommand(by selector: Selector) {
         let name = NSStringFromSelector(selector)
-        if let e = KeyMapping.command(name) {
+        // AppKit can send insertNewline: for both Return and Shift-Return.
+        // Preserve Shift only after interpretation chose this command.
+        if name == "insertNewline:", let key = currentKeyEvent,
+           KeyMapping.namedKey(keyCode: key.keyCode) == .enter, key.modifierFlags.contains(.shift) {
+            sendEditing([.key(.enter, Mods(shift: true))], time: inputTime())
+        } else if let e = KeyMapping.command(name) {
             switch e {
             case .copy, .cut: ClipboardCopy.send(e, from: self)
             default: sendEditing([e], time: inputTime())

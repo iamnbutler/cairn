@@ -367,8 +367,10 @@ Counter moved to v1.)
   - Line and paragraph ends are `home`/`finish`; document ends are command plus `home`/`finish`.
   - The `delete*` selectors map to backspace and delete, with option or command for word or
     line deletes.
-  - `insertNewline` maps to `enter`, `insertTab`/`insertBacktab` to tab, and `cancelOperation`
-    to `escape`.
+  - `insertNewline` maps to `enter`. If AppKit issues it while interpreting a
+    shifted Return or keypad Enter, the host preserves Shift. Input methods
+    still get the original key event and other selectors keep their mappings.
+    `insertTab` and `insertBacktab` map to tab and `cancelOperation` to `escape`.
   - `selectAll:`, `copy:`, `cut:`, `undo:` and `redo:` become the edit events.
 - **Clicks from accessibility.** `AXPress`, toggling a checkbox and focusing a text field all
   become clicks at the node's centre. `AXShowMenu` sends a secondary click. Both paths

@@ -305,6 +305,57 @@ enum GridCheck {
             return
         }
 
+        // interpretKeyEvents forwards Return as insertNewline: on macOS,
+        // even when the physical key was shifted. Exercise both key codes.
+        for (code, characters) in [(UInt16(36), "\r"), (UInt16(76), "\u{3}")] {
+            for upwards in [true, false] {
+                let mods: NSEvent.ModifierFlags = upwards ? .shift : []
+                let dest: UInt32 = upwards ? 12 : 28
+                try click(cell(20))
+                type(characters, code, mods)
+                try settle()
+                try selection([dest])
+                try click(cell(20))
+                type("5", 23)
+                type(characters, code, mods)
+                try settle()
+                try selection([dest])
+                try require(try cell(20).value == "5", "Return dropped D3")
+                try menu("^14")
+                try settle()
+                try selection([20])
+                try require(try cell(20).value.isEmpty, "Return Undo")
+                type("-", 27)
+                type(characters, code, mods)
+                try settle()
+                try require(try node(17, 38).label == "D3" && frame.textInput?.text == "-" &&
+                            has("Enter a whole number, such as 125 or -10."), "Return lost invalid draft")
+                type("\u{1b}", 53)
+                try settle()
+                let edge: UInt32 = upwards ? 4 : 124
+                try click(cell(edge))
+                type("7", 26)
+                type(characters, code, mods)
+                try settle()
+                try selection([edge])
+                try require(try cell(edge).value == "7", "Return failed at sheet edge")
+                try menu("^14")
+                try settle()
+                try require(try cell(edge).value.isEmpty, "edge Undo")
+            }
+        }
+        try click(cell(20))
+        view.doCommand(by: NSSelectorFromString("insertNewline:"))
+        try settle()
+        try selection([28])
+        try click(cell(20))
+        view.doCommand(by: NSSelectorFromString("insertLineBreak:"))
+        try settle()
+        try selection([12])
+        try click(cell(2))
+        try settle()
+        print("grid · Return, Shift-Return and keypad Enter through the input client")
+
         // The passive value bar reports the real replacement range without
         // drawing text focus. Edit the populated cell, then re-enter the bar.
         func caretPainted() -> Bool {

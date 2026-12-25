@@ -306,6 +306,24 @@ extension HostViewTextInputTests {
 }
 
 extension HostViewTextInputTests {
+    @Test func preserveShiftOnlyForInterpretedReturn() {
+        let core = EchoFieldCore(), view = make(core)
+        defer { view.shutDown() }
+        for code: UInt16 in [36, 76, 0] {
+            view.currentKeyEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
+                timestamp: hostNow(), windowNumber: 0, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code)
+            view.doCommand(by: NSSelectorFromString("insertNewline:"))
+            view.doCommand(by: NSSelectorFromString("insertNewlineIgnoringFieldEditor:"))
+            view.currentKeyEvent = nil
+            view.doCommand(by: NSSelectorFromString("insertNewline:"))
+            settle(view)
+            #expect(Array(core.events.suffix(3)) == [
+                .key(.enter, Mods(shift: code != 0)), .key(.enter, Mods(option: true)), .key(.enter, Mods())
+            ])
+        }
+    }
+
     @Test func replacementAfterToolbarFreeMenu() throws {
         _ = NSApplication.shared
         for marked in [false, true] {
