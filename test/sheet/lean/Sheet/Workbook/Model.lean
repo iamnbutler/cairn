@@ -1,0 +1,188 @@
+module
+
+public import Sheet.Formula
+
+/-! Durable data only. Names are for people, page ids are for references. The file,
+editor, calculation cache and undo stacks live outside Book. -/
+
+@[expose] public section
+namespace Sheet.Workbook
+
+def maxPages := 16
+def maxNameBytes := 64
+def maxLabelBytes := 128
+def maxSourceBytes := 1024
+def maxPageBytes := 65536
+def maxPasteBytes := maxPageBytes + rowCount * (colCount + 1)
+def maxBookBytes := 262144
+def maxFileBytes := 524288
+def minWidth := 40
+def maxWidth := 640
+
+inductive Error where
+  | invalidInteger | emptyPaste | jagged | overflow | control | tooLarge
+  | invalidName | duplicateName | invalidId | lastPage | invalidIndex
+  | invalidWidth | invalidFreeze | version | corrupt
+deriving BEq, Repr, DecidableEq
+
+def Error.message : Error → String
+  | .invalidInteger => "Whole numbers only. Use mixed paste for text, formulas or empty cells."
+  | .emptyPaste => "No text to paste."
+  | .jagged => "Every row needs the same number of cells."
+  | .overflow => "The selection would extend beyond the sheet."
+  | .control => "Use single-line text without control characters."
+  | .tooLarge => "This exceeds a workbook size limit."
+  | .invalidName => "Enter a nonempty, single-line sheet name."
+  | .duplicateName => "A sheet already has this name."
+  | .invalidId => "Missing or duplicate sheet identifier."
+  | .lastPage => "A workbook needs at least one sheet."
+  | .invalidIndex => "Choose a position within the sheet list."
+  | .invalidWidth => "Column width must be between 40 and 640."
+  | .invalidFreeze => "Leave at least one unfrozen row."
+  | .version => "Unsupported workbook version."
+  | .corrupt => "Incomplete or invalid workbook."
+
+inductive Align where
+  | auto | left | center | right
+deriving BEq, Repr, DecidableEq
+
+inductive Fill where
+  | none | gray | blue | green | yellow | orange | red | purple
+deriving BEq, Repr, DecidableEq
+
+inductive NumberFormat where
+  | general | integer | decimal | currency | percent
+deriving BEq, Repr, DecidableEq
+
+structure Style where
+  align : Align := .auto
+  bold : Bool := false
+  italic : Bool := false
+  fill : Fill := .none
+  format : NumberFormat := .general
+deriving BEq, Repr, DecidableEq
+
+/-- Absent fields leave each destination's own style intact. -/
+structure StylePatch where
+  align : Option Align := none
+  bold : Option Bool := none
+  italic : Option Bool := none
+  fill : Option Fill := none
+  format : Option NumberFormat := none
+deriving BEq, Repr, DecidableEq
+
+def Style.apply (s : Style) (p : StylePatch) : Style :=
+  ⟨p.align.getD s.align, p.bold.getD s.bold, p.italic.getD s.italic,
+   p.fill.getD s.fill, p.format.getD s.format⟩
+
+structure Cell where
+  source : String := ""
+  style : Style := {}
+deriving BEq, Repr, DecidableEq
+
+/-- Same grammar as Sheet.parseInteger, without constructing a big integer. -/
+def isInteger (s : String) := !s.contains '_' && s.isInt
+
+def Cell.isLabel (c : Cell) : Bool :=
+  !c.source.isEmpty && !c.source.startsWith "=" && !isInteger c.source
+
+structure Page where
+  id : Nat := 1
+  name : String := "Sheet 1"
+  selection : Selection := ⟨⟨0, 0⟩, ⟨0, 0⟩⟩
+  cells : Vector (Vector Cell colCount) rowCount := .replicate _ (.replicate _ {})
+  widths : Vector (Option Nat) colCount := .replicate _ none
+  frozenRows : Nat := 0
+deriving BEq, Repr, DecidableEq
+
+def Page.get (p : Page) (atPos : Pos) : Cell := p.cells[atPos.row.val][atPos.col.val]
+
+structure Snapshot where
+  sheets : List Page := [{}]
+  activeId : Nat := 1
+deriving BEq, Repr, DecidableEq
+
+/-- Undo never rewinds the allocator, even across save and reopen. -/
+structure Book extends Snapshot where
+  nextId : Nat := 2
+deriving BEq, Repr, DecidableEq
+
+def Book.find? (b : Book) (id : Nat) := b.sheets.find? (·.id == id)
+
+/-- Total projection. All admitted books have exactly one match. -/
+def Book.active (b : Book) : Page := (b.find? b.activeId).getD {}
+
+def Page.sourceBytes (p : Page) : Nat :=
+  p.cells.foldl (fun n row => row.foldl (fun m c => m + c.source.utf8ByteSize) n) 0
+
+def Page.inputsFit (p : Page) : Bool :=
+  p.sourceBytes ≤ maxPageBytes &&
+  p.cells.all fun row => row.all fun c => c.source.utf8ByteSize ≤ maxSourceBytes
+
+/-- Cache once per source grid. Labels are blank to references and aggregates.
+Even an unchecked page cannot feed oversized integers to the parser. -/
+def Page.recalc (p : Page) : Formula.Results :=
+  if p.inputsFit then Formula.recalc fun pos =>
+    let c := p.get pos
+    if c.isLabel then "" else c.source
+  else ⟨.replicate _ (.replicate _ (.error .limit))⟩
+
+def singleLine (s : String) : Bool :=
+  s.toSlice.all fun c =>
+    let n := c.toNat
+    n ≥ 32 && (n < 127 || n ≥ 160) && n != 0x2028 && n != 0x2029
+
+def Cell.check (c : Cell) : Except Error Unit := do
+  if c.source.utf8ByteSize > maxSourceBytes then throw .tooLarge
+  if !singleLine c.source then throw .control
+  if c.source.utf8ByteSize > maxLabelBytes && c.isLabel then throw .tooLarge
+
+def validWidth : Option Nat → Prop
+  | none => True
+  | some n => minWidth ≤ n ∧ n ≤ maxWidth
+
+instance (w : Option Nat) : Decidable (validWidth w) := by
+  cases w <;> unfold validWidth <;> infer_instance
+
+/-- Finite fields in the durable format. Kept decidable for the encoder and its proof. -/
+abbrev Page.Fits (p : Page) : Prop :=
+  p.id < 4294967296 ∧ p.name.utf8ByteSize ≤ maxNameBytes ∧ p.frozenRows < rowCount ∧
+  (∀ w ∈ p.widths.toList, validWidth w) ∧
+  ∀ row ∈ p.cells.toList, ∀ c ∈ row.toList, c.source.utf8ByteSize ≤ maxSourceBytes
+
+abbrev Book.Fits (b : Book) : Prop :=
+  b.sheets.length ≤ maxPages ∧ b.activeId < 4294967296 ∧ b.nextId < 4294967296 ∧
+  ∀ p ∈ b.sheets, p.Fits
+
+def Page.nameKey (p : Page) := p.name.trimAscii.toString.toLower
+
+def Book.checkContents (b : Book) : Except Error Unit := do
+  if b.sheets.isEmpty then throw .lastPage
+  if b.sheets.any (fun p => p.sourceBytes > maxPageBytes) ||
+      b.sheets.foldl (fun n p => n + p.sourceBytes) 0 > maxBookBytes then throw .tooLarge
+  let ids := b.sheets.map (·.id)
+  if !ids.contains b.activeId || ids.any (fun i => i == 0 || i ≥ b.nextId) ||
+      ids.eraseDups.length != ids.length then throw .invalidId
+  if b.sheets.any (fun p => p.nameKey.isEmpty || !singleLine p.name) then throw .invalidName
+  if (b.sheets.map Page.nameKey).eraseDups.length != b.sheets.length then throw .duplicateName
+  for p in b.sheets do
+    for row in p.cells do
+      for c in row do c.check
+
+/-- Bound aggregate input before inspecting text. Validate a complete candidate before
+publishing any edit, and again on both sides of the storage boundary. -/
+def Book.check (b : Book) : Except Error Unit :=
+  if b.Fits then b.checkContents
+  else if b.sheets.length > maxPages then .error .tooLarge
+  else if b.sheets.any (fun p => p.frozenRows ≥ rowCount) then .error .invalidFreeze
+  else if b.sheets.any (fun p => !p.widths.all (fun w => decide (validWidth w))) then .error .invalidWidth
+  else .error .tooLarge
+
+theorem Book.fits_of_check (b : Book) (ok : b.check = .ok ()) : b.Fits := by
+  unfold check at ok
+  split at ok
+  · assumption
+  · repeat
+      first | contradiction | split at ok
+
+end Sheet.Workbook
