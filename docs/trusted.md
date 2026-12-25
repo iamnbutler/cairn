@@ -381,7 +381,13 @@ See [host.md](host.md) for how each piece works.
     them.
 
   Lean's frame always replaces the copy. Any prediction that disagrees is recorded in
-  `HostView.shadowDivergences` for the conformance driver. **Fuzzed** (^904 `text.shadow`):
+  `HostView.shadowDivergences` for the conformance driver. The default stderr
+  diagnostic includes sequence, field ids, UTF-8 byte lengths, selection and marked
+  ranges only. Legacy views keep both compared fields in the last 100 records and
+  support explicit `CAIRN_LOG_EVENTS` tracing. Document views ignore that tracing
+  flag and omit field text in those records. Ranges refer to the original fields.
+  Live shadow state and IME queries still use the complete focused field.
+  **Fuzzed** (^904 `text.shadow`):
   random input-method sequences against a Lean field app; after each call the copy must be what
   Lean's next frame shows. This found the line-break rule missing (fixed).
 - **Text geometry for the IME.** `firstRect` and `characterIndex(for:)` use

@@ -422,6 +422,16 @@ private extension Windows {
         host.recover("Only a hint", bytes: [120])
         let d = document(7)
         require(d.frame?.binding == nil && d.window.representedURL == nil && d.frame?.edited == true, "recovery bound")
+        d.settle()
+        let marker = "private-marked-sentinel"
+        let tooLong = marker + String(repeating: "x", count: 524288)
+        d.view.setMarkedText(tooLong, selectedRange: NSRange(location: 5, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        d.settle()
+        let record = d.view.shadowDivergences.last
+        require(d.text == "x" && !d.view.hasMarkedText() && record?.expected?.text == "" &&
+                record?.actual?.text == "" && record?.expected?.marked?.count == tooLong.utf8.count &&
+                record?.description.contains(marker) == false, "marked text leaked or failed to reconcile")
         let oversize = String(repeating: "j", count: DocumentLimits.envelope)
         var events = Array(repeating: Event.pointerExit, count: 4300)
         events += [.paste(oversize), .insertText("!")]

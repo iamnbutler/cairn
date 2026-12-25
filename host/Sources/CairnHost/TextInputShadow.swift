@@ -68,8 +68,30 @@ public struct ShadowDivergence: Sendable, CustomStringConvertible {
     public var throughSeq: UInt64
     public var expected: FieldState?
     public var actual: FieldState?
+    // A retained document diagnostic keeps the positions and original
+    // lengths, without retaining the field strings that were compared.
+    fileprivate var summary: String?
+
+    var diagnostic: String {
+        func field(_ value: FieldState?) -> String {
+            guard let value else { return "no field" }
+            let mark = value.marked.map { "\($0.lowerBound)..<\($0.upperBound)" } ?? "none"
+            return "\(value.control.label) bytes=\(value.text.utf8.count) " +
+                "sel=\(value.selection.lowerBound)..<\(value.selection.upperBound) mark=\(mark)"
+        }
+        return summary ?? "through #\(throughSeq) expected \(field(expected)), Lean has \(field(actual))"
+    }
+
+    func withoutText() -> Self {
+        var copy = self
+        copy.summary = diagnostic
+        copy.expected?.text = ""
+        copy.actual?.text = ""
+        return copy
+    }
+
     public var description: String {
-        "through #\(throughSeq): expected \(expected.map(\.description) ?? "no field"), Lean has \(actual.map(\.description) ?? "no field")"
+        summary ?? "through #\(throughSeq): expected \(expected.map(\.description) ?? "no field"), Lean has \(actual.map(\.description) ?? "no field")"
     }
 }
 

@@ -27,7 +27,13 @@ if swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macosx27
     -Xlinker "$app" "$lib" -lc++ -Xlinker -stack_size -Xlinker 0x4000000 -o "$temp/windows"; then
     python3 -c 'import pathlib, subprocess, sys
 root = pathlib.Path(sys.argv[1])
-subprocess.run(["./windows"], cwd=root, check=True, timeout=60)
+import os
+p = subprocess.run(["./windows"], cwd=root, timeout=60, stderr=subprocess.PIPE,
+                   env=dict(os.environ, CAIRN_LOG_EVENTS="1"))
+assert b"private-marked-sentinel" not in p.stderr, "marked text in stderr"
+sys.stderr.buffer.write(p.stderr)
+p.check_returncode()
+assert b"text input shadow diverged through #" in p.stderr and b"^9302 bytes=524312" in p.stderr
 assert (root / "windows.pass").read_text() == "pass", "child exited before completing checks"' "$temp"
 else
     exit 1

@@ -263,3 +263,26 @@ private final class AXClockCore: AppCore, @unchecked Sendable {
         #expect(engine.lastSeq == 3)
     }
 }
+
+extension HostViewTextInputTests {
+    @Test func diagnosticOmitsLegacyFieldContents() throws {
+        let core = EchoFieldCore()
+        let view = make(core)
+        let board = NSPasteboard(name: .init("cairn.input." + UUID().uuidString))
+        view.pasteboard = board
+        defer { view.shutDown(); board.releaseGlobally() }
+        core.ignoreEdits = true
+        let marker = "private-legacy-sentinel"
+        view.setMarkedText(marker, selectedRange: NSRange(location: 3, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(view)
+        let record = try #require(view.shadowDivergences.last)
+        #expect(record.expected?.text.contains(marker) == true)
+        #expect(record.actual?.text == "a😀b")
+        #expect(!record.diagnostic.contains(marker))
+        #expect(!record.diagnostic.contains("a😀b"))
+        #expect(record.diagnostic.contains("mark=3..<26"))
+        #expect(record.diagnostic.contains("sel=6..<6"))
+        #expect(record.diagnostic.contains("^1 bytes=6"))
+    }
+}

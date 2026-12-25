@@ -17,6 +17,8 @@ public final class HostView: NSView {
     /// The focused field as the input system sees it, ahead of Lean by the edits in flight.
     public internal(set) var textShadow = TextInputShadow()
     /// Every time the shadow's prediction disagreed with Lean (most recent last, capped).
+    /// Document diagnostics omit the text of both fields. Selection and
+    /// marked positions refer to the original values.
     public private(set) var shadowDivergences: [ShadowDivergence] = []
     /// Runs before each effect; returning true means it was handled and the host's own handling is
     /// skipped. The debug socket uses it to record effects and keep them off the user's clipboard
@@ -137,9 +139,9 @@ public final class HostView: NSView {
     }
 
     func recordDivergence(_ d: ShadowDivergence) {
-        shadowDivergences.append(d)
+        shadowDivergences.append(engine.isDocument ? d.withoutText() : d)
         if shadowDivergences.count > 100 { shadowDivergences.removeFirst() }
-        FileHandle.standardError.write("cairn: text input shadow diverged \(d)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("cairn: text input shadow diverged \(d.diagnostic)\n".data(using: .utf8)!)
     }
 
     private func point(_ e: NSEvent) -> Point { point(convert(e.locationInWindow, from: nil)) }

@@ -128,7 +128,9 @@ public final class Engine: @unchecked Sendable {
 
     public let stats = LatencyStats()
 
-    /// `CAIRN_LOG_EVENTS=1` logs every event sent to stderr.
+    var isDocument: Bool { document != nil }
+
+    /// Legacy opt-in tracing only. Document events can contain private data.
     static let logEvents = ProcessInfo.processInfo.environment["CAIRN_LOG_EVENTS"] != nil
 
     /// Called on the Lean thread after each publish. Keep it short: hop to another queue.
@@ -240,7 +242,7 @@ public final class Engine: @unchecked Sendable {
     }
 
     private func enqueue(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool = false) -> UInt64 {
-        if Self.logEvents { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
+        if Self.logEvents && !isDocument { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
         return enqueueLocked(events, time: time, fromWorld: fromWorld, entry: entry)
