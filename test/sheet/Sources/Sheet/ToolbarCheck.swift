@@ -19,6 +19,11 @@ enum ToolbarCheck {
 
     static func replay(_ app: LeanApp, _ size: Size) throws {
         let require = SaveCheck.require
+        try require(unsupportedOption(["Sheet"]) == nil &&
+                    unsupportedOption(["Sheet", "-NSDocumentRevisionsDebugMode", "YES", "-psn_0_1"]) == nil &&
+                    unsupportedOption(["Sheet", "-ApplePersistenceIgnoreState", "YES", "--probe"]) == "--probe" &&
+                    unsupportedOption(["Sheet", "--toolbar-chek"]) == "--toolbar-chek",
+                    "unrecognized double-dash option must not open the live app")
         NSApplication.shared.setActivationPolicy(.prohibited)
         let world = World(devices: .inert)
         world.holdRequests()
@@ -45,8 +50,9 @@ enum ToolbarCheck {
         let window = config.makeWindow(view: view, surfaces: surfaces, first: first, persistToolbar: false)
         try require(!window.isVisible && !window.isKeyWindow, "window shown")
         guard let toolbar = window.toolbar else { throw SaveCheck.Failure("no NSToolbar attached to worksheet window") }
+        try require(toolbar.displayMode == .iconOnly, "fresh toolbar mode")
         try require(!toolbar.autosavesConfiguration && toolbar.allowsUserCustomization, "toolbar configuration")
-        try require(window.title == "Bakery sales", "missing document title")
+        try require(window.title == "Untitled", "missing document title")
         var frame = first
         func settle(_ events: [Event] = []) throws {
             guard let p = engine.wait(through: engine.send(events)) else { throw SaveCheck.Failure("frame timeout") }
@@ -135,20 +141,20 @@ enum ToolbarCheck {
                     ["File", "Edit", "View", "Window"], "menu order")
         guard let edit = main.items[2].submenu else { throw SaveCheck.Failure("no Edit") }
         print("installed Edit", edit.items.map { $0.title })
-        try require(edit.items.prefix(7).map(\.title) == ["Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All"],
+        try require(edit.items.prefix(8).map(\.title) == ["Undo", "Redo", "Clear Contents", "", "Cut", "Copy", "Paste", "Select All"],
                     "Edit responder commands")
         try require(edit.items.filter { $0.title == "Undo" || $0.title == "Redo" }.count == 2, "duplicate history")
         let late = edit.addItem(withTitle: "Late command", action: nil, keyEquivalent: "")
-        try require(surfaces.bar?.barCount == 3 && shown("Unsaved changes"), "bootstrap")
-        try enabled(4, "Undo", false)
-        try enabled(5, "Redo", false)
+        try require(surfaces.bar?.barCount == 3 && shown("Not saved"), "bootstrap")
+        try enabled(14, "Undo", false)
+        try enabled(15, "Redo", false)
         try enabled(7, "Save", true)
         try enabled(8, "Reopen", false)
         let emptyHistory = engine.lastSeq
         try key("z", enabled: false)
         try key("Z", enabled: false)
         try require(engine.lastSeq == emptyHistory, "disabled Edit shortcut fell through")
-        let undo = try button(4)
+        let undo = try button(14)
         let save = try button(7)
         func node(_ claim: UInt32, _ key: UInt32 = 0) throws -> AxNode {
             guard let n = frame.ax.first(where: { $0.control == .init(claim: claim, key: key) }) else {
@@ -162,6 +168,7 @@ enum ToolbarCheck {
             try settle([.pointerMove(p), .pointerDown(p, .primary, clicks: 1, Mods()), .pointerUp(p, .primary, Mods())])
         }
         func checkRange(_ open: Bool) throws {
+            try SaveCheck.neutral(frame)
             let cells = frame.ax.filter { $0.control?.claim == 2 }
             let lines = frame.ax.first { $0.control?.claim == 12 }
             try require(cells.count == 128 && cells.filter(\.selected).compactMap { $0.control?.key } == [44, 45, 52, 53]
@@ -169,9 +176,9 @@ enum ToolbarCheck {
                             $0.rect.y >= 0 && $0.rect.x + $0.rect.w <= frame.size.w && $0.rect.y + $0.rect.h <= frame.size.h },
                         "clipped grid or wrong AX range")
             try require(try node(3).label == "Value at D6" && frame.textInput?.text == "145" &&
-                        shown("Pasted D6:E7") && shown("$13,457") && shown("Sum  $480"), "selection and totals")
+                        shown("Pasted D6:E7") && shown("Count  4") && shown("Sum  480"), "selection and totals")
             try require(shown("Inspector") == open && (lines != nil) == open && (!open ||
-                        (lines?.role == .checkbox && shown("$69") && shown("$188") && shown("$480"))),
+                        (lines?.role == .checkbox && shown("69") && shown("188") && shown("480") && shown("Minimum") && shown("Maximum"))),
                         "inspector details or AX")
         }
         guard let viewMenu = main.items[3].submenu else { throw SaveCheck.Failure("no View") }
@@ -230,12 +237,113 @@ enum ToolbarCheck {
                         "range outline, origin or fill")
             try require((pixel(a1.x + a1.w - 1, a1.y + 4) != paper) == lines &&
                         (pixel(a1.x + 4, a1.y + a1.h - 1) != paper) == lines, "gridlines did not change")
+            try require((pixel(d6.x + d6.w - 1, d6.y + 5) != paper) == lines &&
+                        (pixel(d6.x + 5, d6.y + d6.h - 1) != paper) == lines, "rules within selection")
             if scale == 1 {
                 try image.writePNG(to: DemoFile.package.appendingPathComponent("build/toolbar-check/range-1x.png"))
             }
         }
         try enabled(11, "Hide Inspector", true)
+        func paste(_ text: String) throws {
+            board.clearContents()
+            try require(board.setString(text, forType: .string) &&
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: view, from: nil), "private Paste")
+            try settle([.pointerExit])
+        }
+        func blank() throws {
+            try SaveCheck.neutral(frame)
+            try require(frame.ax.filter { $0.control?.claim == 2 }.allSatisfy { $0.value.isEmpty } &&
+                        !shown("Sum") && shown("A") && shown("H") && shown("16") &&
+                        frame.ax.filter(\.selected).map(\.label) == ["A1"], "empty worksheet")
+        }
+        try blank()
         try capture(window, frame, "opening")
+        try resize(minimum)
+        try blank()
+        try capture(window, frame, "blank-minimum")
+        try resize(size)
+        func clearEnabled(_ enabled: Bool) throws {
+            edit.update()
+            guard let clear = edit.item(withTitle: "Clear Contents") else { throw SaveCheck.Failure("Clear Contents") }
+            try require(clear.keyEquivalent.isEmpty && clear.isEnabled == enabled, "Clear Contents validation")
+        }
+        try clearEnabled(false)
+        let nr = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("５", selectedRange: NSRange(location: 1, length: 0), replacementRange: nr)
+        try settle()
+        let mark = frame.textInput?.marked
+        let box = try node(12).rect
+        let at = Point(x: box.x + box.w / 2, y: box.y + box.h / 2)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: kind, location: view.convert(NSPoint(x: CGFloat(at.x), y: CGFloat(at.y)), to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            if kind == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+            try settle()
+            try require(mark != nil && frame.textInput?.marked?.start == mark?.start &&
+                        frame.textInput?.marked?.end == mark?.end && view.hasMarkedText(), "composition lost at \(kind)")
+        }
+        view.insertText("6", replacementRange: nr)
+        try settle()
+        try require(!view.hasMarkedText() && frame.textInput?.text == "6", "commit composition")
+        try click(12)
+        try settle([.key(.tab, Mods(shift: true))])
+        for on in [false, true] {
+            type(" ", code: 49)
+            try settle()
+            try require(try node(12).focused && node(12).checked == on && node(3).value == "6", "checkbox Space")
+        }
+        // Tab selects the field contents. Collapse the selection before appending.
+        try settle([.key(.tab, Mods()), .key(.right, Mods())])
+        let point = Point(x: 895, y: 420)
+        try settle([.pointerDown(point, .primary, clicks: 1, Mods()), .pointerUp(point, .primary, Mods())])
+        type("7", code: 26)
+        try settle()
+        try require(frame.textInput?.text == "67", "typing after inspector background")
+        try settle([.key(.escape, Mods())])
+        try blank()
+        try settle([.pointerDown(point, .primary, clicks: 1, Mods()), .pointerUp(point, .primary, Mods())])
+        try paste("127\t-38\t0\t253\n42\t128\t572\t61\n126807\t592\t-196\t97")
+        try SaveCheck.neutral(frame)
+        try require(shown("Count  12") && shown("Sum  128445") && shown("126807") &&
+                    shown("Pasted A1:D3") && shown("Unsaved changes"), "arbitrary paste")
+        try capture(window, frame, "numbers")
+        try resize(minimum)
+        try require(!shown("######") && shown("126807"), "six-digit values hidden")
+        try capture(window, frame, "numbers-minimum")
+        // A real negative six-digit value and a nine-digit sum fit without
+        // clipping the sign or substituting an overflow marker in the inspector.
+        try paste("-987654\t123456789\n-333333\t0")
+        try require(shown("−987654") && shown("122135802") && shown("123456789") &&
+                    shown("Sum  122135802") && node(2, 2).value == "123456789", "numeric detail hidden")
+        for draw in frame.draws {
+            if case let .text(_, font, _, text) = draw, ["−987654", "122135802", "123456789"].contains(text) {
+                let width = TextSystem.shared.shape(font, text).offsets.last ?? 0
+                let visible = frame.ax.filter { $0.role == .text && $0.label == text }
+                try require(!visible.isEmpty && visible.allSatisfy { $0.rect.w + 1 >= width }, "clipped \(text)")
+            }
+        }
+        try once { try key("z") }
+        try resize(size)
+        let filled = frame.ax.filter { $0.control?.claim == 2 }
+        try clearEnabled(true)
+        try once { try menu("^13") }
+        let empty = frame.ax.filter { $0.control?.claim == 2 }
+        try require(empty.allSatisfy { $0.value.isEmpty } && empty.map(\.selected) == filled.map(\.selected) &&
+                    shown("Count  0") && shown("Sum  0"), "clear selected range")
+        try clearEnabled(false)
+        try SaveCheck.neutral(frame)
+        try capture(window, frame, "cleared")
+        try once { try key("z") }
+        try require(frame.ax.filter { $0.control?.claim == 2 } == filled, "undo clear")
+        try once { try key("Z") }
+        try clearEnabled(false)
+        try click(2, 1)
+        try blank()
+        try paste(SaveCheck.fixture())
+        try click(2, 18)
+        try require(value() == "328", "fixture did not enter the sheet")
+        print("toolbar · marked down/up, keyboard Gridlines, background input, arbitrary paste, Clear Contents and Undo")
         try settle([.insertText("360"), .key(.enter, Mods())])
         try click(2, 44)
         board.clearContents()
@@ -276,7 +384,7 @@ enum ToolbarCheck {
         try require(try node(12).checked == false, "lost display setting")
         try click(12)
         try settle([.pointerExit])
-        for mode in [NSToolbar.DisplayMode.labelOnly, .iconOnly, .iconAndLabel] {
+        for mode in [NSToolbar.DisplayMode.labelOnly, .iconAndLabel, .iconOnly] {
             try cycle(mode, minimumSize: false)
             try cycle(mode, minimumSize: true)
         }
@@ -290,19 +398,27 @@ enum ToolbarCheck {
         try checkRange(true)
         try capture(window, frame, "wide")
         try resize(size)
-        try once { try press(4) }
-        try require(try node(2, 44).value == "93" && shown("$13,263"), "range undo")
-        try once { try press(4) }
-        try require(value() == "328" && shown("$13,231"), "edit undo")
+        try once { try press(14) }
+        try require(try node(2, 44).value == "93" && value() == "360" && shown("Undone · D6"), "range undo")
+        try once { try press(14) }
+        try require(value() == "328" && shown("Undone · B3"), "edit undo")
         print("toolbar · private Paste, AX selection, inspector via toolbar/⌥⌘I/View/AX, gridlines and undo")
         try settle([.paste("511")])
         try require(!undo.refusesFirstResponder, "toolbar refuses keyboard focus")
         print("toolbar · full keyboard access", NSApp.isFullKeyboardAccessEnabled,
               "Undo accepts focus", undo.acceptsFirstResponder, "key view", undo.canBecomeKeyView)
         try capture(window, frame, "edited")
-        try once { try press(4) }
+        try once { try press(14) }
         try require(value() == "328", "toolbar undo")
-        try once { try menu("^5") }
+        // Sheet redo exists. A fresh draft has no field redo to offer.
+        try settle([.insertText("42")])
+        try enabled(15, "Redo", false)
+        try key("Z", enabled: false)
+        try settle([.menuSelect(place: 9, .init(claim: 15)), .redo])
+        try require(value() == "328" && frame.textInput?.text == "42", "sheet redo discarded live draft")
+        try settle([.key(.escape, Mods())])
+        try enabled(15, "Redo", true)
+        try once { try menu("^15") }
         try require(value() == "511", "menu redo")
         try once { try key("z") }
         try require(value() == "328", "key undo")
@@ -310,12 +426,13 @@ enum ToolbarCheck {
         try require(value() == "511", "key redo")
 
         // Draft Undo and Redo use the same slots as worksheet history.
-        guard let heldOverflow = try item(4).menuFormRepresentation,
-              let (history, undoIndex) = surfaces.bar?.find("^4") else {
+        guard let heldOverflow = try item(14).menuFormRepresentation,
+              let (history, undoIndex) = surfaces.bar?.find("^14") else {
             throw SaveCheck.Failure("sheet commands")
         }
         let heldUndo = history.items[undoIndex]
         try settle([.insertText("67")])
+        try clearEnabled(false)
         let draft = frame.textInput
         func element(_ id: String) throws -> NSAccessibilityElement {
             let elements = view.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement } ?? []
@@ -343,14 +460,20 @@ enum ToolbarCheck {
         try require(try element("^12").accessibilityPerformPress(), "fresh AX retry")
         try settle()
         try require(frame.textInput == draft && window.firstResponder === view, "draft focus or selection")
+        window.setContentSize(NSSize(width: 1000, height: 728))
+        let resizing = engine.lastSeq
+        try require(!heldCell.accessibilityPerformPress() && engine.lastSeq == resizing, "AX press during resize")
+        try settle()
+        try require(frame.textInput?.text == "67" && value() == "511", "resize changed draft")
+        try resize(size)
         try capture(window, frame, "draft")
-        try require(try button(4) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")
+        try require(try button(14) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")
         try enabled(7, "Save", false)
         for stale in [heldOverflow, heldUndo] {
             try once { surfaces.bar?.choose(stale) }
             try require(frame.textInput?.text == "67" && value() == "511", "held item retargeted")
         }
-        try once { try press(4) }
+        try once { try press(14) }
         try require(frame.textInput?.text == "511" && value() == "511", "draft undo")
         try once { try key("Z") }
         try require(frame.textInput?.text == "67" && value() == "511", "draft redo")
@@ -359,7 +482,7 @@ enum ToolbarCheck {
         try once { try menu("^10#1") }
         try require(value() == "511" && frame.textInput?.text == "67", "draft menu redo")
         try settle([.key(.escape, Mods())])
-        try require(undo.accessibilityIdentifier() == "^4", "sheet history restored")
+        try require(undo.accessibilityIdentifier() == "^14", "sheet history restored")
         print("toolbar · click, Edit and ⌘Z/⇧⌘Z dispatched once, draft took priority")
 
         // Deliver ⌘S, then press the still-enabled native button before applying
@@ -383,11 +506,11 @@ enum ToolbarCheck {
         try key("r", enabled: false)
         try require(engine.lastSeq == blocked, "disabled shortcut fell through")
         try capture(window, frame, "saving")
-        try once { try press(4) }
+        try once { try press(14) }
         try require(value() == "328" && shown("Saving…"), "pending undo")
         try settle([.reply(id: 1, .done)])
         try require(value() == "328" && shown("Unsaved changes"), "late write")
-        try once { try press(5) }
+        try once { try press(15) }
         try once { try menu("^7") }
         try require(try request(2) == .writeFile(path: DemoFile.name, data: snapshot), "File Save")
         try settle([.reply(id: 2, .failed(.denied, "held"))])
@@ -427,11 +550,11 @@ enum ToolbarCheck {
         let defaults = toolbar.itemIdentifiers
         toolbar.removeItem(at: 1)
         try settle([.paste("42")])
-        try require(toolbar.itemIdentifiers == defaults.filter { $0.rawValue != "^5" }, "restored removed item")
-        toolbar.insertItem(withItemIdentifier: .init("^5"), at: 0)
+        try require(toolbar.itemIdentifiers == defaults.filter { $0.rawValue != "^15" }, "restored removed item")
+        toolbar.insertItem(withItemIdentifier: .init("^15"), at: 0)
         try settle()
         let customized = toolbar.itemIdentifiers
-        try require(customized.first?.rawValue == "^5", "lost customized order")
+        try require(customized.first?.rawValue == "^15", "lost customized order")
         // Disappear for a frame, then reapply the linked app's actual menu.
         surfaces.apply(Frame(surfaces: frame.surfaces.filter { $0.kind != .menuBar }))
         try require(surfaces.bar == nil && main.items[1].submenu === edit &&
@@ -440,13 +563,13 @@ enum ToolbarCheck {
         try require(edit.items.contains(late) && edit.items[0].keyEquivalentModifierMask == .command &&
                     edit.items[1].keyEquivalent == "z" && edit.items[1].keyEquivalentModifierMask == [.command, .shift],
                     "removed extra item or failed to restore stock modifiers")
-        try require(try item(4).isHidden && !undo.isEnabled, "stale toolbar")
+        try require(try item(14).isHidden && !undo.isEnabled, "stale toolbar")
         try settle()
         try require(toolbar.itemIdentifiers == customized && !undo.isHidden && undo.isEnabled,
                     "lost customization on reattach")
-        try once { try press(4) }
+        try once { try press(14) }
         try require(value() == "511", "restored toolbar Undo")
-        try once { try press(5) }
+        try once { try press(15) }
         try require(value() == "42", "customized Redo")
         toolbar.itemIdentifiers = defaults
         try settle()
@@ -477,7 +600,7 @@ enum ToolbarCheck {
         // Deliberately omit the live minimum-size delegate to force overflow.
         window.setContentSize(NSSize(width: 230, height: CGFloat(size.h)))
         try settle()
-        let clippedUndo = try item(4)
+        let clippedUndo = try item(14)
         guard !clippedUndo.isVisible, !clippedUndo.isHidden, let overflow = clippedUndo.menuFormRepresentation,
               overflow.isEnabled && overflow.title == "Undo" else { throw SaveCheck.Failure("overflow") }
         let clipped = NSMenu()
@@ -496,6 +619,13 @@ enum ToolbarCheck {
         // Do not apply frames between paired inputs. The first can be in
         // Lean's queue or already processed when the shortcut arrives.
         try settle([.paste("510"), .paste("511")])
+        type("9", code: 25)
+        try singleKey("z")
+        try singleKey("z")
+        try settle()
+        try require(value() == "510" && frame.textInput?.text == "510", "draft then committed Undo")
+        try once { try key("Z") }
+        try require(value() == "511", "redo after mixed Undo")
         type("6", code: 22)
         try singleKey("z")
         try settle()
@@ -507,8 +637,8 @@ enum ToolbarCheck {
         try require(value() == "511", "fast Redo")
         type("6", code: 22)
         let staleSeq = engine.lastSeq
-        try menu("^4")
-        try press(4)
+        try menu("^14")
+        try press(14)
         _ = undo.accessibilityPerformPress()
         try require(engine.lastSeq == staleSeq + 3, "missing stale menu, button or AX press")
         try settle()
@@ -528,6 +658,13 @@ enum ToolbarCheck {
         try require(value() == "6", "fast Save wrote stale bytes")
         try require(view.shadowDivergences.isEmpty, "rapid input diverged")
         print("toolbar · no-gap typing/Undo, Undo/Redo, Return/Save and stale menu, toolbar and AX presses")
+        try require(try element("^2#23").accessibilityPerformPress(), "fresh cell AX retry")
+        try settle()
+        try require(frame.ax.filter(\.selected).map(\.label) == ["G3"], "fresh AX press missed cell")
+        let attached = try element("^2#23")
+        window.contentView = nil
+        let detachedSeq = engine.lastSeq
+        try require(!attached.accessibilityPerformPress() && engine.lastSeq == detachedSeq, "detached AX press")
         try require(!window.isVisible && !window.isKeyWindow, "window shown by test")
     }
 

@@ -2,7 +2,7 @@
   "scale": 2,
   "sequences": [
     {
-      "name": "sales",
+      "name": "worksheet",
       "steps": [
         {"trigger":"edit",   "claim":3,"key":0,"op":{"kind":"insert","text":"360"}},
         {"trigger":"submit", "claim":3,"key":0},

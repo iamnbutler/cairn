@@ -31,13 +31,14 @@ theorem save_dispatch (s : Model) (enabled : canSave s = true)
 /-- Undo while a write is pending advances the live revision. Even if all
 cells happen to match an old revision, its success cannot authorize close. -/
 theorem undo_before_done (s : Model) (snap : DocumentSave.Snapshot)
-    (pending : s.doc.inFlight = some snap) (past : !s.book.past.isEmpty) :
+    (pending : s.doc.inFlight = some snap) (enabled : canUndo s) :
     let u := (app.update s (.press undoRef)).1
     let t := (app.receive u (.reply snap.ticket .done)).1
     t.book = u.book ∧ t.doc.saved = snap.revision ∧ t.doc.dirty = true ∧ t.canClose = false := by
   have route : app.update s (.press undoRef) = undoWrite.press.emit s := by
-    change (if !s.book.past.isEmpty then undoWrite.press.emit s else (s, [])) = _
-    exact ite_eq_left past
+    change (if canUndo s then undoWrite.press.emit s else (s, [])) = _
+    exact ite_eq_left enabled
+  have past := (Bool.and_eq_true _ _ |>.mp ((Bool.and_eq_true _ _).mp enabled).1).1
   rw [route]
   let u := (undoWrite.press.emit s).1
   have edit : u.doc = s.doc.edit u.book.current := by

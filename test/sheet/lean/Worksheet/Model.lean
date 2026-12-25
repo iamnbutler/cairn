@@ -10,26 +10,7 @@ public import Sheet.Codec
 namespace Sheet.Desktop
 open Cairn
 
-/-- Daily bakery receipts in whole dollars. Two open rows for the next deposits. -/
-def opening : Worksheet :=
-  let days : Vector (Vector Int colCount) 14 := #v[
-    #v[215, 187, 110,  89, 40, 23,   0,  -6],
-    #v[284, 256, 175, 117, 52, 41, 180, -12],
-    #v[403, 328, 240, 210, 84, 65, 250,   0],
-    #v[386, 309, 125, 182, 72, 53,   0, -24],
-    #v[174, 116,  60,  82, 37, 18,   0,   0],
-    #v[195, 142,  85,  93, 42, 31, 120,  -8],
-    #v[228, 173, 140, 105, 46, 27,   0,   0],
-    #v[241, 216, 120, 112, 41, 32,   0, -14],
-    #v[295, 264, 190, 130, 55, 38, 160,   0],
-    #v[458, 371, 265, 213, 90, 71, 320, -26],
-    #v[392, 348, 150, 191, 79, 58,   0,  -9],
-    #v[186, 137,  70,  96, 32, 25,   0,   0],
-    #v[211, 165,  95, 104, 39, 26, 140,  -5],
-    #v[234, 190, 105, 118, 48, 35,   0, -11]]
-  let p : Pos := ⟨2, 1⟩
-  { cells := days.map (·.map some) ++ Vector.replicate 2 (Vector.replicate colCount (none : Option Int))
-    selection := ⟨p, p⟩ }
+def opening : Worksheet := {}
 
 def cellKey (p : Pos) := p.row.val * colCount + p.col.val + 1
 
@@ -38,8 +19,8 @@ def position (k : Nat) : Option Pos :=
 
 def cellRef (p : Pos) : ControlRef := ⟨2, cellKey p⟩
 def editor : ControlRef := ⟨3, 0⟩
-def undoRef : ControlRef := ⟨4, 0⟩
-def redoRef : ControlRef := ⟨5, 0⟩
+def undoRef : ControlRef := ⟨14, 0⟩
+def redoRef : ControlRef := ⟨15, 0⟩
 
 def saveRef : ControlRef := ⟨7, 0⟩
 def reopenRef : ControlRef := ⟨8, 0⟩
@@ -94,7 +75,7 @@ def cancelDraft (s : Model) : Model :=
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
 
-/-- Recheck at delivery. The only dirty content we may replace is untouched sample data. -/
+/-- Recheck at delivery. The only dirty content we may replace is the untouched blank document. -/
 def replaceable (s : Model) : Bool :=
   !s.editing && (s.doc.canClose ||
     (s.source == .unchecked && s.doc.revision == 1 && !s.doc.pending))
@@ -219,8 +200,19 @@ def navigation (p : Pos) : TextOp → Option Pos
   | .moveEnd false => Pos.ofNat? (min (rowCount - 1) (p.row.val + 1)) p.col.val
   | _ => none
 
-/-- Handle paste before Field.apply normalizes line breaks. A failed paste leaves
-even a pending draft available for correction. -/
+/-- After the last draft Undo, another Undo may cross back into worksheet
+history only when the unmarked committed value is restored. A divergent
+draft never yields to committed Redo just because field redo is empty. -/
+def canUndo (s : Model) : Bool :=
+  !s.book.past.isEmpty && s.field.undoStack.isEmpty &&
+    (!s.editing || (!s.field.redoStack.isEmpty && s.field.marked.isNone &&
+      s.field.text == (readField s.book.current).text))
+
+def canRedo (s : Model) : Bool :=
+  !s.book.future.isEmpty && s.field.redoStack.isEmpty && !s.editing
+
+/-- The original field-to-sheet candidate mapping. Paste precedes single-line
+text normalization. A history candidate still needs final admission. -/
 def actionFor (s : Model) : TextOp → Option Sheet.Action
   | .paste t => some (.paste t)
   | .undo => if !s.field.undoStack.isEmpty || s.book.past.isEmpty then none else some .undo
@@ -228,15 +220,28 @@ def actionFor (s : Model) : TextOp → Option Sheet.Action
   | op => if s.editing then none else
       (navigation s.book.current.selection.origin op).map fun p => .select p p
 
+/-- Field commands and menu presses must agree about committed history. -/
+def admitCandidate (s : Model) : Sheet.Action → Bool
+  | .undo => canUndo s
+  | .redo => canRedo s
+  | _ => true
+
 def input (s : Model) (op : TextOp) : Model × List Effect :=
   match actionFor s op with
-  | some a => (perform s a, [])
+  | some a => if admitCandidate s a then (perform s a, []) else (s, [])
   | none =>
     let (field, effects) := Text.Field.apply op s.field
     let editing := s.editing || match op with
       | .selectAll | .copy | .undo | .redo => false
       | _ => true
     ({ s with field, editing, notice := .ready }, effects)
+
+/-- Refusal preserves the entire state, including document revision, draft
+composition, and both history stacks. It emits no effects. -/
+theorem refused_candidate (s : Model) (op : TextOp) (a : Sheet.Action)
+    (candidate : actionFor s op = some a) (blocked : admitCandidate s a = false) :
+    input s op = (s, []) := by
+  simp only [input, candidate, blocked, Bool.false_eq_true, ↓reduceIte]
 
 def submit (s : Model) : Model :=
   if s.editing then perform s (.edit s.field.textString) else s

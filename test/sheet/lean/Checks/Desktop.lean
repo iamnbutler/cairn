@@ -7,8 +7,23 @@ namespace Sheet.Desktop
 
 open Cairn
 
+/-- A native history slot names exactly one of two moves, even when both have
+history. Check the frame menu for the correct ref and validation on every state. -/
+def historySlot (items : List MenuItem) (s : Model) (redo : Bool) : Bool :=
+  let sheet := if redo then redoRef else undoRef
+  let draft : ControlRef := ⟨10, if redo then 1 else 0⟩
+  let typing := !(if redo then s.field.redoStack else s.field.undoStack).isEmpty
+  let available := if redo then canRedo s else canUndo s
+  let ref := if typing then draft else sheet
+  let refs := MenuItem.refs items
+  refs.count ref == 1 && !refs.contains (if typing then sheet else draft) &&
+    MenuItem.enabledOf items ref == some (typing || available)
+
 /-- Exercise the entry field regularly even with 128 cell controls on screen. -/
 def fuzz : Fuzz.Custom Model where
+  -- Check exclusivity in addition to ordinary per-move presence.
+  outstanding := [(14, fun s _ => historySlot (menuBar s) s false),
+                  (15, fun s _ => historySlot (menuBar s) s true)]
   weights _ r := if r.claim == 2 then 1 else 64
   edits _ _ := some <| Fuzz.Gen.elem [
     [.selectAll, .insert "120"], [.insert "-"], [.paste "600"],
@@ -100,6 +115,15 @@ def shifted := click undone ⟨2, 45⟩
 #guard (command undone redoRef).app.book == pasted.app.book
 
 -- A bad paste cannot clear redo. Neither keyboard navigation nor a cancelled draft writes.
+-- A worksheet redo must not consume an unsent draft in either input path.
+def mixed := send undone #[.insertText "42"]
+#guard !historySlot (menuBar undone.app) mixed.app true && mixed.app.editing && mixed.app.field.redoStack.isEmpty &&
+  !mixed.app.book.future.isEmpty && MenuItem.enabledOf (menuBar mixed.app) redoRef == some false
+#guard (command mixed redoRef).app == mixed.app && (send mixed #[.redo]).app == mixed.app
+#guard (app.update mixed.app (.press undoRef)) == (mixed.app, []) &&
+  (app.update mixed.app (.press redoRef)) == (mixed.app, [])
+#guard (send mixed #[.undo, .undo]).app.book == (command undone undoRef).app.book
+
 def bad := send undone #[.paste "91\t92\n93\toops"]
 #guard bad.app.book == undone.app.book && bad.app.notice == .rejectedPaste .invalidInteger
 def edge := click bad ⟨2, 128⟩
@@ -126,6 +150,11 @@ def full := { initial with book.past := List.replicate 31 opening, book.future :
 
 -- A stale sheet command must not undo a write through the active draft.
 def typing := send pasted #[.insertText "7"]
+#guard historySlot (menuBar typing.app) typing.app false &&
+  !historySlot (menuBar pasted.app) typing.app false &&
+  !historySlot (menuBar typing.app ++ [.button undoRef "Undo"]) typing.app false &&
+  !historySlot [] undone.app true && historySlot (menuBar undone.app) undone.app true
+
 def draftUndo := send typing #[.menuSelect 9 ⟨10, 0⟩]
 #guard (send pasted #[.menuSelect 9 undoRef]).app == undone.app
 #guard (send undone #[.menuSelect 9 redoRef]).app == redone.app
@@ -147,6 +176,9 @@ def shortcut (c : Char) (shift := false) : Event :=
 
 #guard (send pasted #[.insertText "6", shortcut 'z']).app == (send pasted #[.insertText "6", .undo]).app
 #guard (send pasted #[shortcut 'z', shortcut 'z' true]).app.book == pasted.app.book
+#guard (send mixed #[shortcut 'z' true]).app == mixed.app &&
+  (send mixed #[shortcut 'z', shortcut 'z']).app == (command undone undoRef).app
+#guard (command mixed ⟨4, 0⟩).app == mixed.app && (command undone ⟨5, 0⟩).app == undone.app
 def quickSave := send writable #[.insertText "6", .key .enter {}, shortcut 's', shortcut 's']
 #guard quickSave.app.book.current.get ⟨0, 0⟩ == some 6 && quickSave.app.doc.pending &&
   quickSave.app.nextReq == 2 &&
@@ -203,6 +235,12 @@ def primary (p : Point) : Event := .pointerDown p .primary 1 {}
 def upAt (p : Point) : Event := .pointerUp p .primary {}
 def marked := send launch #[.setMarked "6" 0 1 none]
 def centre := ((find marked.laid lines).map (·.visible.center)).getD ⟨0, 0⟩
+-- Unlike a real focus change, retaining the editor delivers no blur to the app.
+def ordinary := { marked with retainField := fun _ => false }
+#guard (route TextMetrics.mono ordinary (primary centre)).2 == [.blur editor] &&
+  (route TextMetrics.mono marked (primary centre)).2 == [] &&
+  (route TextMetrics.mono marked (.surface 89 (primary centre))).1.ui == marked.ui
+#guard (route TextMetrics.mono { marked with ui.focus := none } (primary centre)).1.ui.focus == none
 def held := send marked #[primary centre]
 def released := send held #[upAt centre]
 def together := send marked #[primary centre, upAt centre]
@@ -210,6 +248,8 @@ def together := send marked #[primary centre, upAt centre]
 #guard released.ui.focus == some editor && released.app.field == marked.app.field &&
   released.app == together.app && !released.app.gridlines
 def blankSpace : Point := ⟨833, 390⟩
+#guard (route TextMetrics.mono ordinary (primary blankSpace)).2 == [.blur editor] &&
+  (route TextMetrics.mono marked (primary blankSpace)).2.isEmpty
 def background := send typing #[primary blankSpace, upAt blankSpace]
 #guard (hitRef typing.laid blankSpace).isNone && background.ui.focus == some editor &&
   (send background #[.insertText "8"]).app.field.textString == "78"
@@ -222,6 +262,10 @@ def twice := send once #[space]
 #guard focusedLines.ui.focus == some lines && once.ui.focus == some lines &&
   twice.ui.focus == some lines && !once.app.gridlines && twice.app == typing.app &&
   (send typing #[tabBack, space, space]).app == twice.app
+
+def double := send released #[.pointerDown centre .primary 2 {}, upAt centre]
+#guard double.app == marked.app && double.ui.focus == some editor
+#guard !(click marked ⟨2, 12⟩).app.editing && selection (click marked ⟨2, 12⟩) == [12]
 
 def clear : ControlRef := ⟨13, 0⟩
 def cleared := command pasted clear

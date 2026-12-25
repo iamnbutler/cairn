@@ -8,7 +8,7 @@ namespace Sheet.Desktop
 open Cairn Cairn.Claims
 
 place ^1 window "Worksheet" where
-  does "Shows daily sales, the selected cells, the entry field and totals."
+  does "Shows the cells, their coordinates, the entry field and the selected range."
 
 def selects (s t : Model) (k : Nat) : Prop :=
   ∀ p, position k = some p → t.book = { s.book with current.selection := ⟨p, p⟩ }
@@ -80,33 +80,36 @@ move ^3 enterValue (s : Model) "Edit a number or paste a rectangle" in ^1 where
     post t := t.book = s.book ∧ t.editing = false
     sound := by intro s; exact ⟨rfl, rfl⟩
 
-move ^4 undoWrite (s : Model) "Undo a write" in ^1 where
-  does "Press Undo."
+retire ^4 move "Undo a write" because "Replaced by ^14. A draft can own Undo even with committed history."
+retire ^5 move "Redo a write" because "Replaced by ^15. Committed Redo must not discard a draft."
+
+move ^14 undoWrite (s : Model) "Undo a write" in ^1 where
+  does "Press Undo with an available worksheet change and no pending draft change."
   sees "The previous values and selection return. Redo can restore the whole sheet."
-  enabled := !s.book.past.isEmpty
+  enabled := canUndo s
   on press
     emit := (perform s .undo, [.focus editor])
     post t := t.book.current :: t.book.past = s.book.past ∧ (update t.book .redo).state = s.book
     sound := by
       intro s h
       cases hp : s.book.past with
-      | nil => simp only [enabled, hp, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true] at h
+      | nil => simp only [enabled, canUndo, hp, List.isEmpty_nil, Bool.not_true, Bool.false_and, Bool.false_eq_true] at h
       | cons =>
         refine ⟨?_, redo_undo s.book (by rw [hp]; exact List.cons_ne_nil _ _)⟩
         change (update s.book .undo).state.current :: (update s.book .undo).state.past = _
         simp only [update, hp]
 
-move ^5 redoWrite (s : Model) "Redo a write" in ^1 where
-  does "Press Redo."
+move ^15 redoWrite (s : Model) "Redo a write" in ^1 where
+  does "Press Redo with an available worksheet change and no draft."
   sees "The values and selection from the next snapshot return."
-  enabled := !s.book.future.isEmpty
+  enabled := canRedo s
   on press
     emit := (perform s .redo, [.focus editor])
     post t := t.book.current :: t.book.future = s.book.future ∧ t.book.past = s.book.current :: s.book.past
     sound := by
       intro s h
       cases hf : s.book.future with
-      | nil => simp only [enabled, hf, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true] at h
+      | nil => simp only [enabled, canRedo, hf, List.isEmpty_nil, Bool.not_true, Bool.false_and, Bool.false_eq_true] at h
       | cons =>
         change (update s.book .redo).state.current :: (update s.book .redo).state.future = _ ∧
           (update s.book .redo).state.past = _
@@ -139,15 +142,23 @@ def draftOp (k : Nat) : TextOp := if k == 0 then .undo else .redo
 def draftAvailable (s : Model) (k : Nat) : Bool :=
   if k == 0 then !s.field.undoStack.isEmpty else k == 1 && !s.field.redoStack.isEmpty
 
-theorem draft_only (s : Model) (k : Nat) (h : draftAvailable s k) :
-    (input s (draftOp k)).1.book = s.book := by
+/-- With an available draft operation the committed-history gate is never
+reached. Field.apply decides both the change and all of its effects. -/
+theorem draft_path (s : Model) (k : Nat) (h : draftAvailable s k) :
+    input s (draftOp k) =
+      let (field, es) := Text.Field.apply (draftOp k) s.field
+      ({ s with field, notice := .ready }, es) := by
   simp only [draftAvailable, draftOp] at *
   split at h
   · rename_i hk
-    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or]
+    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, Bool.or_false]
   · rename_i hk
     simp only [Bool.and_eq_true] at h
-    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or]
+    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, Bool.or_false]
+
+theorem draft_only (s : Model) (k : Nat) (h : draftAvailable s k) :
+    (input s (draftOp k)).1.book = s.book := by
+  rw [draft_path s k h]
 
 move ^10 draftHistory (s : Model) (k : Nat) "Undo or redo in the entry field" in ^9 where
   does "Choose Undo or Redo when the field has an entry in that direction."
@@ -168,12 +179,49 @@ move ^11 toggleInspector (s : Model) "Show or hide the inspector" in ^9 where
 
 move ^12 toggleGridlines (s : Model) "Show or hide gridlines" in ^1 where
   does "Toggle Gridlines in the inspector."
-  sees "Only the gridline setting changes. The entry field receives focus."
+  sees "Only the gridline setting changes. Space keeps keyboard focus on the checkbox."
   enabled := s.inspector
   on press
-    emit := ({ s with gridlines := !s.gridlines }, [.focus editor])
+    apply := { s with gridlines := !s.gridlines }
     post t := t = { s with gridlines := !s.gridlines }
     sound := by intro s _; rfl
+  on doublePress
+    apply := { s with gridlines := !s.gridlines }
+    post t := t = { s with gridlines := !s.gridlines }
+    sound := by intro s _; rfl
+
+def clearRef : ControlRef := ⟨13, 0⟩
+
+def canClear (s : Model) : Bool :=
+  !s.editing && (summary s.book.current).count != 0
+
+def clearedSheet (w : Worksheet) : Worksheet :=
+  { w with cells := Vector.ofFn fun r => Vector.ofFn fun c =>
+      if w.selection.contains ⟨r, c⟩ then none else w.get ⟨r, c⟩ }
+
+/-- A blank is distinct from zero. Keep the selection, record one change and
+advance the revision without replacing the file session or its pending write. -/
+def clearCells (s : Model) : Model :=
+  let w := clearedSheet s.book.current
+  { s with book := ⟨w, s.book.current :: s.book.past.take (historyLimit - 1), []⟩,
+           field := readField w, doc := s.doc.edit w, notice := .updated }
+
+move ^13 clearContents (s : Model) "Clear contents" in ^9 where
+  does "Choose Clear Contents in Edit with a nonempty selection and no draft."
+  sees "Selected cells become blank. The range stays selected and Undo restores its values."
+  enabled := canClear s
+  on press
+    emit := (clearCells s, [.focus editor])
+    post t := (∀ p, t.book.current.get p =
+        if s.book.current.selection.contains p then none else s.book.current.get p) ∧
+      t.book.current.selection = s.book.current.selection ∧
+      (update t.book .undo).state.current = s.book.current ∧ t.doc = s.doc.edit t.book.current
+    sound := by
+      intro s _
+      refine ⟨?_, rfl, rfl, rfl⟩
+      intro p
+      cases p
+      simp only [emit, clearCells, clearedSheet, Worksheet.get, Vector.getElem_ofFn]
 
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
@@ -187,7 +235,9 @@ theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
     bounded (input s op).1 := by
   unfold input
   split
-  · exact perform_bound _ h
+  · split
+    · exact perform_bound _ h
+    · exact h
   · exact h
 
 theorem choose_bound (s : Model) (k : Nat) (h : bounded s) : bounded (choose s k) := by
@@ -232,14 +282,18 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       split
       · exact perform_bound _ h
       · exact h) (fun _ h => h))
-    (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
-    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h)
     (Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp k) h)
     (Move.all_cons (toggleInspector.preserves _ fun _ h => h)
-    (Move.all_cons (toggleGridlines.preserves _ fun _ _ h => h)
-      Move.all_nil))))))))
+    (Move.all_cons (toggleGridlines.preserves _ (fun _ _ h => h) (fun _ _ h => h))
+    (Move.all_cons (clearContents.preserves _ fun s _ _ => by
+      change bounded (clearCells s)
+      simp only [bounded, clearCells, List.length_cons, List.length_take, List.length_nil, historyLimit]
+      omega)
+    (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
+    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h)
+      Move.all_nil)))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -252,17 +306,19 @@ def menuBar (s : Model) : List MenuItem :=
       .button reopenRef (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
     .submenu "Edit" none [
       .button (if draftAvailable s 0 then ⟨10, 0⟩ else undoRef) "Undo"
-        (draftAvailable s 0 || !s.book.past.isEmpty) (some { key := .char 'z' }),
+        (draftAvailable s 0 || canUndo s) (some { key := .char 'z' }),
       .button (if draftAvailable s 1 then ⟨10, 1⟩ else redoRef) "Redo"
-        (draftAvailable s 1 || !s.book.future.isEmpty)
-        (some { key := .char 'z', mods := { command := true, shift := true } }) ],
+        (draftAvailable s 1 || canRedo s)
+        (some { key := .char 'z', mods := { command := true, shift := true } }),
+      .button clearRef "Clear Contents" (canClear s) ],
     .submenu "View" none [
       .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
         (some { key := .char 'i', mods := { command := true, option := true } }) ] ]
 
 def app : App Model :=
-  { machine.toApp [.window 1 "Bakery sales" view, .menuBar 9 menuBar] claimInfos (some editor) with
+  { machine.toApp [.window 1 "Untitled" view, .menuBar 9 menuBar] claimInfos (some editor) with
     initEffects := bootstrap.2
+    retainField := fun target => target.isNone || target == some gridlinesRef
     minSize := fun _ => ⟨864, 580⟩ }
 
 end Sheet.Desktop

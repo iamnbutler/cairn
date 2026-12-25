@@ -7,9 +7,6 @@ public import Worksheet.Model
 namespace Sheet.Desktop
 open Cairn
 
-def columns : Vector String colCount :=
-  #v["Bread", "Pastries", "Cakes", "Coffee", "Tea", "Retail", "Catering", "Refunds"]
-
 def letter (c : Fin colCount) := String.singleton (Char.ofNat ('A'.toNat + c.val))
 def address (p : Pos) := letter p.col ++ toString (p.row.val + 1)
 
@@ -17,19 +14,14 @@ def rangeName (sel : Selection) : String :=
   if sel.anchor == sel.focus then address sel.anchor
   else address sel.anchor ++ ":" ++ address sel.focus
 
-def columnSum (w : Worksheet) (c : Fin colCount) : Int :=
-  w.cells.foldl (fun acc row => acc + row[c.val].getD 0) 0
-
 /-- Don't let a clipped integer masquerade as a different number. The field and
 the cell's accessibility value retain the exact digits. -/
-def amount (n : Int) (limit := 7) (currency := false) : String :=
+def number (n : Int) (limit := 12) : String :=
   let digits := toString n.natAbs
-  if digits.length > limit then "######" else
-  let grouped := digits.toList.zipIdx.flatMap fun (c, i) =>
-    if i > 0 && (digits.length - i) % 3 == 0 then [',', c] else [c]
-  (if n < 0 then "−" else "") ++ (if currency then "$" else "") ++ String.ofList grouped
+  if digits.length > limit then "######"
+  else (if n < 0 then "−" else "") ++ digits
 
-/-- Only occupied cells count. A zero sale and an empty row are different. -/
+/-- Only occupied cells count. Zero and a blank are different. -/
 structure Summary where
   count : Nat := 0
   sum : Int := 0
@@ -49,13 +41,13 @@ def summary (w : Worksheet) : Summary :=
 
 def ink : Color := ⟨47, 41, 36, 255⟩
 def muted : Color := ⟨103, 95, 87, 255⟩
-def rule : Color := ⟨229, 225, 220, 255⟩
+def rule : Color := ⟨222, 219, 214, 255⟩
 def divider : Color := ⟨209, 202, 193, 255⟩
 def paper : Color := ⟨255, 255, 255, 255⟩
 def wash : Color := ⟨249, 247, 244, 255⟩
 def band : Color := ⟨242, 239, 235, 255⟩
 def accent : Color := ⟨168, 65, 16, 255⟩
-def apricot : Color := ⟨255, 229, 204, 255⟩
+def apricot : Color := ⟨253, 233, 214, 255⟩
 def red : Color := ⟨176, 43, 51, 255⟩
 
 def label (text : String) (size weight : Nat) (color : Color) : Node :=
@@ -81,7 +73,8 @@ def fileStatus (s : Model) : String × Color :=
   | .invalid => ("Invalid file", red)
   | .kept => ("Reopen skipped · Edits kept", red)
   | .none =>
-    if s.doc.dirty then ("Unsaved changes", accent)
+    if s.source == .newFile && s.doc.revision == 1 && !s.editing then ("Not saved", muted)
+    else if s.doc.dirty then ("Unsaved changes", accent)
     else if s.editing then ("Unsaved entry", accent)
     else ("Saved", muted)
 
@@ -92,6 +85,7 @@ def guidance (s : Model) : String :=
   else if !decide (Wire.FitsU32 s.nextReq) then "File commands unavailable"
   else if !s.verified then
     if replaceable s then "Reopen to check file" else "Recheck before saving"
+  else if s.source == .newFile && s.doc.revision == 1 then "Save to create a local copy"
   else if s.canClose then "All changes saved"
   else "Save before closing"
 
@@ -112,25 +106,26 @@ def feedback (s : Model) : String × Color :=
     ("Nothing pasted. " ++ reason, red)
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
-def entry (s : Model) (ui : UI) : Node :=
+def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
   let name := address s.book.current.selection.origin
   let focus := ui.windowFocused && ui.focus == some editor
   let (message, color) := feedback s
-  let detail := if color == red then message else if s.editing then guidance s else "October 2026  ·  USD"
-  .box { axis := .row, width := .fill, height := .fixed 48, align := .center, gap := 14,
-         padding := ⟨8, 14, 8, 10⟩, background := some wash } none [
+  let detail := if color == red then message else if s.editing then guidance s else ""
+  .box { axis := .row, width := .fill, height := .fixed 48, align := .center, gap := if detail.isEmpty then 0 else 14,
+         padding := ⟨8, margin, 8, margin⟩, background := some paper } none [
     .box { axis := .row, width := .fill, height := .fill, align := .center, radius := 7,
            background := some paper, padding := ⟨2, 2, 2, 2⟩,
-           border := if focus then some ⟨if s.editing then 2 else 1, accent⟩ else some ⟨1, divider⟩ } none [
+           border := if focus && s.editing then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
       .box { width := .fixed 56, height := .fill, justify := .center, align := .center }
-        none [label name 14 650 (if focus then accent else ink)],
+        none [label name 13 600 (if focus then accent else ink)],
       .box { height := .fixed 18 } none [separator],
       .field { width := .fill, height := .fill, padding := ⟨0, 10, 0, 10⟩ }
         { font := { size := 15, tabular := true }, color := ink }
-        { ref := editor, role := .textField, label := "Value at " ++ name } (s.field.view focus) ],
-    label detail 12 500 color ]
+        { ref := editor, role := .textField, label := "Value at " ++ name }
+        { s.field.view focus with placeholder := "Enter a whole number" } ],
+    .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
 
-/-- Leave enough room for the longest sign and grouping marks before showing digits. -/
+/-- Leave enough room for the sign and padding before showing digits. -/
 structure GridStyle where
   index : Nat
   inset : Int
@@ -141,12 +136,13 @@ structure GridStyle where
   gridlines : Bool
 
 def gridStyle (ui : UI) (width : Nat) (gridlines : Bool) : GridStyle :=
-  let index := if width < 800 then 64 else 76
+  let index := if width < 800 then 36 else 44
   let column := (width - index) / colCount
   let font := if column < 82 || ui.size.h < 620 then 13 else if column ≥ 130 && ui.size.h ≥ 800 then 15 else 14
   { index, font, gridlines
     inset := if column < 82 then 7 else if column < 112 then 10 else 15
-    digits := if column < 82 then 5 else if column < 101 then 6 else 7
+    digits := if column < 90 then 6 else if column < 101 then 7 else
+      if column < 114 then 8 else if column < 126 then 9 else 10
     stroke := if ui.windowFocused then accent else muted
     tint := if ui.windowFocused then apricot else ⟨232, 228, 223, 255⟩ }
 
@@ -173,50 +169,45 @@ def cell (g : GridStyle) (w : Worksheet) (ui : UI) (p : Pos) : Node :=
      if p.row == max sel.anchor.row sel.focus.row then 2 else 0,
      if p.col == sel.origin.col then 2 else 0⟩
   let shade := if selected then g.stroke else if g.gridlines then rule else paper
-  let color := if value.any (· < 0) then red else if active then g.stroke
-    else if value == some 0 then muted else ink
+  let color := if active then g.stroke else ink
+  -- Keep interior rules inside the outline, without cutting through its corners.
+  let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
+  let face := if selected && g.gridlines then
+      let right := if p.col == max sel.anchor.col sel.focus.col then 0 else 1
+      let bottom := if p.row == max sel.anchor.row sel.focus.row then 0 else 1
+      Node.box { width := .fill, height := .fill, background := some divider,
+                 padding := ⟨0, right, bottom, 0⟩ } none [inner]
+    else inner
   let fill : Node := .box { width := .fill, height := .fill, background := some shade,
-                            padding := if selected then edge else ⟨0, 1, 1, 0⟩ } none [
-      .box { width := .fill, height := .fill, background := some bg } none [] ]
+                            padding := if selected then edge else ⟨0, 1, 1, 0⟩ } none [face]
   .box { axis := .stack, width := .fill, height := .fill, clip := true }
-    (some { ref, label := address p ++ " " ++ columns[p.col.val], selected,
+    (some { ref, label := address p, selected,
             value := (value.map toString).getD "" })
     [fill, .box { tile g bg with background := none, border := if focus then some ⟨2, ink⟩ else none }
       none (match value with
-      | some n => [label (amount n g.digits) g.font (if active then 700 else 400) color]
+      | some n => [label (number n g.digits) g.font (if active then 700 else 400) color]
       | none => [])]
 
 def gridRow (height : Sizing) (first : Node) (rest : Fin colCount → Node) : Node :=
   .box { axis := .row, width := .fill, height } none
     (first :: (List.finRange colCount).map rest)
 
-def columnGuide (g : GridStyle) (selected : Bool) (c : Fin colCount) : Node :=
-  .box { width := .fill, height := .fill, background := some divider, padding := ⟨0, 1, 0, 0⟩ } none [
-    .box { tile g (if selected then g.tint else band) with align := .center, padding := {} }
-      none [label (letter c) 12 600 (if selected then g.stroke else muted)] ]
+/-- Guides share the cell rows and columns. A blank corner has no action. -/
+def guide (g : GridStyle) (text : String) (selected : Bool) (row := false) : Node :=
+  let bg := if selected then g.tint else wash
+  .box { width := if row then .fixed g.index else .fill, height := .fill, background := some divider,
+         padding := ⟨0, 1, 1, 0⟩ } none [
+    .box { width := .fill, height := .fill, align := .center, justify := .center, background := some bg }
+      none [label text 12 (if selected then 600 else 450) (if selected then g.stroke else muted)] ]
 
 def grid (g : GridStyle) (w : Worksheet) (ui : UI) : Node :=
   let sel := w.selection
-  let inRange := fun c => sel.contains ⟨sel.origin.row, c⟩
-  let head := gridRow (.fixed 23) (.box (indexTile g band) none []) fun c =>
-    columnGuide g (inRange c) c
-  let names := gridRow (.fixed 29)
-    (.box (indexTile g wash) none [label "Oct" 13 600 muted]) fun c =>
-      .box { tile g wash with align := .center, padding := {} } none
-        [label columns[c.val] 13 600 (if inRange c then g.stroke else ink)]
-  let days := (List.finRange rowCount).map fun r =>
+  let head := gridRow (.fixed 24) (.box (indexTile g wash) none []) fun c =>
+    guide g (letter c) (sel.contains ⟨sel.origin.row, c⟩)
+  let rows := (List.finRange rowCount).map fun r =>
     let selected := sel.contains ⟨r, sel.origin.col⟩
-    let week := #["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
-    let day : Node := .box { indexTile g (if selected then g.tint else wash) with
-                      axis := .row, padding := ⟨0, 10, 0, 8⟩, justify := .stretch } none [
-        label week[r.val % 7]! 11 450 muted,
-        label (toString (r.val + 1)) 13 600 (if selected then g.stroke else muted) ]
-    gridRow .fill day (fun c => cell g w ui ⟨r, c⟩)
-  let foot := gridRow (.fixed 34)
-    (.box (indexTile g band) none [label "Total" 13 650 ink]) fun c =>
-      let n := columnSum w c
-      .box (tile g band) none [label (amount n g.digits) g.font 650 (if n < 0 then red else ink)]
-  .box { width := .fill, height := .fill } none ([head, names, line] ++ days ++ [foot])
+    gridRow .fill (guide g (toString (r.val + 1)) selected true) (fun c => cell g w ui ⟨r, c⟩)
+  .box { width := .fill, height := .fill } none (head :: rows)
 
 def stat (name value : String) : Node :=
   .box { axis := .row, width := .fill, align := .center, justify := .stretch } none [
@@ -238,15 +229,12 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   let w := s.book.current
   let sel := w.selection
   let p := sel.origin
-  let money := fun n => amount n 8 true
   let stats := if sel.anchor == sel.focus then
-    let day := w.cells[p.row.val].foldl (fun total n => total + n.getD 0) 0
-    [stat "Category" columns[p.col.val],
-     stat "Receipt" ((w.get p).map money |>.getD "—"),
-     stat "Day total" (money day), stat "Column total" (money (columnSum w p.col))]
+    [stat "Value" ((w.get p).map (fun n => number n) |>.getD "Empty")]
   else
-    [stat "Count" (toString a.count), stat "Sum" (money a.sum),
-     stat "Minimum" ((a.low.map money).getD "—"), stat "Maximum" ((a.high.map money).getD "—")]
+    [stat "Count" (toString a.count), stat "Sum" (number a.sum),
+     stat "Minimum" ((a.low.map (fun n => number n)).getD "—"),
+     stat "Maximum" ((a.high.map (fun n => number n)).getD "—")]
   .box { width := .fixed width, height := .fill, background := some wash,
          padding := ⟨0, 16, 18, 16⟩, gap := 16, clip := true } none [
     .box { width := .fill, height := .fixed 49 } none [
@@ -258,7 +246,7 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
     line, .box { width := .fill, gap := 6 } none [label "Display" 13 650 ink, gridToggle s ui],
     .box { height := .fill } none [], line,
     .box { width := .fill, gap := 7 } none [
-      label "Document" 13 650 ink, label fileName 13 450 ink,
+      label "Document" 13 650 ink,
       label (if s.editing then "Finish editing to save" else guidance s) 12 450 muted ] ]
 
 def status (s : Model) (a : Summary) : Node :=
@@ -272,16 +260,20 @@ def status (s : Model) (a : Summary) : Node :=
     [label state 12 550 color] ++ warning ++
     [label selection 12 450 muted, .box { width := .fill } none []] ++
     (if s.book.current.selection.anchor != s.book.current.selection.focus then
-      [label ("Sum  " ++ amount a.sum 10 true) 12 550 ink] else []) ++
-    [label "Net sales" 12 500 muted, label (amount s.book.current.total 15 true) 15 650 ink]
+      [label ("Count  " ++ toString a.count) 12 500 muted,
+       label ("Sum  " ++ number a.sum) 12 600 ink] else [])
 
 def view (s : Model) (ui : UI) : Node :=
   let width := ui.size.w.toNat
   let side := min 252 (max 204 (width * 22 / 100))
-  let g := gridStyle ui (if s.inspector then width - side - 1 else width) s.gridlines
+  let available := if s.inspector then width - side - 1 else width
+  let margin := if available < 800 then 12 else if available < 1100 then 16 else 22
+  let g := gridStyle ui (available - margin * 2) s.gridlines
   let a := summary s.book.current
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
-    entry s ui, line, grid g s.book.current ui ]
+    entry s ui margin,
+    .box { width := .fill, height := .fill, padding := ⟨4, margin, margin, margin⟩ } none
+      [grid g s.book.current ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     .box { axis := .row, width := .fill, height := .fill } none
       (if s.inspector then [sheet, separator, inspector s ui side a] else [sheet]),

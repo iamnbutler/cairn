@@ -16,6 +16,25 @@ enum SaveCheck {
         if !ok { throw Failure(message) }
     }
 
+    static func fixture() throws -> String {
+        try String(contentsOf: DemoFile.package.appendingPathComponent("values.tsv"), encoding: .utf8)
+    }
+
+    /// Check actual frame data also after reopening arbitrary v1 bytes.
+    static func neutral(_ frame: Frame) throws {
+        let forbidden = ["Bread", "Pastries", "Cakes", "Coffee", "Tea", "Retail", "Catering",
+                         "Refunds", "Total", "Net sales", "Oct", "Receipt", "Day total", "Column total"]
+        try require(frame.ax.allSatisfy { n in
+            !forbidden.contains(n.label) && !["Bakery", "USD", "$", "October 2026", DemoFile.name].contains {
+                n.label.contains($0) || n.value.contains($0)
+            }
+        }, "sample label or private storage in worksheet")
+        let cells = frame.ax.filter { $0.control?.claim == 2 }
+        try require(cells.count == 128 && cells.enumerated().allSatisfy { i, n in
+            n.control?.key == UInt32(i + 1) && n.label == String(UnicodeScalar(65 + i % 8)!) + String(1 + i / 8)
+        }, "wrong cell coordinates")
+    }
+
     static func run(app: LeanApp, size: Size) -> Int32 {
         let status = Mutex<Int32>(1)
         let done = DispatchSemaphore(value: 0)
@@ -87,6 +106,7 @@ enum SaveCheck {
             return values
         }
         func verify(_ expected: [String], _ selected: [UInt32], _ range: String) throws {
+            try neutral(frame)
             try require(try cells() == expected, "reopened values differ")
             let keys = frame.ax.filter { $0.selected && $0.control?.claim == 2 }.compactMap { $0.control?.key }
             try require(keys == selected, "selection differs: \(keys)")
@@ -125,7 +145,11 @@ enum SaveCheck {
         }
 
         try start()
-        try shown("Unsaved changes")
+        try shown("Not saved")
+        try neutral(frame)
+        try require(try cells().allSatisfy(\.isEmpty) && control(2, 1)?.selected == true, "new worksheet")
+        try step(.paste(try fixture()))
+        try click(2, 18)
         try step(.insertText("360"), .key(.enter, Mods()))
         try click(2, 44)
         let before = try cells()
@@ -136,14 +160,14 @@ enum SaveCheck {
         try step(block)
         try require(try cells() == pasted, "2×2 paste differs")
         try shown("Pasted D6:E7")
-        try shown("$480")
-        try shown("$13,457")
+        try shown("Sum  480")
+        try shown("Count  4")
         try choose(7)
         let held = try execute(1)
         let snapshot = try Data(contentsOf: file.url)
         try shown("Saving…")
         try capture("saving")
-        try choose(4)
+        try choose(14)
         try require(try cells() == before && command(8)?.enabled == false && command(7)?.enabled == false, "pending undo")
         try step(held)
         try require(try cells() == before && Data(contentsOf: file.url) == snapshot, "late success changed undo")
@@ -232,7 +256,7 @@ enum SaveCheck {
         var edited = before
         edited[43] = "7"
         func protected(_ data: Data) throws {
-            try require(try cells() == edited && command(4)?.enabled == true, "lost paste or undo")
+            try require(try cells() == edited && command(14)?.enabled == true, "lost paste or undo")
             try require(command(7)?.enabled == false && command(8)?.label == "Recheck", "unseen data writable")
             try require(try Data(contentsOf: file.url) == data, "unseen data changed")
             try shown("Unsaved changes")

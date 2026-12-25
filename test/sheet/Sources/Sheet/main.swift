@@ -20,13 +20,13 @@ if CommandLine.arguments.contains("--save-check") {
 }
 func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
     let toolbar = NativeToolbar(identifier: "Worksheet.Commands", items: [
-        .command(.init(claim: 4), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 10)]),
-        .command(.init(claim: 5), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 10, key: 1)]),
+        .command(.init(claim: 14), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 10)]),
+        .command(.init(claim: 15), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 10, key: 1)]),
         .space, .flexibleSpace, .space,
         .command(.init(claim: 7), symbol: "square.and.arrow.down", priority: .high),
         .command(.init(claim: 8), symbol: "arrow.clockwise", priority: .low),
         .space, .command(.init(claim: 11), symbol: "sidebar.right", priority: .high)
-    ], queuedShortcuts: true)
+    ], queuedShortcuts: true, initialDisplayMode: .iconOnly)
     return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
                            makeWorld: { _ in world }) { LeanCore(app) }
 }
@@ -34,9 +34,19 @@ func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
 if CommandLine.arguments.contains("--toolbar-check") {
     exit(ToolbarCheck.run(app: app, size: size))
 }
+
+/// Reached only after capture and the named checks have declined the arguments.
+/// AppKit uses single-dash options, including -NS... and -psn_...
+func unsupportedOption(_ arguments: [String]) -> String? {
+    arguments.dropFirst().first { $0.hasPrefix("--") }
+}
+
+if let option = unsupportedOption(CommandLine.arguments) {
+    FileHandle.standardError.write(Data("Unknown Worksheet option \(option)\n".utf8))
+    exit(64)
+}
 do {
     let file = try DemoFile(in: DemoFile.package.appendingPathComponent(".worksheet"))
-    print("Worksheet file: \(file.url.path)")
     MainActor.assumeIsolated {
         CairnApp.main(worksheet(app, size, world: file.world()))
     }
