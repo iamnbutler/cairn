@@ -285,27 +285,42 @@ final class AXNodeElement: NSAccessibilityElement, @unchecked Sendable {
 
     // MARK: Actions
 
-    /// A press is a real click at the node's centre, so it goes through Lean's hit testing.
+    /// Resolve at dispatch, including when a client held the element over
+    /// scrolling, resize or replacement. Never use its previous centre.
+    @MainActor
+    private func performClick(secondary: Bool = false, focus: Bool = false) -> Bool {
+        guard !dead, let host, !host.isShutDown, !host.detached, !host.isHiddenOrHasHiddenAncestor,
+              let shown = host.shown, let ref = node.control, host.mirror.byKey[ref.label] === self,
+              !focus || (node.role == .textField && !node.focused),
+              !secondary || node.menu != nil else { return false }
+        let nodes = shown.frame.ax
+        guard let i = nodes.firstIndex(where: { $0.control == ref }), nodes[i].rect == node.rect,
+              nodes[i].role == node.role, !AXMirror.hidden(nodes)[i],
+              node.rect.w > 0, node.rect.h > 0,
+              host.logicalSize == shown.frame.size,
+              host.bounds.contains(NSPoint(x: node.rect.cg.midX, y: node.rect.cg.midY)) else { return false }
+        return secondary ? host.secondaryClick(at: node.rect, shown: shown) : host.click(at: node.rect, shown: shown)
+    }
+
+    private func dispatchClick(secondary: Bool = false, focus: Bool = false) -> Bool {
+        guard Thread.isMainThread, let host else { return false }
+        let id = ObjectIdentifier(self), key = self.key
+        return onMain(false) {
+            guard let current = host.mirror.byKey[key], ObjectIdentifier(current) == id else { return false }
+            return current.performClick(secondary: secondary, focus: focus)
+        }
+    }
+
     override func accessibilityPerformPress() -> Bool {
-        guard !dead, node.control != nil, let host else { return false }
-        let rect = node.rect
-        return onMain(false) { host.click(at: rect); return true }
+        dispatchClick()
     }
 
-    /// Focusing a field from an assistive app is a click on it, like a person would do.
     override func setAccessibilityFocused(_ focused: Bool) {
-        guard !dead, focused, node.role == .textField, node.control != nil, !node.focused else { return }
-        let rect = node.rect
-        guard let host else { return }
-        onMain(()) { host.click(at: rect) }
+        if focused { _ = dispatchClick(focus: true) }
     }
 
-    /// `AXShowMenu` on a control with a menu is a secondary click at its centre, so it opens the
-    /// menu through Lean as a right click does.
     override func accessibilityPerformShowMenu() -> Bool {
-        guard !dead, node.control != nil, node.menu != nil, let host else { return false }
-        let rect = node.rect
-        return onMain(false) { host.secondaryClick(at: rect); return true }
+        dispatchClick(secondary: true)
     }
 
     override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {

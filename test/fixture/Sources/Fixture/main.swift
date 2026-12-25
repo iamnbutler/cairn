@@ -114,6 +114,9 @@ enum SelfTest {
         expect("left at start", label(" left") ?? "", "0 items left")
 
         // Focus the field (an AX focus is a click at its centre), type, press Enter.
+        // Sequence zero includes an unnumbered startup clock. Cross it
+        // before asking AX to act on the layout.
+        settle(engine.send([.pointerExit]))
         need("^2").setAccessibilityFocused(true)
         f = settle()
         if f.textInput?.control.label != "^2" { fail("the field is not focused after an AX focus") }

@@ -35,6 +35,8 @@ public final class Engine: @unchecked Sendable {
     private var queue: [Pending] = []
     private var nextSeq: UInt64 = 1
     private var latestPublished: Published?
+    /// Startup and wake steps can replace the frame without accepting a new sequence.
+    private var advancingClock = false
     private var effects: [Effect] = []
     private var unpresented: [(version: Int, time: Double)] = []
     private enum Phase { case ready, running, stopping, stopped }
@@ -217,6 +219,22 @@ public final class Engine: @unchecked Sendable {
         if Self.logEvents { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
+        return enqueueLocked(events, time: time, fromWorld: fromWorld, entry: entry)
+    }
+
+    /// AX synthesizes pointer events from a particular applied frame. Admit and
+    /// enqueue in one critical section, without waiting for Lean or the World.
+    func sendAccessibility(_ events: [Event], shown: Published) -> UInt64? {
+        let time = hostNow()
+        cond.lock()
+        defer { cond.unlock() }
+        guard phase == .running, accepting, !advancingClock, !wakeDue,
+              shown.version == latestPublished?.version, shown.throughSeq == nextSeq - 1 else { return nil }
+        if !clockHeld, let wake = shown.frame.wake, wake <= HostClock.monoMs() { return nil }
+        return enqueueLocked(events, time: time, fromWorld: false, entry: false)
+    }
+
+    private func enqueueLocked(_ events: [Event], time: Double, fromWorld: Bool, entry: Bool) -> UInt64 {
         guard !events.isEmpty else { return nextSeq - 1 }
         guard accepting, !fromWorld || restarts.isEmpty else { return nextSeq }
         for e in events {
@@ -365,7 +383,8 @@ public final class Engine: @unchecked Sendable {
     private var shouldBoot: Bool {
         cond.lock()
         defer { cond.unlock() }
-        return phase == .running && sendsClock && !clockHeld
+        advancingClock = phase == .running && sendsClock && !clockHeld
+        return advancingClock
     }
 
     /// Waits for input, a restart or a stop, or the wake deadline (then returns with nothing
@@ -466,6 +485,7 @@ public final class Engine: @unchecked Sendable {
             let barrier = needsCloseStep ? closeAttempt?.seq : nil
             let lastThrough = through
             let held = clockHeld
+            advancingClock = batch.isEmpty && restart == nil && barrier == nil && !held
             let window = latestPublished?.frame.surfaces.first { $0.kind == .window }?.place
             cond.unlock()
             // A wake taken as the clock was held: no clock to send, so nothing for Lean to hear.
@@ -523,6 +543,7 @@ public final class Engine: @unchecked Sendable {
             cond.unlock()
             throw SessionFailure.frame
         }
+        advancingClock = latestPublished == nil && sendsClock && !clockHeld
         latestPublished = p
         through = throughSeq
         // A guarded live quit must never land in the cross-frame UI effect pool.

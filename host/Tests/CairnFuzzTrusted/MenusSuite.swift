@@ -269,6 +269,7 @@ final class MenusSuite: Suite {
         _ = drain()
         for (label, rect) in perform {
             let done: Bool = MainActor.assumeIsolated {
+                view.applyLatestFrame()
                 let els = (view.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
                 guard let el = els.first(where: { $0.accessibilityIdentifier() == label }) else { return false }
                 return el.accessibilityPerformShowMenu()

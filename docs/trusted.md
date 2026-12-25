@@ -322,6 +322,14 @@ See [host.md](host.md) for how each piece works.
   real click at the centre of the node's rect: move, down, up, then the real pointer position
   again. This assumes the node's AX rect is inside its hit region and not covered by another
   control. The assumption holds when Lean's AX rect and hit rect agree (workstream C).
+  The host checks identity and geometry on main and compares publication and
+  accepted input under the same lock that queues the click, including AXShowMenu.
+  This rejects stale layouts without waiting for Lean. The events still contain
+  coordinates. A clock included with the click can change the layout before hit
+  testing, including when a timer becomes due after admission. The check does
+  not promise target identity across such changes. AXAdmissionTests holds a
+  boot step and a timer step separately. Worksheet tests stale controls during
+  inspector collapse and resize through the actual host.
 
 ### Text input
 

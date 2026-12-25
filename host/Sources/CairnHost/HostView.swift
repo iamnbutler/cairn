@@ -72,8 +72,13 @@ public final class HostView: NSView {
 
     // MARK: Window, size and scale
 
+    /// A standalone offscreen view can serve AX. A view removed from
+    /// its window cannot dispatch held elements until reattached.
+    private(set) var detached = false
+
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        detached = window == nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         updateSecureInput()
@@ -200,19 +205,21 @@ public final class HostView: NSView {
 
     /// A click at a node's centre, for accessibility presses: it goes through Lean's hit testing
     /// like any other click. The pointer is then put back where the mouse really is.
-    func click(at rect: Rect) {
+    func click(at rect: Rect, shown: Published) -> Bool {
         let c = Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2)
         var events: [Event] = [.pointerHover(c), .pointerDown(c, .primary, clicks: 1, Mods()), .pointerUp(c, .primary, Mods())]
         if let w = window {
             let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
             events.append(bounds.contains(p) ? .pointerHover(point(p)) : .pointerExit)
         }
-        sendEditing(events)
+        guard let seq = engine.sendAccessibility(events, shown: shown) else { return false }
+        textShadow.taint(seq: seq)
+        return true
     }
 
     /// A secondary click at a node's centre, for `AXShowMenu`: it opens the control's menu the way
     /// a right click does, through Lean's hit testing. The pointer is then put back.
-    func secondaryClick(at rect: Rect) {
+    func secondaryClick(at rect: Rect, shown: Published) -> Bool {
         let c = Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2)
         var events: [Event] = [.pointerHover(c), .pointerDown(c, .secondary, clicks: 1, Mods()),
                                .pointerUp(c, .secondary, Mods())]
@@ -220,7 +227,9 @@ public final class HostView: NSView {
             let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
             events.append(bounds.contains(p) ? .pointerHover(point(p)) : .pointerExit)
         }
-        sendEditing(events)
+        guard let seq = engine.sendAccessibility(events, shown: shown) else { return false }
+        textShadow.taint(seq: seq)
+        return true
     }
 
     // MARK: Cursor

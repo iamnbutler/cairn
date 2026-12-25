@@ -372,6 +372,14 @@ Counter moved to v1.)
   become clicks at the node's centre. `AXShowMenu` sends a secondary click. Both paths
   use `pointerHover` before down and after up to restore the real pointer position
   (or `pointerExit` outside). They go through Lean's hit test like any click.
+  On main, the element must still belong to the mirror and match the applied
+  control, role and visible geometry in a view of the same logical size.
+  A view removed from its window refuses actions until reattached. Standalone
+  offscreen views can serve AX. Under the engine condition the shown version
+  must be current, with all accepted events processed, no pending startup or
+  timer step and no wake already due. Only successful admission taints the
+  text shadow. A refused press or show-menu returns false and can be retried
+  after the new frame applies.
 - **Mouse during composition.** While there is marked text, mouse events go to the input
   context first, so the IME can commit or move within the composition.
 
