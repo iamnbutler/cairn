@@ -1,7 +1,7 @@
 module
 
 public import Cairn
-public import Sheet.Codec
+public import Sheet.Workbook
 
 /-! The sheet owns all data and history. The file session and draft live outside the undo stacks. -/
 
@@ -17,8 +17,12 @@ def cellKey (p : Pos) := p.row.val * colCount + p.col.val + 1
 def position (k : Nat) : Option Pos :=
   if k = 0 then none else Pos.ofNat? ((k - 1) / colCount) ((k - 1) % colCount)
 
-def cellRef (p : Pos) : ControlRef := ⟨2, cellKey p⟩
-def editor : ControlRef := ⟨3, 0⟩
+def cellRef (p : Pos) : ControlRef := ⟨16, cellKey p⟩
+def editor : ControlRef := ⟨17, 0⟩
+def mirrorBar : ControlRef := ⟨17, 1⟩
+def grip (c : Fin colCount) : ControlRef := ⟨18, c.val⟩
+def freezeRef : ControlRef := ⟨19, 0⟩
+def clearRef : ControlRef := ⟨13, 0⟩
 def undoRef : ControlRef := ⟨14, 0⟩
 def redoRef : ControlRef := ⟨15, 0⟩
 
@@ -40,7 +44,7 @@ deriving BEq, Repr
 
 inductive Notice where
   | ready | updated | pasted | undone | redone
-  | invalidEdit | rejectedPaste (error : Error)
+  | tooLong | singleLine | exportFailed | invalidEdit | rejectedPaste (error : Error)
 deriving BEq, Repr
 
 structure Model where
@@ -64,6 +68,12 @@ structure Model where
   gridlines : Bool := true
   /-- Arrows position the caret even when the displayed number is unchanged. -/
   inField : Bool := false
+  inCell : Bool := false
+  widths : Vector (Option Nat) colCount := .replicate _ none
+  frozenRows : Nat := 0
+  largeRows : Bool := false
+  /-- Original resolved width and override. Read only within a captured resize. -/
+  basis : Nat × Option Nat := (0, none)
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/
@@ -73,7 +83,7 @@ def readField (w : Worksheet) : Text.Field :=
   { field with anchor := 0 }
 
 def cancelDraft (s : Model) : Model :=
-  { s with field := readField s.book.current, editing := false, inField := false, notice := .ready }
+  { s with field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
 
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
@@ -130,7 +140,7 @@ def finishRead (s : Model) (r : Reply) : Model :=
     | none => { t with fileNotice := .invalid }
     | some w =>
       if replaceable s then
-        { inspector := s.inspector, gridlines := s.gridlines
+        { inspector := s.inspector, gridlines := s.gridlines, widths := s.widths, frozenRows := s.frozenRows, largeRows := s.largeRows
           book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
           source := .stored bytes, verified := true, nextReq := s.nextReq }
       else
@@ -180,6 +190,7 @@ def perform (s : Model) (a : Sheet.Action) : Model :=
     doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
     editing := result.error.isSome && s.editing
+    inCell := result.error.isSome && s.inCell
     inField := result.error.isSome && s.inField
     notice := match result.error, a with
       | some e, .paste _ => .rejectedPaste e
@@ -189,20 +200,6 @@ def perform (s : Model) (a : Sheet.Action) : Model :=
       | none, .paste _ => .pasted
       | none, .undo => .undone
       | none, .redo => .redone }
-
-def choose (s : Model) (k : Nat) : Model :=
-  match position k with
-  | some p => perform s (.select p p)
-  | none => s
-
-/-- Cairn maps Up/Down in a single-line field to Home/End. While editing, leave
-those and the horizontal arrows to the field. -/
-def navigation (p : Pos) : TextOp → Option Pos
-  | .moveLeft false => Pos.ofNat? p.row.val (p.col.val - 1)
-  | .moveRight false => Pos.ofNat? p.row.val (min (colCount - 1) (p.col.val + 1))
-  | .moveHome false => Pos.ofNat? (p.row.val - 1) p.col.val
-  | .moveEnd false => Pos.ofNat? (min (rowCount - 1) (p.row.val + 1)) p.col.val
-  | _ => none
 
 /-- After the last draft Undo, another Undo may cross back into worksheet
 history only when the unmarked committed value is restored. A divergent
@@ -215,14 +212,11 @@ def canUndo (s : Model) : Bool :=
 def canRedo (s : Model) : Bool :=
   !s.book.future.isEmpty && s.field.redoStack.isEmpty && !s.editing
 
-/-- The original field-to-sheet candidate mapping. Paste precedes single-line
-text normalization. A history candidate still needs final admission. -/
+/-- Only history can cross from field operations into v1 history. -/
 def actionFor (s : Model) : TextOp → Option Sheet.Action
-  | .paste t => some (.paste t)
   | .undo => if !s.field.undoStack.isEmpty || s.book.past.isEmpty then none else some .undo
   | .redo => if !s.field.redoStack.isEmpty || s.book.future.isEmpty then none else some .redo
-  | op => if s.editing then none else
-      (navigation s.book.current.selection.origin op).map fun p => .select p p
+  | _ => none
 
 /-- Field commands and menu presses must agree about committed history. -/
 def admitCandidate (s : Model) : Sheet.Action → Bool
@@ -233,26 +227,30 @@ def admitCandidate (s : Model) : Sheet.Action → Bool
 /-- A click or text selection enters caret navigation. Only an uncommitted
 value or composition can block a document command. Keep Field's own stacks. -/
 def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
+  let typing := match op with
+    | .insert _ | .setMarked .. => true
+    | _ => false
   let inField := s.inField || match op with
-    | .selectAll | .copy | .undo | .redo => false
+    | .selectAll | .copy | .undo | .redo | .unmark => false
     | _ => true
   let editing := field.marked.isSome || field.text != (readField s.book.current).text
-  { s with field, editing, inField, notice := .ready }
+  { s with field, editing, inField, inCell := s.inCell || (!s.inField && typing), notice := .ready }
+
+def overBudget (field : Text.Field) (op : TextOp) : Bool :=
+  match op with
+  | .insert str | .setMarked str .. | .paste str =>
+    str.utf8ByteSize > Workbook.maxSourceBytes ||
+      (Text.Field.apply op field).1.textString.utf8ByteSize > Workbook.maxSourceBytes
+  | _ => false
 
 def editField (s : Model) (op : TextOp) : Model × List Effect :=
+  if overBudget s.field op then ({ s with notice := .tooLong }, []) else
   let (field, effects) := Text.Field.apply op s.field
   (afterEdit s op field, effects)
 
-def caretMove (s : Model) : Sheet.Action → Bool
-  | .select .. => s.inField
-  | _ => false
-
 def input (s : Model) (op : TextOp) : Model × List Effect :=
   match actionFor s op with
-  | some a =>
-    if admitCandidate s a then
-      if caretMove s a then editField s op else (perform s a, [])
-    else (s, [])
+  | some a => if admitCandidate s a then (perform s a, []) else (s, [])
   | none => editField s op
 
 /-- Refusal preserves the entire state, including document revision, draft
@@ -285,5 +283,123 @@ theorem unchanged_return (s : Model) (h : s.editing = false ∨ sameValue s = tr
   · split
     · exact ⟨rfl, rfl, rfl⟩
     · next off => exact ⟨rfl, rfl, Bool.eq_false_iff.mpr off⟩
+
+
+def writeSheet (s : Model) (w : Worksheet) (notice : Notice) : Model :=
+  { s with book := ⟨w, s.book.current :: s.book.past.take (historyLimit - 1), []⟩,
+           field := readField w, inField := false, inCell := false, editing := false,
+           doc := s.doc.edit w, notice }
+
+def clearedSheet (w : Worksheet) : Worksheet :=
+  { w with cells := Vector.ofFn fun r => Vector.ofFn fun c =>
+      if w.selection.contains ⟨r, c⟩ then none else w.get ⟨r, c⟩ }
+
+def clearCells (s : Model) := writeSheet s (clearedSheet s.book.current) .updated
+
+/-- A v1 adapter. Only the destination cells are decoded. A clipboard operation
+must never replace unrelated legacy values with defaults from a failed migration. -/
+def numericBlock (w : Worksheet) (text : String) : Except Error Worksheet := do
+  let page : Workbook.Page := { selection := w.selection }
+  match page.paste text false with
+  | .error .jagged => throw .jagged
+  | .error .overflow => throw .overflow
+  | .error _ => throw .invalidInteger
+  | .ok block =>
+    let mut cells := w.cells
+    for r in List.finRange rowCount do
+      for c in List.finRange colCount do
+        if block.selection.contains ⟨r, c⟩ then
+          let src := (block.get ⟨r, c⟩).source
+          let value ← if src.isEmpty then pure none else some <$> parseInteger src
+          cells := cells.set r.val (cells[r.val].set c.val value)
+    return { cells, selection := block.selection }
+
+def pasteGrid (s : Model) (text : String) : Model :=
+  if text.isEmpty then s else
+  match numericBlock s.book.current text with
+  | .error e => { s with notice := .rejectedPaste e }
+  | .ok w => writeSheet s w .pasted
+
+def exportGrid (s : Model) (cut : Bool) : Model × List Effect :=
+  match Workbook.ofWorksheet s.book.current with
+  | .error _ => ({ s with notice := .exportFailed }, [])
+  | .ok b =>
+    let t := if cut && (clearedSheet s.book.current).cells != s.book.current.cells then clearCells s else s
+    (t, [.setClipboard b.active.copyTSV])
+
+/-- The draft owns paste and cut only in a text editor. Do not let text's
+single-line normalization silently concatenate a rectangular paste. -/
+def worksheetInput (s : Model) (op : TextOp) : Model × List Effect :=
+  match op with
+  | .paste text =>
+    if text.isEmpty then (s, [])
+    else if !s.inField then (pasteGrid s text, [])
+    else if text.contains '\n' || text.contains '\r' || text.contains '\t' then
+      ({ s with notice := .singleLine }, [])
+    else input s op
+  | .cut | .copy => if s.inField then input s op else exportGrid s (op == .cut)
+  | .deleteBackward | .deleteForward =>
+    if s.inField then input s op
+    else if (clearedSheet s.book.current).cells != s.book.current.cells then (clearCells s, [])
+    else (s, [])
+  | _ => input s op
+
+def selectRange (s : Model) (a f : Pos) : Model :=
+  let t := submit s
+  if t.editing then t else perform t (.select a f)
+
+def choose (s : Model) (k : Nat) (twice : Bool) : Model :=
+  match position k with
+  | none => s
+  | some p =>
+    let t := selectRange s p p
+    if twice && !t.editing then { t with inField := true, inCell := true } else t
+
+def rangeDrag (s : Model) (k : Nat) (d : Drag) : Model :=
+  match position k with
+  | none => s
+  | some a =>
+    let f := match d.hit with
+      | some ⟨16, i⟩ => (position i).getD a
+      | _ => a
+    selectRange s a f
+
+def setWidth (s : Model) (k : Nat) (width : Option Nat) : Model :=
+  if h : k < colCount then { s with widths := s.widths.set k width } else s
+
+def boundedWidth (n : Int) := max Workbook.minWidth (min Workbook.maxWidth n.toNat)
+
+/-- The window adapter records the laid width at the start. No live draft or
+history transaction is opened. Cancellation can keep the last real sample. -/
+def resizeColumn (s : Model) (k : Nat) (d : Drag) : Model :=
+  setWidth s k (if d.dx == 0 then s.basis.2 else some (boundedWidth (s.basis.1 + d.dx)))
+
+def arrow (p : Pos) (k : Key) : Pos :=
+  let r := p.row.val
+  let c := p.col.val
+  let dest := match k with
+    | .left => Pos.ofNat? r (c - 1)
+    | .right => Pos.ofNat? r (c + 1)
+    | .up => Pos.ofNat? (r - 1) c
+    | .down => Pos.ofNat? (r + 1) c
+    | _ => none
+  dest.getD p
+
+def direction : TextOp → Option (Key × Bool)
+  | .moveLeft b => some (.left, b)
+  | .moveRight b => some (.right, b)
+  | .moveHome b => some (.up, b)
+  | .moveEnd b => some (.down, b)
+  | _ => none
+
+def fieldInput (s : Model) (k : Nat) (op : TextOp) : Model × List Effect :=
+  if k == 1 then worksheetInput { s with inCell := false, inField := true } op else
+  match direction op with
+  | some (key, extend) =>
+    if s.inField then input s op else
+    let sel := s.book.current.selection
+    let p := arrow sel.focus key
+    (perform s (.select (if extend then sel.anchor else p) p), [])
+  | none => worksheetInput s op
 
 end Sheet.Desktop

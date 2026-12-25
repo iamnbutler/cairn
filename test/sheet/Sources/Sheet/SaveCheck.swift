@@ -29,7 +29,7 @@ enum SaveCheck {
                 n.label.contains($0) || n.value.contains($0)
             }
         }, "sample label or private storage in worksheet")
-        let cells = frame.ax.filter { $0.control?.claim == 2 }
+        let cells = frame.ax.filter { $0.control?.claim == 16 }
         try require(cells.count == 128 && cells.enumerated().allSatisfy { i, n in
             n.control?.key == UInt32(i + 1) && n.label == String(UnicodeScalar(65 + i % 8)!) + String(1 + i / 8)
         }, "wrong cell coordinates")
@@ -101,14 +101,14 @@ enum SaveCheck {
             try renderer.image(frame).writePNG(to: output.appendingPathComponent(name + ".png"))
         }
         func cells() throws -> [String] {
-            let values = (1...128).compactMap { control(2, UInt32($0))?.value }
+            let values = (1...128).compactMap { control(16, UInt32($0))?.value }
             try require(values.count == 128, "expected all 128 cells")
             return values
         }
         func verify(_ expected: [String], _ selected: [UInt32], _ range: String) throws {
             try neutral(frame)
             try require(try cells() == expected, "reopened values differ")
-            let keys = frame.ax.filter { $0.selected && $0.control?.claim == 2 }.compactMap { $0.control?.key }
+            let keys = frame.ax.filter { $0.selected && $0.control?.claim == 16 }.compactMap { $0.control?.key }
             try require(keys == selected, "selection differs: \(keys)")
             try shown("Selected " + range) // includes anchor and focus in order
             try shown("All changes saved")
@@ -147,11 +147,11 @@ enum SaveCheck {
         try start()
         try shown("Not saved")
         try neutral(frame)
-        try require(try cells().allSatisfy(\.isEmpty) && control(2, 1)?.selected == true, "new worksheet")
+        try require(try cells().allSatisfy(\.isEmpty) && control(16, 1)?.selected == true, "new worksheet")
         try step(.paste(try fixture()))
-        try click(2, 18)
+        try click(16, 18)
         try step(.insertText("360"), .key(.enter, Mods()))
-        try click(2, 44)
+        try click(16, 44)
         let before = try cells()
         try require(before[17] == "360" && before[43] == "93", "unexpected pre-paste values")
         var pasted = before
@@ -160,8 +160,10 @@ enum SaveCheck {
         try step(block)
         try require(try cells() == pasted, "2×2 paste differs")
         try shown("Pasted D6:E7")
-        try shown("Sum  480")
-        try shown("Count  4")
+        try shown("Sum")
+        try shown("480")
+        try shown("Count")
+        try shown("4")
         try choose(7)
         let held = try execute(1)
         let snapshot = try Data(contentsOf: file.url)
@@ -184,7 +186,7 @@ enum SaveCheck {
         try shown("Saved")
         try shown("All changes saved")
         try capture("saved")
-        try click(2, 1)
+        try click(16, 1)
         try choose(8)
         try step(execute(3))
         try verify(before, [44], "D6")
@@ -217,8 +219,10 @@ enum SaveCheck {
         try step(corrupt)
         try shown("Invalid file")
         try shown("Editing")
-        try require(try cells() == pasted && frame.textInput?.text == "987", "read discarded draft or cells")
+        try require(frame.textInput?.text == "987", "read discarded draft")
         try capture("corrupt")
+        try step(.key(.escape, Mods()))
+        try require(try cells() == pasted, "read discarded cells")
         try start()
         try shown("Invalid file")
         try require(command(7)?.enabled == false, "corrupt file writable at launch")

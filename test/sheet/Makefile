@@ -47,10 +47,14 @@ native: build
 	.build/debug/Sheet --toolbar-check >build/toolbar.log || { cat build/toolbar.log; exit 1; }
 	cat build/toolbar.log
 	@grep -qx 'worksheet toolbar PASS' build/toolbar.log || { echo 'sheet: missing native toolbar replay'; exit 1; }
+	.build/debug/Sheet --grid-check >build/grid.log || { cat build/grid.log; exit 1; }
+	cat build/grid.log
+	@grep -qx 'worksheet grid PASS' build/grid.log || { echo 'sheet: missing grid replay'; exit 1; }
 
 test: capture native
-	rm -f build/fuzz/Worksheet.json
+	rm -f build/fuzz/Worksheet.json build/fuzz77/Worksheet.json
 	cd lean && lake exe fuzz Worksheet --seed 0 --iterations 10 --steps 40 --out ../build/fuzz
+	cd lean && lake exe fuzz Worksheet --seed 77 --iterations 10 --steps 40 --out ../build/fuzz77
 	python3 check.py fuzz
 
 check: lint ledger audit kernel test

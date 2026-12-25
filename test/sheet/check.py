@@ -43,7 +43,7 @@ def check_capture():
     require(len(sequences) == 1 and sequences[0]["name"] == "worksheet", "missing worksheet replay")
     steps = sequences[0]["steps"]
     require([step["outcome"] for step in steps] == ["ok"] * 7, f"incomplete worksheet replay {steps}")
-    require([step["ref"] for step in steps] == ["^3", "^3", "^2#44", "^3", "^3", "^3", "^3"],
+    require([step["ref"] for step in steps] == ["^17", "^17", "^16#44", "^17", "^17", "^17", "^17"],
             "worksheet replay lost the field or D6 target")
     require([step["step"].get("op", {}).get("kind") for step in steps] ==
             ["insert", None, None, "paste", "paste", "undo", "redo"], "worksheet actions changed")
@@ -51,23 +51,33 @@ def check_capture():
     require(len(shots) == 8, "missing worksheet frames")
     for i, shot in enumerate(shots):
         controls = shot["controls"]
-        cells = [c for c in controls if c["claim"] == 2]
-        require([c["key"] for c in cells] == list(range(1, 129)), "missing or reordered cells")
-        require({c["claim"] for c in controls} == {2, 3, 12}, "duplicate commands or missing inspector")
-        field = [c["label"] for c in controls if c["claim"] == 3]
-        require(field == ["Value at " + ("A1" if i < 3 else "D6")], "entry and selection disagree")
-        require([c["label"] for c in cells] == [f"{chr(65 + k % 8)}{k // 8 + 1}" for k in range(128)],
+        cells = [c for c in controls if c["claim"] == 16]
+        if i == 1:
+            inline = [c for c in controls if c["claim"] == 17 and c["key"] == 0]
+            require(len(inline) == 1 and inline[0]["label"] == "A1", "missing inline A1")
+            require(inline[0]["rect"] == next(c["rect"] for c in shots[0]["controls"]
+                                               if c["ref"] == "^16#1"), "A1 editor missed the cell")
+        first = 2 if i == 1 else 1
+        require([c["key"] for c in cells] == list(range(first, 129)), "missing or reordered cells")
+        require({c["claim"] for c in controls} == {12, 16, 17, 18, 19, 20}, "duplicate commands or missing inspector")
+        field = [c["label"] for c in controls if c["claim"] == 17 and c["label"].startswith("Value at ")]
+        require(field == ["Value at " + ("A1" if i < 2 else "A2" if i == 2 else "D6")], "entry and selection disagree")
+        require([c["label"] for c in cells] == [f"{chr(65 + k % 8)}{k // 8 + 1}" for k in range(first - 1, 128)],
                 "cells need plain worksheet coordinates")
         require(Path("build/capture", shot["image"]).stat().st_size > 0, "empty image")
-    x, y, w, h = next(c["rect"] for c in shots[2]["controls"] if c["ref"] == "^2#44")
+    x, y, w, h = next(c["rect"] for c in shots[2]["controls"] if c["ref"] == "^16#44")
     require(steps[2]["at"] == [x + w // 2, y + h // 2], "D6 missed the actual target")
 
 
 def check_fuzz():
-    result = report("fuzz/Worksheet.json")
+    for directory in ("fuzz", "fuzz77"):
+        check_walk(report(directory + "/Worksheet.json"))
+
+
+def check_walk(result):
     require(result["mode"] == "runtime" and result["sequences"] == 10 and result["stepsRun"] == 400
             and result["failingSequences"] == 0, "incomplete runtime fuzz run")
-    for ref in ("^10", "^11", "^12", "^13", "^14", "^15"):
+    for ref in ("^11", "^12", "^13", "^14", "^15", "^16", "^17", "^18", "^19", "^20", "^21", "^22", "^23"):
         checks = result["claims"][ref]["checks"]
         require(checks["presence"] == 410, f"{ref} missing initial or step presence checks")
         if ref in ("^14", "^15"):

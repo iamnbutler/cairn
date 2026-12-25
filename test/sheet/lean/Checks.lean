@@ -1,6 +1,7 @@
 import Sheet
 import Checks.Codec
 import Checks.Desktop
+import Checks.Grid
 import Checks.Formula
 import Checks.Save
 import Checks.Workbook

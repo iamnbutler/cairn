@@ -86,7 +86,7 @@ theorem refused_bytes (s : Model) (bytes : ByteArray)
 
 def boot := send launch #[.clock {}]
 def fresh := send boot #[.reply 0 (.failed .notFound "new file")]
-def base := click fresh ⟨2, 44⟩
+def base := click fresh ⟨16, 44⟩
 def block := send base #[.paste tsv]
 def first := command block saveRef
 def undo := command first undoRef
@@ -128,9 +128,9 @@ def reopened := send reading #[.reply 3 (.bytes (Codec.encode reverse))]
   app.receive reading.app (.reply 4 (.failed .denied "other")) == (reading.app, [])
 #guard reopened.app.book == { current := reverse } && reopened.app.field == readField reverse &&
   reopened.app.source == .stored (Codec.encode reverse) && reopened.app.canClose && reopened.app.nextReq == 4 &&
-  shows reopened "Selected H16:G15" && neutral reopened && shows reopened "Sum  −63"
+  shows reopened "Selected H16:G15" && neutral reopened && shows reopened "Sum" && shows reopened "−63"
 #guard (send reopened #[.reply 3 (.bytes (Codec.encode opening))]).app == reopened.app
-#guard !((click reopened ⟨2, 1⟩).app.doc.dirty)
+#guard !((click reopened ⟨16, 1⟩).app.doc.dirty)
 -- An unrelated request takes 4. 5 saves the selection made AFTER the paste.
 def blanked := command reopened clear
 #guard blanked.app.book.current.cells == opening.cells &&
@@ -139,7 +139,7 @@ def blanked := command reopened clear
 
 def other := issue reopened.app fun id => (reopened.app, [.request id .frontmostApp])
 def edit := send { reopened with app := other.1 } #[.paste "7"]
-def selected := click edit ⟨2, 99⟩
+def selected := click edit ⟨16, 99⟩
 def writing := command selected saveRef
 #guard other.2 == [.request 4 .frontmostApp] && selected.app.book.current.selection == ⟨⟨12, 2⟩, ⟨12, 2⟩⟩
 #guard writes writing 5 selected.app.book.current && app.receive writing.app (.reply 4 .done) == (writing.app, [])
@@ -232,7 +232,7 @@ def refusedQuiet := send quietRead #[.reply 3 (.bytes .empty)]
 -- directions live, then move across dirty, pending, clean and refused states.
 def both := send fresh #[.paste "511", .paste "512", shortcut 'z']
 def pointed := click both editor
-def shiftedLeft := send both #[.key .left { shift := true }]
+def shiftedLeft := send pointed #[.key .left { shift := true }]
 def rightCell (rs : Screen) := selection (send rs #[.key .right {}])
 def sameStacks (rs : Screen) : Bool :=
   rs.app.book == both.app.book && rs.app.doc == both.app.doc && !rs.app.editing &&
@@ -246,7 +246,7 @@ def caretLeft := send pointed #[.key .left {}]
   rightCell caretLeft == [1]
 def submitSame := send caretLeft #[.key .enter {}]
 #guard sameStacks submitSame && rightCell submitSame == [2] &&
-  rightCell (send caretLeft #[.key .escape {}]) == [2] && rightCell (click caretLeft ⟨2, 3⟩) == [4]
+  rightCell (send caretLeft #[.key .escape {}]) == [2] && rightCell (click caretLeft ⟨16, 3⟩) == [4]
 #guard rightCell (command caretLeft clear) == [2] && rightCell (command caretLeft undoRef) == [2] &&
   rightCell (command caretLeft redoRef) == [2]
 #guard sameStacks (send both #[.insertText "0511", .key .enter {}])
@@ -281,7 +281,7 @@ def ackDraft := send pendingDraft #[.reply 1 .done]
 def fit77 : Screen :=
   let cfg : Runtime.Config := { metrics := Fuzz.randomMetrics 8166709558475580979 }
   let start := Runtime.start app cfg ⟨1033, 630⟩ 200
-  let step := fun s es => Runtime.stepBytesWithMenuKeys app cfg Frame.boundary s (encodeEvents es)
+  let step := fun s es => desktopBytes cfg s (encodeEvents es)
   let invalid := step start #[.clock {}, .reply 0 (.bytes ⟨#[255]⟩)]
   let closed := step invalid #[.menuSelect 9 inspectorRef]
   let opened := step closed #[.menuSelect 9 inspectorRef]
@@ -304,7 +304,7 @@ def fitsMinimum (s : Model) : Bool :=
   let l := Layout.layout roomyType size (view s { size, focus := some editor })
   Layout.checkPressable size l && Layout.controlsNonempty l
 
-def largeRange := (send (click fresh ⟨2, 119⟩)
+def largeRange := (send (click fresh ⟨16, 119⟩)
   #[.paste "-123456789012\t-212345678901\n-334567890123\t-123456789012"]).app
 #guard rangeName largeRange.book.current.selection == "G15:H16" &&
   (summary largeRange.book.current).sum == -793827147048

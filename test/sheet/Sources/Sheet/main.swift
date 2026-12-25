@@ -20,8 +20,8 @@ if CommandLine.arguments.contains("--save-check") {
 }
 func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
     let toolbar = NativeToolbar(identifier: "Worksheet.Commands", items: [
-        .command(.init(claim: 14), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 10)]),
-        .command(.init(claim: 15), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 10, key: 1)]),
+        .command(.init(claim: 14), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 23)]),
+        .command(.init(claim: 15), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 23, key: 1)]),
         .space, .flexibleSpace, .space,
         .command(.init(claim: 7), symbol: "square.and.arrow.down", priority: .high),
         .command(.init(claim: 8), symbol: "arrow.clockwise", priority: .low),
@@ -31,6 +31,9 @@ func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
                            makeWorld: { _ in world }) { LeanCore(app) }
 }
 
+if CommandLine.arguments.contains("--grid-check") {
+    exit(GridCheck.run(app: app, size: size))
+}
 if CommandLine.arguments.contains("--toolbar-check") {
     exit(ToolbarCheck.run(app: app, size: size))
 }

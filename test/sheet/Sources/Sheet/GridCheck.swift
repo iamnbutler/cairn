@@ -1,0 +1,582 @@
+import AppKit
+import CairnFrame
+import CairnHost
+import CairnRender
+
+/// Linked worksheet, native event delivery and private clipboard. Never show the window.
+@MainActor
+enum GridCheck {
+    static func element(_ view: HostView, _ id: String) throws -> NSAccessibilityElement {
+        var children = view.accessibilityChildren() ?? []
+        while let child = children.popLast() {
+            guard let item = child as? NSAccessibilityElement else { continue }
+            if item.accessibilityIdentifier() == id { return item }
+            children.append(contentsOf: item.accessibilityChildren() ?? [])
+        }
+        throw SaveCheck.Failure("no AX element \(id)")
+    }
+
+    static func run(app: LeanApp, size: Size) -> Int32 {
+        do {
+            try exercise(app, size)
+            print("worksheet grid PASS")
+            return 0
+        } catch {
+            print("worksheet grid failed: \(error)")
+            return 1
+        }
+    }
+
+    static func exercise(_ app: LeanApp, _ size: Size) throws {
+        let require = SaveCheck.require
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let world = World(devices: .inert)
+        world.holdRequests()
+        let config = worksheet(app, size, world: world)
+        let engine = Engine(size: size, scalePercent: 200, world: config.makeWorld(true), makeCore: config.makeCore)
+        let view = HostView(engine: engine, renderer: config.makeRenderer(),
+                            size: NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
+        let board = NSPasteboard(name: .init("cairn.grid.\(UUID().uuidString)"))
+        view.pasteboard = board
+        view.effectHook = { if case .setClipboard = $0 { false } else { true } }
+        let surfaces = SurfaceHost(engine: engine, mode: .live) { MetalRenderer() }
+        NSApp.mainMenu = CairnApp.menu(title: config.title)
+        view.onApply = { surfaces.apply($0) }
+        engine.start()
+        defer {
+            view.shutDown()
+            _ = engine.waitUntilStopped()
+            board.releaseGlobally()
+        }
+        guard var frame = engine.wait(through: 0)?.frame else { throw SaveCheck.Failure("startup") }
+        let window = config.makeWindow(view: view, surfaces: surfaces, first: frame, persistToolbar: false)
+        window.ignoresMouseEvents = true
+        func settle(_ events: [Event] = []) throws {
+            guard let p = engine.wait(through: engine.send(events)) else { throw SaveCheck.Failure("frame timeout") }
+            view.applyLatestFrame()
+            frame = p.frame
+            try require(!window.isVisible && !window.isKeyWindow, "window shown")
+        }
+        try settle([.reply(id: 0, .failed(.notFound, "new"))])
+        func node(_ claim: UInt32, _ key: UInt32 = 0) throws -> AxNode {
+            guard let n = frame.ax.first(where: { $0.control == .init(claim: claim, key: key) }) else {
+                throw SaveCheck.Failure("missing ^\(claim)#\(key)")
+            }
+            return n
+        }
+        func cell(_ key: UInt32) throws -> AxNode { try node(16, key) }
+        func center(_ node: AxNode) -> Point {
+            let r = node.rect
+            return Point(x: r.x + r.w / 2, y: r.y + r.h / 2)
+        }
+        func mouse(_ type: NSEvent.EventType, _ point: Point, _ clicks: Int = 1) {
+            let local = NSPoint(x: CGFloat(point.x), y: CGFloat(point.y))
+            let e = NSEvent.mouseEvent(with: type, location: view.convert(local, to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: e)
+            case .leftMouseDragged: view.mouseDragged(with: e)
+            case .leftMouseUp: view.mouseUp(with: e)
+            case .mouseMoved: view.mouseMoved(with: e)
+            default: preconditionFailure()
+            }
+        }
+        func click(_ n: AxNode, _ count: Int = 1) {
+            mouse(.leftMouseDown, center(n), count)
+            mouse(.leftMouseUp, center(n), count)
+        }
+        func type(_ char: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code)!
+            window.firstResponder?.keyDown(with: e)
+        }
+        func send(_ selector: Selector) throws {
+            try require(NSApp.sendAction(selector, to: view, from: nil), "edit action \(selector)")
+        }
+        if CommandLine.arguments.contains("--bench") {
+            try benchmark(engine, frame)
+            return
+        }
+        try ToolbarCheck.capture(window, frame, "grid-opening")
+        try click(cell(1))
+        type("6", 22)
+        type("7", 26)
+        try settle()
+        try require(frame.textInput?.text == "67", "A1 draft")
+        try ToolbarCheck.capture(window, frame, "grid-draft")
+        try click(cell(2))
+        try settle()
+        try ToolbarCheck.capture(window, frame, "grid-click")
+        print("click B1 · A1=\(try cell(1).value.debugDescription), B1 selected=\(try cell(2).selected)")
+        try require(try cell(1).value == "67" && cell(2).selected, "click dropped A1")
+        if CommandLine.arguments.contains("--clipboard-order") {
+            for cut in [false, true] {
+                try click(cell(1))
+                try settle()
+                board.clearContents()
+                try require(board.setString("9988", forType: .string), "seed")
+                try send(cut ? #selector(NSText.cut(_:)) : #selector(NSText.copy(_:)))
+                try click(cell(cut ? 4 : 2))
+                try send(#selector(NSText.paste(_:)))
+                try click(cell(3))
+                type("8", 28)
+                let target = engine.lastSeq
+                let deadline = hostNow() + 10
+                while (view.shown?.throughSeq ?? 0) < target && hostNow() < deadline {
+                    view.applyLatestFrame()
+                    _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+                }
+                guard let shown = view.shown, shown.throughSeq >= target else { throw SaveCheck.Failure("paste timeout") }
+                frame = shown.frame
+                let value = try cell(cut ? 4 : 2).value
+                let copied = board.string(forType: .string)
+                print("no-gap cut=\(cut) destination=\(value) board=\(copied.debugDescription)")
+                try require(try cell(1).value == (cut ? "" : "67") && value == "67" && copied == "67\n" &&
+                    node(17).label == "C1" && frame.textInput?.text == "8", "clipboard ordering")
+                try settle([.key(.escape, Mods())])
+            }
+            return
+        }
+        try settle([.undo])
+        try require(try cell(1).value.isEmpty && cell(1).selected, "single undo")
+        type("6", 22)
+        type("7", 26)
+        type("\u{1b}", 53)
+        try click(cell(2))
+        try settle()
+        try require(try cell(1).value.isEmpty && cell(2).selected, "Escape wrote A1")
+
+        func selection(_ expected: [UInt32]) throws {
+            let selected = frame.ax.filter { $0.selected && $0.control?.claim == 16 }.compactMap { $0.control?.key }
+            try require(selected == expected, "selection \(selected), expected \(expected)")
+        }
+        func has(_ label: String) -> Bool { frame.ax.contains { $0.label == label } }
+        func at(_ p: Point, _ dx: Int32, _ dy: Int32 = 0) -> Point { Point(x: p.x + dx, y: p.y + dy) }
+        func menu(_ id: String) throws {
+            guard let (m, i) = surfaces.bar?.find(id) else { throw SaveCheck.Failure("menu \(id)") }
+            m.update()
+            try require(m.items[i].isEnabled, "disabled \(id)")
+            m.performActionForItem(at: i)
+        }
+        func paste(_ text: String?) throws {
+            board.clearContents()
+            if let text { try require(board.setString(text, forType: .string), "seed board") }
+            try send(#selector(NSText.paste(_:)))
+            try settle()
+        }
+        func drag(_ start: Point, _ end: Point) {
+            mouse(.leftMouseDown, start)
+            mouse(.leftMouseDragged, end)
+            mouse(.leftMouseUp, end)
+        }
+        func snapshot(_ name: String, small: Bool = false) throws {
+            try ToolbarCheck.capture(window, frame, name)
+            if small {
+                let url = DemoFile.package.appendingPathComponent("build/toolbar-check/\(name)-1x.png")
+                try Renderer().image(frame, scale: 1).writePNG(to: url)
+            }
+        }
+        func windowSize(_ w: Int32, _ h: Int32) throws {
+            window.setContentSize(NSSize(width: CGFloat(w), height: CGFloat(h)))
+            try settle()
+            try require(frame.size == Size(w: w, h: h), "offscreen window size \(frame.size)")
+        }
+
+        // Exercise actual Tab, Shift-Tab, Return and an invalid click without
+        // forcing focus or calling the sheet machine.
+        type("4", 21)
+        type("\t", 48)
+        try settle()
+        try require(try cell(2).value == "4" && cell(3).selected, "Tab")
+        type("\u{19}", 48, .shift)
+        try settle()
+        try selection([2])
+        type("5", 23)
+        type("\r", 36)
+        try settle()
+        try require(try cell(2).value == "5" && cell(10).selected, "Return")
+        type("-", 27)
+        try click(cell(11))
+        try settle()
+        try require(try node(17).label == "B2" && frame.textInput?.text == "-" &&
+                    has("Enter a whole number, such as 125 or -10."), "invalid click")
+        try snapshot("grid-invalid")
+        type("2", 19)
+        try click(cell(11))
+        try settle()
+        try require(try cell(10).value == "-2" && cell(11).selected, "invalid retry")
+        try click(cell(10), 2)
+        try settle()
+        try require(try node(17).label == "B2" && node(17).focused && node(17, 1).value == "-2", "double click")
+        view.doCommand(by: #selector(NSResponder.moveRight(_:)))
+        view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        try settle()
+        let selected = frame.textInput
+        try paste(nil)
+        try require(frame.textInput == selected, "empty board deleted editor selection")
+        try paste("3\t4\n")
+        try require(frame.textInput == selected && has("Paste one line in the editor."), "editor pasted a grid")
+        try send(#selector(NSText.copy(_:)))
+        try settle()
+        try require(board.string(forType: .string) == "2", "substring copy")
+        try send(#selector(NSText.cut(_:)))
+        try settle()
+        try require(frame.textInput?.text == "-" && board.string(forType: .string) == "2", "substring cut")
+        try menu("^23")
+        try settle()
+        try require(frame.textInput?.text == "-2", "field undo")
+        try paste("6")
+        try require(try node(17, 1).value == "-6" && frame.textInput?.text == "-6", "editor paste")
+        try click(node(17, 1))
+        try settle()
+        try require(try node(17).focused && node(17).label == "Value at B2" && cell(10).value == "-2" &&
+                    frame.textInput?.text == "-6", "bar lost shared draft")
+        type("\u{7f}", 51)
+        try settle()
+        try require(try cell(10).value == "-2" && frame.textInput?.text == "-", "bar Delete cleared grid")
+        try menu("^23")
+        try settle()
+        try menu("^23#1")
+        try settle()
+        try require(frame.textInput?.text == "-", "bar menu history")
+        try settle([.key(.escape, Mods())])
+        try require(try cell(10).value == "-2", "draft changed B2")
+        print("grid · native edit, click veto, Tab, Return, editor clipboard, bar and field history")
+
+        let minSize = Size(w: 864, h: 580)
+        for size in [minSize, size, Size(w: 1440, h: 920), Size(w: 1440, h: 1800)] {
+            try windowSize(size.w, size.h)
+            for open in [true, false] {
+                let a = try cell(1).rect
+                let h = try cell(128).rect
+                try require(has("Inspector") == open && a.h == 28 && h.h == 28 && h.y - a.y == 15 * 28 &&
+                            a.w >= 74 && a.w <= 116 && h.w == a.w && h.x == a.x + 7 * a.w, "grid density")
+                print("grid", size, "inspector", open, "first/last", a, h)
+                for j in UInt32(0)..<16 {
+                    let row = try node(20, 8 + j)
+                    try require(row.label == String(j + 1) && row.rect.y == a.y + Int32(j) * 28, "numeric row header")
+                }
+                for j in UInt32(0)..<8 {
+                    let grip = try node(18, j).rect
+                    let x = a.x + (Int32(j) + 1) * a.w
+                    try require(grip.x == x - 5 && grip.w == 10 && grip.y + grip.h == a.y &&
+                                center(node(20, j)).x == x - (a.w + 1) / 2, "grip \(j) \(grip)")
+                }
+                try menu("^11")
+                try settle()
+            }
+        }
+        try windowSize(minSize.w, minSize.h)
+        try click(cell(19))
+        try settle([.pointerExit])
+        try snapshot("grid-c3", small: true)
+        let grip = try center(node(18))
+        let initialWidth = try cell(1).rect.w
+        mouse(.mouseMoved, grip)
+        try settle()
+        try require(frame.cursor == .pointer, "grip hover")
+        try snapshot("grid-hover")
+        let grab = at(grip, -4)
+        mouse(.leftMouseDown, grab)
+        mouse(.leftMouseDragged, at(grab, 2))
+        mouse(.leftMouseUp, at(grab, 2))
+        try settle()
+        try require(try cell(1).rect.w == initialWidth, "jitter changed width")
+        mouse(.leftMouseDown, grab)
+        mouse(.leftMouseDragged, at(grab, -200))
+        try settle()
+        try require(try cell(1).rect.w == 40 && cell(2).rect.w == initialWidth, "minimum width")
+        mouse(.leftMouseDragged, at(grab, 950))
+        try settle()
+        try require(try cell(1).rect.w == 599 && cell(2).rect.w == 0, "maximum extends past viewport")
+        mouse(.leftMouseDragged, at(grab, 9))
+        try settle()
+        try require(try cell(1).rect.w == initialWidth + 9, "resize did not reverse from clamp")
+        try menu("^11")
+        try settle()
+        mouse(.leftMouseUp, at(grab, 53))
+        try settle()
+        try require(try cell(1).rect.w == initialWidth + 53 && cell(2).rect.w != initialWidth, "retargeted grip")
+        try menu("^11")
+        try settle()
+        try require(try cell(1).rect.w == initialWidth + 53 && cell(2).rect.w == initialWidth &&
+                    cell(19).selected, "manual width lost")
+        // No click, setFocus or first responder call between the release and typing.
+        type("7", 26)
+        type("8", 28)
+        try settle()
+        try require(try node(17).focused && node(17).label == "C3" && frame.textInput?.text == "78", "lost resize focus")
+        try snapshot("grid-resized-edit", small: true)
+        type("\r", 36)
+        try settle()
+        try paste("7\t-3\n0\t9\n")
+        try selection([27,28,35,36])
+        try menu("^14")
+        try settle()
+        try require(try cell(19).value == "78" && cell(27).value.isEmpty && cell(1).rect.w == initialWidth + 53,
+                    "Undo after resize")
+        try menu("^14")
+        try settle()
+        try require(try cell(19).value.isEmpty && cell(1).rect.w == initialWidth + 53, "phantom resize history")
+        try click(node(18), 2)
+        try settle()
+        try require(try cell(1).rect.w == initialWidth, "reset width")
+        // The press is three points right of the divider. A one-sample release
+        // must use the true displacement, even for H.
+        let last = try at(center(node(18, 7)), 3)
+        mouse(.leftMouseDown, last)
+        mouse(.leftMouseUp, at(last, -14))
+        try settle()
+        try require(try cell(8).rect.w == initialWidth - 14 && cell(7).rect.w == initialWidth, "last divider up-only")
+        try click(node(18, 7), 2)
+        try settle()
+        let a1 = try center(cell(1)), c3 = try center(cell(19))
+        let e5 = try center(cell(37))
+        mouse(.leftMouseDown, c3)
+        mouse(.leftMouseDragged, e5)
+        try settle()
+        try selection([19,20,21,27,28,29,35,36,37])
+        mouse(.leftMouseDragged, at(a1, -500, -500))
+        try settle()
+        try selection([1,2,3,9,10,11,17,18,19])
+        mouse(.leftMouseUp, at(a1, 0, 1000))
+        try settle()
+        try selection((2...15).flatMap { row in (1...3).map { UInt32(row * 8 + $0) } })
+        mouse(.leftMouseDown, c3)
+        mouse(.leftMouseUp, e5)
+        try settle()
+        try selection([19,20,21,27,28,29,35,36,37])
+        // Excursion crosses a cell edge then returns one point over it. Dropping
+        // the middle sample would leave the old selection or produce a click.
+        let edge = try at(a1, cell(1).rect.w / 2 - 1)
+        try settle([.pointerDown(edge, .primary, clicks: 1, Mods()), .pointerMove(c3),
+                    .pointerMove(edge), .pointerUp(at(edge, 1), .primary, Mods())])
+        try selection([1,2])
+        try drag(center(node(20, 2)), center(node(20)))
+        try settle()
+        try selection((0...15).flatMap { row in (1...3).map { UInt32(row * 8 + $0) } })
+        try drag(center(node(20, 9)), center(node(20, 10)))
+        try settle()
+        try selection(Array(9...24))
+        print("grid · density, grips, hysteresis, cross-boundary ranges and headers")
+
+        // No buttonless, AX, crossing or stale-up point is an extra sample.
+        func beginHold() throws {
+            mouse(.leftMouseDown, grip)
+            mouse(.leftMouseDragged, at(grip, 19))
+            try settle()
+            try require(try cell(1).rect.w == initialWidth + 19, "held sample")
+        }
+        func finishHold() throws {
+            mouse(.leftMouseUp, at(grip, 100))
+            try settle()
+            try require(try cell(1).rect.w == initialWidth + 19, "false sample on interruption")
+            try click(node(18), 2)
+            try settle()
+        }
+        try beginHold()
+        let target = try element(view, "^16#19")
+        try require(!target.accessibilityPerformShowMenu(), "cell advertised a nonexistent menu")
+        try require(target.accessibilityPerformPress(), "AX press during hold")
+        try settle()
+        try selection([19])
+        try finishHold()
+        try beginHold()
+        mouse(.mouseMoved, e5)
+        try settle()
+        try finishHold()
+        try beginHold()
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        try settle()
+        try finishHold()
+        try settle([.windowFocus(true)])
+        func cross(_ kind: NSEvent.EventType, _ p: Point) {
+            let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
+            let e = NSEvent.enterExitEvent(with: kind, location: view.convert(local, to: nil), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                trackingNumber: 0, userData: nil)!
+            if kind == .mouseExited { view.mouseExited(with: e) } else { view.mouseEntered(with: e) }
+        }
+        mouse(.leftMouseDown, c3)
+        mouse(.leftMouseDragged, a1)
+        cross(.mouseExited, at(a1, -300))
+        cross(.mouseEntered, e5)
+        try settle()
+        try selection([1,2,3,9,10,11,17,18,19])
+        mouse(.leftMouseDragged, e5)
+        try settle()
+        try selection([19,20,21,27,28,29,35,36,37])
+        mouse(.mouseMoved, a1)
+        mouse(.leftMouseUp, a1)
+        try settle()
+        try selection([19,20,21,27,28,29,35,36,37])
+
+        // Reverse both axes. A prefilled destination detects missing trailing
+        // fields, omitted empty rows, and blank/zero confusion.
+        try click(cell(1))
+        try settle()
+        let block = "0\t-42\t\n15\t\t9\n\t\t\n"
+        try paste(block)
+        drag(c3, a1)
+        try settle()
+        try require(has("Selected C3:A1"), "direction lost")
+        try menu("^11")
+        try settle()
+        try selection([1,2,3,9,10,11,17,18,19])
+        try menu("^11")
+        try settle()
+        try paste(nil)
+        try send(#selector(NSText.copy(_:)))
+        try settle()
+        try require(board.string(forType: .string) == block, "reversed grid copy")
+        try click(cell(37))
+        try settle([.paste("1\t1\t1\n1\t1\t1\n1\t1\t1")])
+        try click(cell(37))
+        try send(#selector(NSText.paste(_:)))
+        try settle()
+        let dest: [UInt32] = [37,38,39,45,46,47,53,54,55]
+        let written = ["0","-42","","15","","9","","",""]
+        func values() throws -> [String] { try dest.map { try cell($0).value } }
+        try selection(dest)
+        try require(try values() == written, "paste lost blank or number")
+        try menu("^14")
+        try settle()
+        try require(try values() == Array(repeating: "1", count: 9), "grid paste Undo")
+        try paste(nil)
+        try menu("^15")
+        try settle()
+        try require(try values() == written, "no-text destroyed redo")
+        try send(#selector(NSText.cut(_:)))
+        try settle()
+        try require(try values().allSatisfy(\.isEmpty) && board.string(forType: .string) == block, "grid Cut")
+        try menu("^14")
+        try settle()
+        try require(try values() == written, "grid Cut Undo")
+        type("\u{7f}", 51)
+        try settle()
+        try selection(dest)
+        try require(try values().allSatisfy(\.isEmpty), "Delete did not clear range")
+        try menu("^14")
+        try settle()
+        try require(try values() == written, "Delete Undo")
+        try drag(center(cell(54)), center(cell(55)))
+        try settle()
+        try send(#selector(NSText.copy(_:)))
+        try settle()
+        try require(board.string(forType: .string) == "\t\n", "empty columns")
+        try drag(center(cell(10)), center(cell(18)))
+        try settle()
+        try send(#selector(NSText.copy(_:)))
+        try settle()
+        try require(board.string(forType: .string) == "\n\n", "empty rows")
+        try click(cell(1))
+        try settle()
+        try paste("\"7\n8\"")
+        try require(try cell(1).value == "0" && cell(9).value == "15" && has("Nothing pasted. Use whole numbers."),
+                    "multiline quote wrote cells")
+        try paste("\"-987654\"")
+        drag(grip, at(grip, -50))
+        try settle([.pointerExit])
+        try require(try cell(1).rect.w == 40 && cell(1).value == "-987654" && has("##") &&
+                    frame.textInput?.text == "-987654", "narrow number or sign clipped")
+        try snapshot("grid-overflow")
+        try menu("^22#2")
+        try settle()
+        try require(try cell(1).rect.w == 52, "keyboard width")
+        try menu("^22")
+        try settle()
+        print("grid · AX interruption, re-entry, lost up, grid clipboard, Delete, overflow")
+
+        // The first data row stays fixed while the body scrolls. Drive the
+        // View/Table commands from the real native menu and use Lean geometry.
+        try paste("1\t2\t3\t4\t5\t6\t7\t8\n" +
+            (2...16).map { r in (1...8).map { String(r * 10 + $0) }.joined(separator: "\t") }.joined(separator: "\n"))
+        try click(cell(19))
+        try settle()
+        try menu("^21")
+        try settle()
+        try menu("^19")
+        try settle()
+        let first = try cell(1).rect
+        let scroll = try center(cell(33))
+        try settle([.scroll(scroll, dx: 0, dy: 108)])
+        try require(try cell(1).rect == first && cell(9).rect.h == 0 && cell(33).rect.y == first.y + first.h + 1 &&
+                    node(20, 12).rect.y == cell(33).rect.y, "freeze or vertical alignment")
+        try menu("^19")
+        try settle()
+        try require(try cell(1).rect.h == 0, "unfreeze did nothing")
+        try menu("^19")
+        try settle()
+        let b = try center(node(18, 1))
+        drag(b, at(b, 88))
+        try settle()
+        try settle([.scroll(scroll, dx: 5000, dy: 5000)])
+        let h16 = try cell(128).rect
+        try require(try h16.w == initialWidth && h16.h == 36 && cell(8).rect.x == h16.x &&
+                    cell(8).rect.y == first.y && center(node(20, 7)).x == center(cell(128)).x &&
+                    node(20, 23).rect.y == h16.y, "last row or column unreachable")
+        try drag(center(cell(128)), center(cell(102)))
+        try settle([.pointerExit])
+        try selection([102,103,104,110,111,112,118,119,120,126,127,128])
+        try snapshot("grid-frozen", small: true)
+        try settle([.windowFocus(false)])
+        try snapshot("grid-frozen-inactive")
+        try settle([.windowFocus(true)])
+        try click(cell(128), 2)
+        try settle()
+        try require(try node(17).label == "H16" && frame.textInput?.rect == h16, "scrolled editor geometry")
+        try snapshot("grid-frozen-editor")
+        try settle([.key(.escape, Mods())])
+        view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        view.doCommand(by: #selector(NSResponder.moveUpAndModifySelection(_:)))
+        try settle()
+        try selection([119,120,127,128])
+        try require(has("Selected H16:G15"), "Shift anchor")
+        view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+        try settle()
+        try selection([118])
+        try settle([.scroll(scroll, dx: -5000, dy: -5000)])
+        try require(try cell(1).rect == first && cell(128).rect.h == 0, "negative scroll")
+        try settle([.key(.right, Mods()), .key(.right, Mods()), .key(.down, Mods())])
+        try require(try cell(128).rect == h16 && cell(128).selected, "keyboard did not reveal H16")
+        print("grid · scrolled frozen geometry, last cell, Shift arrows, reveal")
+    }
+    /// Precompute every input. Exclude setup, release, drawing and presentation.
+    static func benchmark(_ engine: Engine, _ frame: Frame) throws {
+        let cells = frame.ax.filter { $0.control?.claim == 16 }
+        guard cells.count == 128, let grip = frame.ax.first(where: { $0.control == .init(claim: 18) }) else {
+            throw SaveCheck.Failure("benchmark geometry")
+        }
+        func center(_ rect: Rect) -> Point { Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2) }
+        let a1 = center(cells[0].rect), divider = center(grip.rect)
+        let blank = Point(x: 2, y: 2)
+        func burst(_ name: String, _ events: [Event], _ report: Bool = true) throws {
+            let t = hostNow()
+            let seq = engine.send(events)
+            guard engine.wait(through: seq, timeout: 60) != nil else { throw SaveCheck.Failure("burst timeout") }
+            if report { print("burst", name, events.count, (hostNow() - t) * 1000) }
+        }
+        for n in [8, 400] {
+            let points = (0..<n).map { center(cells[($0 * 37 + 1) % 128].rect) }
+            let hover = points.map(Event.pointerHover), motion = points.map(Event.pointerMove)
+            let resize = (0..<n).map { i in Event.pointerMove(Point(x: divider.x + Int32(4 + i * 7 % 63), y: divider.y)) }
+            let arrows = (0..<n).map { Event.key($0.isMultiple(of: 2) ? .right : .left, Mods()) }
+            let typing = (0..<n).map { _ in Event.insertText("1") }
+            for _ in 0..<6 {
+                try burst("setup", [.pointerHover(a1), .pointerDown(a1, .primary, clicks: 1, Mods()),
+                                    .pointerUp(a1, .primary, Mods())], false)
+                try burst("arrow", arrows)
+                try burst("hover", hover)
+                try burst("edit", typing)
+                try burst("cancel", [.key(.escape, Mods())], false)
+                for (name, start, events) in [("cell", a1, motion), ("resize", divider, resize), ("blank", blank, motion)] {
+                    try burst("down", [.pointerDown(start, .primary, clicks: 1, Mods())], false)
+                    try burst(name, events)
+                    try burst("up", [.pointerUp(start, .primary, Mods())], false)
+                }
+            }
+        }
+    }
+}

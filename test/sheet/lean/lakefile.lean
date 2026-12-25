@@ -14,7 +14,8 @@ lean_lib Sheet where
 
 @[default_target]
 lean_lib Worksheet where
-  roots := #[`Worksheet.Abi, `Worksheet]
+  roots := #[`Worksheet.Model, `Worksheet.Grid, `Worksheet.View, `Worksheet,
+             `Worksheet.Interaction, `Worksheet.Abi]
   defaultFacets := #[LeanLib.staticFacet]
 
 /-- Build examples separately so an app importing Sheet never links test data. -/

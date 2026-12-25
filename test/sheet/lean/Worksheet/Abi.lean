@@ -1,6 +1,6 @@
 module
 
-public import Worksheet
+public import Worksheet.Interaction
 
 @[expose] public section
 
@@ -16,7 +16,7 @@ def appInit (w h scalePercent : UInt32) : Runtime.State Model :=
 
 @[export cairn_app_step]
 def appStep (s : Runtime.State Model) (events : ByteArray) : Runtime.State Model :=
-  Runtime.stepBytesWithMenuKeys app cfg Frame.boundary s events
+  desktopBytes cfg s events
 
 @[export cairn_app_frame]
 def appFrame (s : Runtime.State Model) : ByteArray := Runtime.frameBytes Frame.boundary s
