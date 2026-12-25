@@ -78,12 +78,14 @@ import CairnFrame
         guard let file = main.items.first(where: { $0.submenu?.title == "File" })?.submenu,
               let urls = coordinator?.presentation.recentURLs, !urls.isEmpty else { return }
         let menu = NSMenu(title: "Open Recent")
+        let names = Dictionary(grouping: urls, by: \.lastPathComponent)
         for url in urls {
-            let item = menu.addItem(withTitle: url.lastPathComponent, action: #selector(reopen), keyEquivalent: "")
+            let title = names[url.lastPathComponent]?.count == 1 ? url.lastPathComponent : url.path
+            let item = menu.addItem(withTitle: title, action: #selector(reopen), keyEquivalent: "")
             item.target = self
             item.representedObject = url
         }
-        recent = NSMenuItem()
+        recent = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
         recent.submenu = menu
         file.addItem(recent)
     }

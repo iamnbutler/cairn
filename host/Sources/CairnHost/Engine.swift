@@ -150,6 +150,7 @@ public final class Engine: @unchecked Sendable {
     // bootstrap (including the first clock) is itself publication one.
     private var document: (app: LeanApp, id: UInt64, limits: DocumentLimits, seed: DocumentBootstrap)?
     var onDocument: (@MainActor @Sendable (DocumentFrame, Published) -> Void)?
+    var onDocumentFault: (@MainActor @Sendable () -> Void)?
     var onDocumentStopped: (@MainActor @Sendable () -> Void)?
     var onRefusal: (@MainActor @Sendable () -> Void)?
     private var staged: (attempt: DocumentAttempt, barrier: UInt64)?
@@ -498,6 +499,7 @@ public final class Engine: @unchecked Sendable {
             terminalFailure = failure
             endSession()
             cond.unlock()
+            if let onDocumentFault { DispatchQueue.main.async { onDocumentFault() } }
             FileHandle.standardError.write(Data("cairn: session failed (\(failure))\n".utf8))
         }
         core?.close()

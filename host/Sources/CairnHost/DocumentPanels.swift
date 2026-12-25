@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
     func report(_ failure: DocumentFailure, in window: NSWindow?)
 }
 
-@MainActor final class DocumentPanels: DocumentPresentation {
+@MainActor final class DocumentPanels: NSObject, DocumentPresentation {
     let type: UTType?
     init(_ type: UTType?) { self.type = type }
     var recentURLs: [URL] { NSDocumentController.shared.recentDocumentURLs }
@@ -57,12 +57,33 @@ import UniformTypeIdentifiers
         return { window.endSheet(alert.window, returnCode: .cancel) }
     }
 
+    private var errors: [NSAlert] = []
+
+    @objc private func dismissError(_ sender: NSButton) {
+        guard let i = errors.firstIndex(where: { $0.window === sender.window }) else { return }
+        errors.remove(at: i).window.orderOut(nil)
+    }
+
     func report(_ failure: DocumentFailure, in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "The document could not be opened."
-        alert.informativeText = String(describing: failure)
-        alert.addButton(withTitle: "OK")
+        alert.informativeText = switch failure {
+        case .unaccepted: "The document is damaged or in an unsupported format."
+        case .tooLarge: "This file is too large to open."
+        case .owned, .busy: "Another document is using this file. Try again after it closes."
+        case .stale, .changed: "The file changed while it was opening. Try opening it again."
+        case .unsafe: "Choose a regular file in a local folder."
+        case .io: "Check that the file still exists and you have permission to read it."
+        case .uncertain: "Check the file on disk before trying again."
+        }
+        let ok = alert.addButton(withTitle: "OK")
         if let window { alert.beginSheetModal(for: window) }
-        else { alert.window.makeKeyAndOrderFront(nil) }
+        else {
+            errors.append(alert)
+            ok.target = self
+            ok.action = #selector(dismissError)
+            alert.window.center()
+            alert.window.makeKeyAndOrderFront(nil)
+        }
     }
 }

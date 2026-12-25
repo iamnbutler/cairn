@@ -91,11 +91,12 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
                 // A valid header with a bad output request count. The reader
                 // must fault this incarnation, never retry its input.
                 var bytes = LeanRuntime.withBytes(result) { Array($0) }
-                if bytes[8] == 3 {
-                    let start = 20 + Int(bytes[16]) + 2
-                    guard bytes[start] == 0 else { return LeanRuntime.bytes([]) }
-                    bytes[start + 1] = 1
-                    bytes[start + 2] = 16
+                if bytes[8] == 6 {
+                    // Short title, edited flag and no binding in this fixture.
+                    let vote = 20 + Int(bytes[16]) + 2
+                    let count = vote + 1 + (bytes[vote] == 0 ? 0 : 11)
+                    bytes[count] = 1
+                    bytes[count + 1] = 16
                 }
                 return LeanRuntime.bytes(bytes)
             }
@@ -194,6 +195,8 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         exercise(a, b)
         geometry(a, b)
         try operations(a, b)
+        try adverse(a, b)
+        barriers()
         quit(a, b)
         try "pass".write(toFile: "windows.pass", atomically: true, encoding: .utf8)
     }
@@ -279,7 +282,9 @@ private extension Windows {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let path = root.appendingPathComponent("Line.test")
         let stale = root.appendingPathComponent("Retired.test")
-        let invalid = root.appendingPathComponent("Rejected.test")
+        let folder = root.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let invalid = folder.appendingPathComponent(path.lastPathComponent)
         a.engine.send([.key(.enter, Mods())])
         a.command("s")
         let save = pick(a)
@@ -303,6 +308,24 @@ private extension Windows {
         host.open(invalid)
         let other = document(5)
         require(other.text == "live" && panels.recentURLs == [path, invalid], "accepted open")
+        let recents = item("File", "Open Recent").submenu!
+        require(Set(recents.items.map(\.title)) == Set([path.path, invalid.path]), "ambiguous recents")
+        require(a.window.representedURL == path && other.window.representedURL == invalid &&
+                a.window.title == other.window.title, "same basename confused authority")
+        other.choose(9304)
+        pick(other)(nil)
+        other.settle()
+        require(other.window.representedURL == invalid && panels.recentURLs == [path, invalid],
+                "cancel changed identity")
+        for request in [Request.writeFile(path: path.path, data: [0]),
+                        .appendFile(path: path.path, data: [1]), .deleteFile(path: path.path)] {
+            let denied = Mutex(false)
+            other.engine.world.handlers.table[request.kindCode]!(request) { result in
+                if case .failed(.denied, _) = result { denied.withLock { $0 = true } }
+            }
+            require(denied.withLock { $0 }, "ordinary file operation did not terminate with denial")
+        }
+        require(try String(contentsOf: path, encoding: .utf8) == "a", "ordinary file effect bypassed owner")
         other.window.performClose(nil)
         until("clean close") { other.committed && other.view.isShutDown }
         focus(b)
@@ -349,9 +372,156 @@ private extension Windows {
         require(a.frame?.edited == true && !a.committed, "discard was irreversible")
         host.quit()
         confirm(a)(.discard)
+        let waitForB = confirm(b)
+        until("missing provisional discard") { a.frame?.vote?.decision == .accept }
+        a.engine.send([.insertText("new")])
+        waitForB(.discard)
+        until("new draft did not abort") { host.attempt == nil }
+        require(!host.quitCommitted && a.engine.acceptsInput && b.engine.acceptsInput, "draft sealed")
+        host.quit()
+        confirm(a)(.discard)
         confirm(b)(.discard)
         until("retry did not quit") { host.finished }
         require(a.committed && b.committed && host.documents.isEmpty, "partial retry")
         print("windows: Cmd-Q dirty veto, both edited, Lean Quit withdrawn, successful atomic retry")
+    }
+}
+
+private extension Windows {
+    static func adverse(_ a: DocumentWindow, _ b: DocumentWindow) throws {
+        host.quit()
+        let expired = confirm(b)
+        host.newDocument()
+        require(host.attempt == nil, "did not revoke on membership change")
+        expired(.discard)
+        host.quit()
+        require(host.attempt == nil, "allowed Quit while starting a session")
+        let broken = document(6)
+        focus(b)
+        host.quit()
+        let stale = confirm(b)
+        until("no clean vote from third window") { broken.frame?.vote?.decision == .accept }
+        fault.withLock { $0 = true }
+        broken.engine.send([.pointerExit])
+        until("terminal fault") { broken.faulted && host.attempt == nil }
+        fault.withLock { $0 = false }
+        require(broken.engine.failure == .frame && !a.committed, "bad output retried or partially closed")
+        stale(.discard)
+        broken.window.performClose(nil)
+        until("faulted document stuck") { host.documents[6] == nil }
+
+        host.recover("Only a hint", bytes: [120])
+        let d = document(7)
+        require(d.frame?.binding == nil && d.window.representedURL == nil && d.frame?.edited == true, "recovery bound")
+        let oversize = String(repeating: "j", count: DocumentLimits.envelope)
+        var events = Array(repeating: Event.pointerExit, count: 4300)
+        events += [.paste(oversize), .insertText("!")]
+        d.engine.send(events)
+        d.window.performClose(nil)
+        d.settle()
+        until("oversized paste left a close active") { host.attempt == nil }
+        require(d.text.contains("!") && d.engine.failure == nil, "lost legal edit")
+        d.engine.send([.selectAll, .paste(String(repeating: "x", count: 1025)), .key(.enter, Mods())])
+        d.command("s")
+        let path = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Small.test")
+        pick(d)(path)
+        until("refused write not released") {
+            d.frame?.binding == nil && d.settled &&
+            d.view.shown?.frame.surfaces.last?.status.menu.contains { $0.label == "Save As" && $0.enabled } == true
+        }
+        require(!FileManager.default.fileExists(atPath: path.path), "oversize write touched disk")
+        // Revoke after selection but before the successful stage receipt
+        // can reach Main. World must issue exactly one abandoned release.
+        d.window.performClose(nil)
+        confirm(d)(.save)
+        let retired = pick(d)
+        retired(path)
+        host.quit()
+        let cancel = confirm(b)
+        cancel(nil)
+        until("staged close did not abort") { host.attempt == nil }
+        until("abandoned stage did not drain") {
+            d.settled &&
+            d.view.shown?.frame.surfaces.last?.status.menu.contains { $0.label == "Save As" && $0.enabled } == true
+        }
+        d.engine.send([.selectAll, .insertText("ok"), .key(.enter, Mods())])
+        d.command("s")
+        let duplicate = pick(d)
+        duplicate(path)
+        until("successful save following refusal") { d.frame?.edited == false }
+        duplicate(nil)
+        d.engine.send([.selectAll, .insertText("issued")])
+        d.window.performClose(nil)
+        confirm(d)(.save)
+        // No Main pumping until Lean has issued the write. Withdraw its
+        // close before the host can run the published command.
+        require(d.engine.wait(through: d.engine.lastSeq) != nil, "write not published")
+        host.quit()
+        retired(nil)
+        retired(path)
+        confirm(b)(nil)
+        until("issued receipt lost after revoke") { host.attempt == nil && d.frame?.edited == false }
+        require(try String(contentsOf: path, encoding: .utf8) == "issued", "retired picker superseded write")
+        d.engine.send([.selectAll, .insertText("after"), .key(.enter, Mods())])
+        d.command("s")
+        d.window.performClose(nil)
+        until("close overtook queued save") { d.committed }
+        require(try String(contentsOf: path, encoding: .utf8) == "after", "wrong saved data")
+        duplicate(path)
+        require(host.documents.count == 2 && a.engine.acceptsInput && b.engine.acceptsInput, "late callback")
+        host.quit()
+        let decline = confirm(b)
+        let seq = a.engine.restart(size: .init(w: 300, h: 170), scalePercent: 100)
+        require(seq > a.engine.lastSeq, "incarnation restarted")
+        until("restart failed to invalidate votes") { host.attempt == nil }
+        decline(.discard)
+        require(a.engine.acceptsInput && b.engine.acceptsInput, "restart stranded owner")
+        print("windows: fault during Quit, unbound recovery, 4302 inputs, oversized paste and write, retry, restart")
+    }
+
+    static func barriers() {
+        // Hold publication callbacks outside the engine lock set. Verify
+        // actual pending timers and queued input cannot pass the last seal.
+        for wake in [false, true] {
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            let attempt = DocumentAttempt(id: 1, scope: .application)
+            let engines = [UInt64(91), 92].map { id in
+                let e = Engine(size: .init(w: 320, h: 140), scalePercent: 100,
+                    world: World(devices: .inert), app: app, id: id, limits: config.limits, seed: .new("T"))
+                e.onPublish = { p in
+                    if p.throughSeq == 1 {
+                        entered.signal()
+                        _ = release.wait(timeout: .now() + 4)
+                    }
+                }
+                e.start()
+                require(e.submit(.close(attempt)), "no barrier")
+                return e
+            }
+            for _ in engines { require(entered.wait(timeout: .now() + 4) == .success, "no vote") }
+            let approvals = engines.enumerated().map { i, e in
+                Engine.Approval(engine: e, session: 91 + UInt64(i), version: e.latest!.version)
+            }
+            require(!Engine.commit(approvals, for: .init(id: 1, scope: .window)), "wrong scope")
+            if wake {
+                require(engines[1].waitForPendingWake(timeout: 3), "wake didn't arrive")
+            } else {
+                engines[1].send([.insertText("queued")])
+            }
+            require(!Engine.commit(approvals.reversed(), for: attempt), "seal crossed new input")
+            for engine in engines {
+                require(engine.acceptsInput, "partially sealed")
+                engine.submit(.revoke(attempt))
+                engine.send([.insertText("!")])
+                release.signal()
+            }
+            for engine in engines {
+                let latest = engine.wait(through: engine.lastSeq)
+                require(latest?.frame.textInput?.text.hasSuffix("!") == true, "input failed after race")
+                engine.stop()
+                require(engine.waitUntilStopped(), "cleanup")
+            }
+        }
+        print("windows: ordered multi-engine seal rejected wrong scope, queued edit and due wake")
     }
 }

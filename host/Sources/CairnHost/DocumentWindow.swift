@@ -15,8 +15,15 @@ import CairnRender
     private weak var app: DocumentCoordinator?
     private var opening: DocumentLease?
     private var installed: ((DocumentOutcome) -> Void)?
+    private var acceptedURL: URL?
     private var candidates: [DocumentLease: URL] = [:]
     private var pending: Set<DocumentKey> = []
+    /// Main has consumed the latest publication, including all native
+    /// terminal receipts, and the view accounts for the admitted sequence.
+    public var settled: Bool {
+        pending.isEmpty && version == engine.latest?.version &&
+            view.shown?.version == version && view.shown?.throughSeq == engine.lastSeq
+    }
     private var panels: [DocumentRequest] = []
     private var showing: DocumentKey?
     private var dismiss: (() -> Void)?
@@ -32,7 +39,14 @@ import CairnRender
         let config = app.config
         let images = ImageStore()
         let world = World(devices: app.offscreen ? .inert : .live, images: images)
-        if app.offscreen { world.holdRequests() }
+        // An ordinary file effect must not bypass another session's lease.
+        // Use a terminal reply even in offscreen mode.
+        let files: Set<UInt8> = [0, 1, 4, 5, 6, 15]
+        for kind in world.handlers.table.keys where app.offscreen || files.contains(kind) {
+            world.handlers.table[kind] = { _, reply in
+                reply(.failed(.denied, "Request unavailable in this document host"))
+            }
+        }
         let scale = HostView.percent(NSScreen.main?.backingScaleFactor ?? 2)
         let engine = Engine(size: config.size, scalePercent: scale, world: world,
                             app: config.app, id: id, limits: config.limits, seed: seed)
@@ -48,6 +62,7 @@ import CairnRender
             view.effectHook = { if case .setClipboard = $0 { false } else { true } }
         }
         engine.onDocument = { [weak self] frame, publication in self?.publish(frame, publication) }
+        engine.onDocumentFault = { [weak self] in self?.fail() }
         engine.onDocumentStopped = { [weak self] in self?.stopped() }
         engine.onRefusal = { [weak self] in
             guard let self, !self.closed else { return }
@@ -99,7 +114,7 @@ import CairnRender
     // Unlike rendering, document effects cannot skip a publication.
     private func publish(_ output: DocumentFrame, _ p: Published) {
         guard let app, !closed, output.session == id, version < p.version else { return }
-        if rejected, p.throughSeq >= releaseThrough {
+        if let releaseThrough, p.throughSeq >= releaseThrough {
             finishInstall(.failed(.unaccepted))
             tearDown()
             return
@@ -108,12 +123,16 @@ import CairnRender
         version = p.version
         if let binding = output.binding, let url = candidates.removeValue(forKey: binding) {
             opening = nil
+            acceptedURL = url
             app.presentation.noteRecent(url)
             app.menus.installRecent()
         }
         if window == nil, opening == nil { install(app, output) }
-        window?.title = output.title
-        window?.isDocumentEdited = output.edited
+        if let window {
+            if window.representedURL != acceptedURL { window.representedURL = acceptedURL }
+            if window.title != output.title { window.title = output.title }
+            if window.isDocumentEdited != output.edited { window.isDocumentEdited = output.edited }
+        }
         for refusal in output.refusals { engine.submit(refusal) }
         for request in output.requests where pending.insert(request.key).inserted {
             switch request.command {
@@ -140,16 +159,17 @@ import CairnRender
             if let url = receipt.accepted, case .advanced(let l) = receipt.outcome {
                 self.candidates[l] = url
             }
+            if case .release(let l) = request.command, case .released = receipt.outcome {
+                self.candidates[l] = nil
+            }
             self.reply(request, receipt.outcome)
             if case .release(let l) = request.command, self.opening == l {
-                self.rejected = true
                 self.releaseThrough = self.engine.lastSeq
             }
         }
     }
 
-    private var rejected = false
-    private var releaseThrough: UInt64 = 0
+    private var releaseThrough: UInt64?
 
     private func presentNext() {
         guard let app, showing == nil, !closed, !panels.isEmpty else { return }
@@ -235,10 +255,15 @@ import CairnRender
     private func stopped() {
         ownerStopped = true
         if closed { app?.stopped(self); return }
-        guard !committed else { return }
+        if !committed { fail() }
+    }
+
+    private func fail() {
+        guard !faulted, !closed, !committed else { return }
         faulted = true
         app?.abort(containing: self)
         if let window {
+            surfaces.tearDown()
             window.title += " — Session stopped"
             app?.resign(self)
             cancelPanel()

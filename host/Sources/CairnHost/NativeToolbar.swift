@@ -189,12 +189,12 @@ final class DesktopMenus {
         edit = Section(main.items[index])
         let menu = NSMenu(title: "View")
         if toolbar {
-        let toggle = menu.addItem(withTitle: "Show Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)),
-                                  keyEquivalent: "t")
-        toggle.keyEquivalentModifierMask = [.command, .option]
-        toggle.target = window
-        menu.addItem(withTitle: "Customize Toolbar…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:)),
-                     keyEquivalent: "").target = window
+            let toggle = menu.addItem(withTitle: "Show Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)),
+                                      keyEquivalent: "t")
+            toggle.keyEquivalentModifierMask = [.command, .option]
+            toggle.target = window
+            menu.addItem(withTitle: "Customize Toolbar…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:)),
+                         keyEquivalent: "").target = window
         }
         let heading = NSMenuItem()
         heading.submenu = menu
