@@ -304,10 +304,10 @@ public final class HostView: NSView {
 
     // Always enabled: the frame says nothing about what can be copied or undone, so Lean ignores
     // what doesn't apply (docs/trusted.md).
-    @objc func copy(_ sender: Any?) { sendEditing([.copy]) }
-    @objc func cut(_ sender: Any?) { sendEditing([.cut]) }
+    @objc func copy(_ sender: Any?) { ClipboardCopy.send(.copy, from: self) }
+    @objc func cut(_ sender: Any?) { ClipboardCopy.send(.cut, from: self) }
     @objc func paste(_ sender: Any?) {
-        sendEditing([.paste(pasteboard.string(forType: .string) ?? "")])
+        ClipboardCopy.paste(into: self)
     }
     public override func selectAll(_ sender: Any?) { sendEditing([.selectAll]) }
     @objc func undo(_ sender: Any?) { sendEditing([.undo]) }
@@ -365,7 +365,9 @@ public final class HostView: NSView {
     /// Whichever goes first takes the effects once, in publication order.
     func applyPendingEffects() {
         guard !isShutDown else { return }
-        for effect in engine.takeEffects() { run(effect) }
+        let (effects, copies) = engine.takeDelivery()
+        for effect in effects { run(effect) }
+        for copy in copies { copy.finish() }
     }
 
     private func run(_ effect: Effect) {

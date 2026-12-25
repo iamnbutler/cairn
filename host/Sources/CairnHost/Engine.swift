@@ -38,6 +38,8 @@ public final class Engine: @unchecked Sendable {
     /// Startup and wake steps can replace the frame without accepting a new sequence.
     private var advancingClock = false
     private var effects: [Effect] = []
+    private var copies: [UInt64: ClipboardCopy] = [:]
+    private var blocked: Set<UInt64> = []
     private var unpresented: [(version: Int, time: Double)] = []
     private enum Phase { case ready, running, stopping, stopped }
     private var phase = Phase.ready
@@ -192,7 +194,7 @@ public final class Engine: @unchecked Sendable {
         restarts.removeAll()
         closeAttempt = nil
         // Main still owes every published UI effect on a successful close.
-        if !closeCommitted { effects.removeAll() }
+        if !closeCommitted { effects.removeAll(); cancelCopies() }
         cond.broadcast()
     }
 
@@ -302,6 +304,7 @@ public final class Engine: @unchecked Sendable {
         let seq = nextSeq
         nextSeq += 1
         closeAttempt = nil
+        cancelCopies()
         restarts.append((size, scalePercent, seq))
         cond.broadcast()
         return seq
@@ -326,11 +329,18 @@ public final class Engine: @unchecked Sendable {
     /// Takes effects in publication order. A guarded live quit stays out of this
     /// queue, even if its attempt is later declined or invalidated.
     public func takeEffects() -> [Effect] {
+        let (effects, copies) = takeDelivery()
+        for copy in copies { DispatchQueue.main.async { copy.finish() } }
+        return effects
+    }
+
+    func takeDelivery() -> ([Effect], [ClipboardCopy]) {
         cond.lock()
         defer { cond.unlock() }
         let e = effects
         effects.removeAll()
-        return e
+        let ready = copies.keys.filter { $0 <= through }
+        return (e, ready.compactMap { copies.removeValue(forKey: $0) })
     }
 
     /// Returns the latest publication covering `seq`, or nil on timeout or when stop
@@ -424,7 +434,10 @@ public final class Engine: @unchecked Sendable {
     /// Waits for input, a restart or a stop, or the wake deadline (then returns with nothing
     /// queued). Called with `cond` locked.
     private func waitForInput() {
-        while queue.isEmpty && phase == .running && restarts.isEmpty && !wakeDue && !needsCloseStep {
+        while phase == .running && restarts.isEmpty {
+            if let first = queue.first {
+                if !blocked.contains(first.seq) { break }
+            } else if wakeDue || needsCloseStep { break }
             cond.wait()
         }
         wakeDue = false
@@ -514,7 +527,10 @@ public final class Engine: @unchecked Sendable {
             let restart = restarts.first
             if restart != nil { scheduleWake(nil) }
             let batch: [Pending]
-            if restarts.count > 1 {
+            if let end = queue.firstIndex(where: { blocked.contains($0.seq) }), restarts.isEmpty {
+                batch = Array(queue[..<end])
+                queue.removeFirst(end)
+            } else if restarts.count > 1 {
                 let end = queue.firstIndex { $0.seq > restarts[1].seq } ?? queue.endIndex
                 batch = Array(queue[..<end])
                 queue.removeFirst(end)
@@ -524,7 +540,7 @@ public final class Engine: @unchecked Sendable {
             }
             // Snapshot the barrier with the batch. An attempt arriving during a
             // step (even a clock-only one) must wait for another step.
-            let barrier = needsCloseStep ? closeAttempt?.seq : nil
+            let barrier = needsCloseStep && queue.isEmpty ? closeAttempt?.seq : nil
             let lastThrough = through
             let held = clockHeld
             advancingClock = batch.isEmpty && restart == nil && barrier == nil && !held
@@ -603,6 +619,9 @@ public final class Engine: @unchecked Sendable {
         } else {
             effects += frame.effects
         }
+        if !restarts.isEmpty {
+            effects.removeAll { if case .setClipboard = $0 { true } else { false } }
+        }
         let committed = frame.closeDecision.flatMap(resolveClose)
         if committed == nil { scheduleWake(clockHeld ? nil : frame.wake) }
         if let inputTime { unpresented.append((version, inputTime)) }
@@ -662,8 +681,9 @@ extension Engine {
             if remaining.isEmpty { waitForInput() }
             guard phase == .running else { cond.unlock(); return }
             if remaining.isEmpty {
-                remaining = queue[...]
-                queue = []
+                let end = queue.firstIndex { blocked.contains($0.seq) } ?? queue.endIndex
+                remaining = queue[..<end]
+                queue.removeFirst(end)
             }
             advancingClock = remaining.isEmpty
             cond.unlock()
@@ -726,5 +746,35 @@ extension Engine {
             a.engine.endSession()
         }
         return true
+    }
+}
+
+extension Engine {
+    /// A reserved event owns its sequence immediately. No drain (including
+    /// a close barrier) can pass its unfilled slot.
+    func reserve(_ event: Event, copy: ClipboardCopy?, blocked wait: Bool) -> UInt64? {
+        cond.lock()
+        defer { cond.unlock() }
+        guard accepting, restarts.isEmpty else { return nil }
+        let seq = enqueueLocked([event], time: hostNow(), fromWorld: false, entry: false)
+        if wait { blocked.insert(seq) }
+        copies[seq] = copy
+        return seq
+    }
+
+    func resolve(_ seq: UInt64, _ event: Event) {
+        cond.lock()
+        defer { cond.unlock() }
+        guard blocked.remove(seq) != nil, let i = queue.firstIndex(where: { $0.seq == seq }) else { return }
+        queue[i].event = .input(event)
+        cond.broadcast()
+    }
+
+    private func cancelCopies() {
+        queue.removeAll { blocked.contains($0.seq) }
+        blocked.removeAll()
+        for copy in copies.values { DispatchQueue.main.async { copy.finish() } }
+        copies.removeAll()
+        effects.removeAll { if case .setClipboard = $0 { true } else { false } }
     }
 }
