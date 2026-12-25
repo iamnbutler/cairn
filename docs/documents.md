@@ -118,7 +118,7 @@ session. Lean must eventually decide its bootstrap observation.
   A failed initial accept still needs cleanup. Do not offer interactive
   editing in a hidden session.
 - During deferred validation the session is a pending participant. It
-  cannot consent to Quit. A profile that never accepts or releases can
+  cannot consent to Quit or initiate it from a hidden frame. A profile that never accepts or releases can
   leave the open pending indefinitely. A filename or title alone never
   installs an open. Arrange validation without a native panel in that child.
 

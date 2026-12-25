@@ -536,6 +536,15 @@ private extension Windows {
             require(!has(a, message) && panels.failures == reports && recent == panels.recentURLs &&
                     host.documents.count == 2, "failure crossed windows or installed refused document")
         }
+        b.window.performClose(nil)
+        let veto = confirm(b)
+        let closing = host.attempt
+        host.open(invalid)
+        until("hidden open never rejected") { panels.failures.count > reports.count }
+        require(host.attempt == closing && closing?.scope == .window && !host.quitCommitted,
+                "hidden Quit cancelled unrelated close")
+        veto(nil)
+        until("ordinary close veto") { host.attempt == nil }
         print("windows: rejected format and absent file delivered only to initiating Lean session")
     }
 

@@ -150,7 +150,7 @@ import CairnRender
             }
         }
         presentNext()
-        if output.requestsQuit { app.quit() }
+        if output.requestsQuit && ready { app.quit() }
         app.evaluate(self, vote: output.vote)
     }
 

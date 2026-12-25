@@ -319,7 +319,11 @@ def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
   | _, _ => fail t
 
 def receive (s : Model) : Message → Model × List Effect
-  | .bootstrap b => (seed b, [.setTimer "seed" 20])
+  | .bootstrap b =>
+    let t := seed b
+    -- A rejected child must have no authority to quit the application.
+    let hidden := match b with | .open .. => t.blocked | _ => false
+    (t, [.setTimer "seed" 20] ++ if hidden then [.quit] else [])
   -- Exercise a wake racing delivery of an already published approval.
   | .close a => (beginClose s (some a), if a.scope == .application then [.setTimer "close" 150] else [])
   | .revoke _ => (beginClose s none, [])

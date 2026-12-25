@@ -160,9 +160,8 @@ import UniformTypeIdentifiers
     }
 
     private func begin(_ scope: DocumentAttempt.Scope, _ members: [UInt64: DocumentWindow]) {
-        guard !quitCommitted else { return }
+        guard !quitCommitted, !members.isEmpty, members.values.allSatisfy(\.ready) else { return }
         abort()
-        guard !members.isEmpty, members.values.allSatisfy(\.ready) else { return }
         nextAttempt += 1
         let fresh = DocumentAttempt(id: nextAttempt, scope: scope)
         participants = members
