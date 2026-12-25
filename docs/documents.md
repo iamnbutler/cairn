@@ -303,8 +303,11 @@ attempt. Close the stopped window explicitly before retrying Quit.
 
 The owner splits input at 4,095 events plus the clock and subdivides
 further on a byte preflight failure. A single unrepresentable native
-input is refused with feedback and revokes a pending attempt. A malformed
-output after a step is terminal. The file service reserves 4 KiB below
+input is refused with feedback and revokes a pending attempt. For an
+oversized ordinary World reply the request has already run. The owner
+delivers one `failed invalid` to the same id in its queue position.
+A malformed output after a step is terminal.
+The file service reserves 4 KiB below
 the envelope ceiling for local names and protocol overhead.
 
 ## Bytes and evidence

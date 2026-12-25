@@ -5,6 +5,10 @@ import CairnFrame
 @_spi(Testing) @testable import CairnHost
 import Synchronization
 
+private final class Counter: Sendable {
+    let value = Mutex(0)
+}
+
 private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
     guard !pass else { return }
     FileHandle.standardError.write(Data("windows:\(line): \(reason)\n".utf8))
@@ -336,6 +340,18 @@ private extension Windows {
         }
         live.table[2]!(.playSound(name: "unused")) { require($0 == .done, "non-file handler changed") }
         require(try String(contentsOf: path, encoding: .utf8) == "a", "ordinary file effect bypassed owner")
+        // No device or file access. An ordinary World reply bigger than
+        // the document envelope still owes its original id one answer.
+        let calls = Counter()
+        other.engine.world.handlers.table[0] = { _, reply in
+            calls.value.withLock { $0 += 1 }
+            reply(.bytes(Array(repeating: 17, count: DocumentLimits.envelope)))
+        }
+        other.choose(9310)
+        until("missing correlated failure") {
+            other.frame?.frame.surfaces.last?.status.menu.contains { $0.label == "Errors 1" } == true
+        }
+        require(calls.value.withLock { $0 } == 1 && other.engine.acceptsInput, "retried handler or stopped")
         other.window.performClose(nil)
         afterVote(other, hover: true)
         until("clean close") { other.committed && other.view.isShutDown }

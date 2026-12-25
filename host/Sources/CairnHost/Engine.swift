@@ -711,12 +711,20 @@ extension Engine {
                 } catch DocumentCodecError.envelope {
                     primaryDown = down
                     if n > 1 { n /= 2; continue }
-                    guard case .input = batch.first?.event else { throw DocumentCodecError.envelope }
-                    cond.lock()
-                    refuseDocumentInput()
-                    cond.unlock()
+                    guard case .input(let event) = batch.first?.event else { throw DocumentCodecError.envelope }
+                    var replacement: [DocumentEvent] = [.input(.clock(HostClock.now()))]
+                    if case let .reply(id, _) = event {
+                        // World has completed the request. Answer the same id
+                        // once, without replaying an effect or losing a waiter.
+                        let failure = Reply.failed(.invalid, "Reply exceeds document input limit")
+                        replacement.append(.input(.reply(id: id, failure)))
+                    } else {
+                        cond.lock()
+                        refuseDocumentInput()
+                        cond.unlock()
+                    }
                     bytes = try encodeDocumentEvents(session: session.id,
-                        events: [.input(.clock(HostClock.now()))], limits: session.limits)
+                        events: replacement, limits: session.limits)
                 }
                 // Once stepped, even a small malformed output is terminal.
                 frame = try session.advance(bytes)

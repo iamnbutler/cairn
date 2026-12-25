@@ -37,13 +37,15 @@ structure Model where
   appearing : Nat := 0
   drags : Nat := 0
   openError : String := ""
+  reading : Bool := false
+  errors : Nat := 0
 
 def enqueue (s : Model) (cmd : Command) : Model :=
   { s with next := s.next + 1, outbox := s.outbox ++ [⟨s.next, cmd⟩] }
 
 def dirty (s : Model) := s.revision != s.saved
 
-def busy (s : Model) := s.outbox.any fun r => match r.command with
+def busy (s : Model) := s.reading || s.outbox.any fun r => match r.command with
   | .new | .open => false
   | _ => true
 
@@ -177,6 +179,14 @@ move ^9309 undoLine (s : Model) "Undo" in ^9300 where
     post t := t.saved = s.saved
     sound := by intro s _; unfold apply edit; split <;> rfl
 
+move ^9310 readLine (s : Model) "Read" in ^9300 where
+  does "Request bytes from the test handler."
+  sees "Wait for the terminal reply before closing."
+  on press
+    emit := ({ s with reading := true }, [.request 37 (.readFile "test")])
+    post t := t.reading = true
+    sound := by intro s; rfl
+
 def menu (s : Model) : List MenuItem :=
   [.submenu "File" none [
      .button ⟨9305, 0⟩ "New" true (some { key := .char 'n' }),
@@ -186,6 +196,7 @@ def menu (s : Model) : List MenuItem :=
    .submenu "Edit" none [
      .button ⟨9309, 0⟩ "Undo" (!s.field.undoStack.isEmpty) (some { key := .char 'z' })],
    .submenu "View" none [
+     .button ⟨9310, 0⟩ "Read", .info s!"Errors {s.errors}",
      .button ⟨9306, 0⟩ "Late", .button ⟨9308, 0⟩ "Quit", .info s!"Samples {s.drags}"]]
 
 def view (s : Model) (ui : UI) : Node :=
@@ -204,6 +215,9 @@ def machine : Machine Model := { init := {}, moves := moves% }
 
 def app : App Model :=
   { machine.toApp [.window 9300 "Line" view, .menuBar 9301 menu] (claims%) (some ⟨9302,0⟩) with
+    receive := fun s m => match m with
+      | .reply 37 (.failed .invalid _) => ({ s with reading := false, errors := s.errors + 1 }, [])
+      | _ => (s, [])
     minSize := fun _ => ⟨320, 140⟩
     initEffects := [.setTimer "init" 100], subscriptions := fun _ => [.every 500] }
 
