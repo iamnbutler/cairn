@@ -99,8 +99,10 @@ the responder chain. View keeps the current window's toolbar commands.
 The coordinator starts a blank document unless there are launch URLs.
 With no documents left, New, Open and recent items remain available.
 A New or Open issued by Lean gets its terminal result on the **originating**
-session. A file already reserved returns `owned` and the host brings its
-live owner forward when possible. The app must present any errors from
+session. Duplicate opens wait for validation. A live owner is brought
+forward and yields `failed(.owned(id))` to subsequent callers. A rejected
+open sends its failure to each caller and shows at most one native alert
+for the group. The app must present any errors from
 its own requests. The host reports failures from Finder or Open Recent.
 
 ### Installing a file

@@ -208,6 +208,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         try adverse(a, b)
         try failedOpen(a, b)
         try declinedBinding()
+        try duplicateOpen()
         barriers()
         quit(a, b)
         cleanQuit()
@@ -619,6 +620,49 @@ private extension Windows {
                 panels.recentURLs == recent + [url], "opening reservation leaked")
         d.window.performClose(nil)
         until("repaired close") { d.committed }
+    }
+
+    static func duplicateOpen() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let url = root.appendingPathComponent("Twice.test")
+        let reports = panels.failures, recent = panels.recentURLs
+        var replies: [DocumentOutcome] = []
+        func burst() {
+            replies = []
+            host.spawn(.open(url)) { replies.append($0) }
+            host.open(url)
+            host.spawn(.open(url)) { replies.append($0) }
+            host.open(url)
+            until("missing terminal replies") { replies.count >= 2 }
+        }
+        try Data([255]).write(to: url)
+        burst()
+        require(replies == [.failed(.unaccepted), .failed(.unaccepted)] && host.documents.count == 2 &&
+                panels.failures == reports + [.unaccepted] && panels.recentURLs == recent,
+                "duplicate invalid opens diverged")
+        try Data("line".utf8).write(to: url)
+        burst()
+        let d = host.main!
+        require(replies == [.spawned(d.id), .failed(.owned(d.id))] && host.documents.count == 3 &&
+                panels.failures == reports + [.unaccepted] && panels.recentURLs == recent + [url],
+                "duplicate valid opens diverged")
+        d.window.performClose(nil)
+        until("duplicate close") { d.committed }
+
+        // Retire synchronously from the primary reply. A waiter cannot
+        // focus a dead owner or report it as a live collision.
+        let other = root.appendingPathComponent("Retiring.test")
+        try Data("line".utf8).write(to: other)
+        replies = []
+        host.spawn(.open(other)) { outcome in
+            replies.append(outcome)
+            if case .spawned(let id) = outcome { host.documents[id]?.window.close() }
+        }
+        host.spawn(.open(other)) { replies.append($0) }
+        until("missing retired reply") { replies.count >= 2 }
+        require(replies.count == 2 && replies.last == .failed(.stale) && host.documents.count == 2,
+                "phantom owner after retirement")
+        print("windows: duplicate validation, one native notice, repair, late release and retired owner")
     }
 
     static func barriers() {

@@ -305,6 +305,7 @@ import CairnRender
         view.shutDown()
         window?.delegate = nil
         app?.retire(self)
+        finishInstall(.failed(.stale))
     }
 }
 

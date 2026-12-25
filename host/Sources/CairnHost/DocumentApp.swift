@@ -49,7 +49,13 @@ import UniformTypeIdentifiers
     public private(set) weak var main: DocumentWindow?
     public private(set) var quitCommitted = false
     public private(set) var finished = false
-    private var launching: Set<UInt64> = []
+    private struct Installation {
+        let url: URL?
+        // The first request owns the launch. Each subsequent one waits
+        // for validation. A nil reply means a native Open.
+        var replies: [((DocumentOutcome) -> Void)?]
+    }
+    private var launching: [UInt64: Installation] = [:]
     private var retiring: [UInt64: DocumentWindow] = [:]
     private var nextID: UInt64 = 0
     private var nextAttempt: UInt64 = 0
@@ -105,28 +111,61 @@ import UniformTypeIdentifiers
     func spawn(_ source: DocumentFiles.Source, reply: ((DocumentOutcome) -> Void)? = nil) {
         guard !quitCommitted else { reply?(.failed(.busy)); return }
         if attempt?.scope == .application { abort() }
+        var url: URL?
+        if case .open(let file) = source {
+            if let id = launching.first(where: { $0.value.url == file })?.key {
+                launching[id]?.replies.append(reply)
+                return
+            }
+            url = file
+        }
         nextID += 1
         let id = nextID
-        launching.insert(id)
+        launching[id] = Installation(url: url, replies: [reply])
         files.begin(id, source: source, limits: config.limits) { [weak self] result in
             guard let self else { return }
-            self.launching.remove(id)
-            let done: (DocumentOutcome) -> Void = { [weak self] outcome in
-                if let reply { reply(outcome) }
-                else if case .failed(let failure) = outcome {
-                    self?.presentation.report(failure, in: self?.main?.window)
-                }
-            }
             switch result {
+            case .failure(.owned(let owner)) where self.launching[owner] != nil:
+                // A different spelling can collide only at the file service.
+                if let alias = self.launching.removeValue(forKey: id) {
+                    self.launching[owner]?.replies += alias.replies
+                }
             case .failure(let failure):
-                if case .owned(let owner) = failure, let existing = self.documents[owner], existing.ready {
-                    self.show(existing)
-                    reply?(.failed(failure))
-                } else { done(.failed(failure)) }
+                self.installed(id, .failed(failure))
             case .success(let seed):
-                let document = DocumentWindow(self, id: id, seed: seed, installed: done)
+                let document = DocumentWindow(self, id: id, seed: seed) { [weak self] in
+                    self?.installed(id, $0)
+                }
                 self.documents[id] = document
                 document.engine.start()
+            }
+        }
+    }
+
+    private func installed(_ id: UInt64, _ outcome: DocumentOutcome) {
+        guard let group = launching.removeValue(forKey: id) else { return }
+        var reported = false
+        for (index, reply) in group.replies.enumerated() {
+            // Recheck after every external callback, even within one turn.
+            let result: DocumentOutcome
+            switch outcome {
+            case .spawned(let owner) where index == 0:
+                result = documents[owner]?.ready == true ? outcome : .failed(.stale)
+            case .spawned(let owner), .failed(.owned(let owner)):
+                if let existing = documents[owner], existing.ready {
+                    if index == 0 { show(existing) } // a new window has already been shown
+                    if existing.ready {
+                        reply?(.failed(.owned(owner)))
+                        continue
+                    }
+                }
+                result = .failed(.stale)
+            default: result = outcome
+            }
+            if let reply { reply(result) }
+            else if !reported, case .failed(let failure) = result {
+                reported = true
+                presentation.report(failure, in: main?.window)
             }
         }
     }
