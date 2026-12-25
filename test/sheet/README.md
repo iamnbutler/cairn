@@ -17,8 +17,12 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
 
 - Click a cell or move with the arrows. The value bar selects the current number for replacement.
   Type a signed whole number and press Return. Esc cancels the draft. Choosing another cell
-  also discards it. Click in the bar to use the arrows to edit text. Tab visits controls and
-  Return activates a focused cell.
+  also discards it. Click the bar or use Shift with an arrow to position the caret.
+  Arrows then move within the field. A text selection alone leaves Save, Clear
+  Contents and history available. A changed value or marked composition is a draft.
+  Return or Esc restores grid navigation. Accepting the same integer, including
+  an equivalent spelling, preserves both worksheet history stacks and the
+  document revision. Tab visits controls and Return activates a focused cell.
 - ⌘V writes a rectangle starting at the address in the bar. The full
   selection has a continuous outline, with a white origin for the next paste.
   A paste replaces any draft. Edit → Clear Contents empties the selected
@@ -77,10 +81,11 @@ focused field, even during composition. Tab to Gridlines to toggle it repeatedly
 with Space. Tab again to return to the entry field.
 The field candidate mapping in `sheet^3` is unchanged. The final history
 gate shares the menu's availability checks. `refused_candidate` proves the
-entire state survives refusal. `draft_path` proves that an enabled `sheet^10`
-operation still runs the field edit and preserves its effects. Its statement
-hash follows the definition of `input`, including model updates that now
-carry the inspector and gridlines settings.
+entire state survives refusal. `draft_path` and `draft_field_effects` prove that
+an enabled `sheet^10` still runs the exact field edit and preserves its effects.
+Its statement hash follows `input`, including mode bookkeeping and the final
+history gate. `unchanged_return` proves that caret-only interaction or an
+equivalent integer leaves the worksheet and document untouched.
 
 The previous `sheet^4` and `sheet^5` promised actions even when the draft
 owned that direction. They are retired. A divergent draft blocks committed
@@ -165,7 +170,7 @@ Edit menu sends the raw string as `TextOp.paste` to the focused field. The Lean
 [editor](lean/Worksheet/Model.lean) handles it before single-line text cleanup. Cairn
 routes paste and keyboard undo only to fields, so selecting a cell or choosing a history command
 returns focus to that bar. The field maps Up and Down to Home and End, so those keys
-also move vertically outside a draft.
+move vertically during grid navigation.
 
 ## Checks and evidence
 

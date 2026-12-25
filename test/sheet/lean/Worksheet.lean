@@ -62,7 +62,7 @@ move ^3 enterValue (s : Model) "Edit a number or paste a rectangle" in ^1 where
       intro s op
       constructor
       · intro text h; subst op; exact paste_sound s text
-      · intro h; simp only [emit, input, h]
+      · intro h; simp only [emit, input, h]; rfl
   on submit
     apply := submit s
     post t := s.editing = true →
@@ -72,9 +72,20 @@ move ^3 enterValue (s : Model) "Edit a number or paste a rectangle" in ^1 where
     sound := by
       intro s editing
       simp only [apply, submit, editing, ↓reduceIte]
-      constructor
-      · intro n parsed p; exact edit_get s.book _ n parsed p
-      · intro e bad; simp only [perform, edit_invalid s.book _ e bad, and_self]
+      split
+      · rename_i same
+        constructor
+        · intro n parsed p
+          simp only [sameValue, parsed, decide_eq_true_eq] at same
+          simp only [cancelDraft]
+          split
+          · next hp => rw [hp, same]
+          · rfl
+        · intro e bad
+          simp only [sameValue, bad, Bool.false_eq_true] at same
+      · constructor
+        · intro n parsed p; exact edit_get s.book _ n parsed p
+        · intro e bad; simp only [perform, edit_invalid s.book _ e bad, and_self]
   on cancel
     apply := cancelDraft s
     post t := t.book = s.book ∧ t.editing = false
@@ -147,18 +158,26 @@ reached. Field.apply decides both the change and all of its effects. -/
 theorem draft_path (s : Model) (k : Nat) (h : draftAvailable s k) :
     input s (draftOp k) =
       let (field, es) := Text.Field.apply (draftOp k) s.field
-      ({ s with field, notice := .ready }, es) := by
+      (afterEdit s (draftOp k) field, es) := by
   simp only [draftAvailable, draftOp] at *
   split at h
   · rename_i hk
-    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, Bool.or_false]
+    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, editField]
   · rename_i hk
     simp only [Bool.and_eq_true] at h
-    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, Bool.or_false]
+    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, editField]
+
+theorem draft_field_effects (s : Model) (k : Nat) (h : draftAvailable s k) :
+    ((input s (draftOp k)).1.field, (input s (draftOp k)).2) =
+      Text.Field.apply (draftOp k) s.field := by
+  rw [draft_path s k h]
+  cases Text.Field.apply (draftOp k) s.field
+  rfl
 
 theorem draft_only (s : Model) (k : Nat) (h : draftAvailable s k) :
     (input s (draftOp k)).1.book = s.book := by
   rw [draft_path s k h]
+  rfl
 
 move ^10 draftHistory (s : Model) (k : Nat) "Undo or redo in the entry field" in ^9 where
   does "Choose Undo or Redo when the field has an entry in that direction."
@@ -204,7 +223,7 @@ advance the revision without replacing the file session or its pending write. -/
 def clearCells (s : Model) : Model :=
   let w := clearedSheet s.book.current
   { s with book := ⟨w, s.book.current :: s.book.past.take (historyLimit - 1), []⟩,
-           field := readField w, doc := s.doc.edit w, notice := .updated }
+           field := readField w, inField := false, doc := s.doc.edit w, notice := .updated }
 
 move ^13 clearContents (s : Model) "Clear contents" in ^9 where
   does "Choose Clear Contents in Edit with a nonempty selection and no draft."
@@ -236,7 +255,9 @@ theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
   unfold input
   split
   · split
-    · exact perform_bound _ h
+    · split
+      · exact h
+      · exact perform_bound _ h
     · exact h
   · exact h
 
@@ -280,8 +301,10 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       change bounded (submit s)
       unfold submit
       split
-      · exact perform_bound _ h
-      · exact h) (fun _ h => h))
+      · split
+        · exact h
+        · exact perform_bound _ h
+      · split <;> exact h) (fun _ h => h))
     (Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp k) h)

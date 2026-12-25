@@ -46,6 +46,7 @@ deriving BEq, Repr
 structure Model where
   book : State
   field : Text.Field
+  /-- Divergent field text or an active input method composition. -/
   editing : Bool := false
   notice : Notice := .ready
   doc : DocumentSave Worksheet
@@ -61,6 +62,8 @@ structure Model where
   /-- Window presentation survives reads and history, outside the saved worksheet. -/
   inspector : Bool := true
   gridlines : Bool := true
+  /-- Arrows position the caret even when the displayed number is unchanged. -/
+  inField : Bool := false
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/
@@ -70,7 +73,7 @@ def readField (w : Worksheet) : Text.Field :=
   { field with anchor := 0 }
 
 def cancelDraft (s : Model) : Model :=
-  { s with field := readField s.book.current, editing := false, notice := .ready }
+  { s with field := readField s.book.current, editing := false, inField := false, notice := .ready }
 
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
@@ -177,6 +180,7 @@ def perform (s : Model) (a : Sheet.Action) : Model :=
     doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
     editing := result.error.isSome && s.editing
+    inField := result.error.isSome && s.inField
     notice := match result.error, a with
       | some e, .paste _ => .rejectedPaste e
       | some _, _ => .invalidEdit
@@ -226,15 +230,30 @@ def admitCandidate (s : Model) : Sheet.Action → Bool
   | .redo => canRedo s
   | _ => true
 
+/-- A click or text selection enters caret navigation. Only an uncommitted
+value or composition can block a document command. Keep Field's own stacks. -/
+def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
+  let inField := s.inField || match op with
+    | .selectAll | .copy | .undo | .redo => false
+    | _ => true
+  let editing := field.marked.isSome || field.text != (readField s.book.current).text
+  { s with field, editing, inField, notice := .ready }
+
+def editField (s : Model) (op : TextOp) : Model × List Effect :=
+  let (field, effects) := Text.Field.apply op s.field
+  (afterEdit s op field, effects)
+
+def caretMove (s : Model) : Sheet.Action → Bool
+  | .select .. => s.inField
+  | _ => false
+
 def input (s : Model) (op : TextOp) : Model × List Effect :=
   match actionFor s op with
-  | some a => if admitCandidate s a then (perform s a, []) else (s, [])
-  | none =>
-    let (field, effects) := Text.Field.apply op s.field
-    let editing := s.editing || match op with
-      | .selectAll | .copy | .undo | .redo => false
-      | _ => true
-    ({ s with field, editing, notice := .ready }, effects)
+  | some a =>
+    if admitCandidate s a then
+      if caretMove s a then editField s op else (perform s a, [])
+    else (s, [])
+  | none => editField s op
 
 /-- Refusal preserves the entire state, including document revision, draft
 composition, and both history stacks. It emits no effects. -/
@@ -243,7 +262,28 @@ theorem refused_candidate (s : Model) (op : TextOp) (a : Sheet.Action)
     input s op = (s, []) := by
   simp only [input, candidate, blocked, Bool.false_eq_true, ↓reduceIte]
 
+/-- v1 stores only integers. An equivalent spelling does not create a new
+snapshot. A future format with authored source needs literal comparison. -/
+def sameValue (s : Model) : Bool :=
+  match parseInteger s.field.textString with
+  | .ok n => decide (s.book.current.get s.book.current.selection.origin = some n)
+  | .error _ => false
+
 def submit (s : Model) : Model :=
-  if s.editing then perform s (.edit s.field.textString) else s
+  if s.editing then
+    if sameValue s then cancelDraft s else perform s (.edit s.field.textString)
+  else if s.inField then cancelDraft s else s
+
+theorem unchanged_return (s : Model) (h : s.editing = false ∨ sameValue s = true) :
+    (submit s).book = s.book ∧ (submit s).doc = s.doc ∧ (submit s).inField = false := by
+  unfold submit
+  split
+  · rename_i draft
+    have same := h.resolve_left (by rw [draft]; decide)
+    rw [ite_eq_left same]
+    exact ⟨rfl, rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl, rfl⟩
+    · next off => exact ⟨rfl, rfl, Bool.eq_false_iff.mpr off⟩
 
 end Sheet.Desktop

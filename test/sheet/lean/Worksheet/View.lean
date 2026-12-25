@@ -115,7 +115,7 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
          padding := ⟨8, margin, 8, margin⟩, background := some paper } none [
     .box { axis := .row, width := .fill, height := .fill, align := .center, radius := 7,
            background := some paper, padding := ⟨2, 2, 2, 2⟩,
-           border := if focus && s.editing then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
+           border := if focus && (s.editing || s.inField) then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
       .box { width := .fixed 56, height := .fill, justify := .center, align := .center }
         none [label name 13 600 (if focus then accent else ink)],
       .box { height := .fixed 18 } none [separator],
