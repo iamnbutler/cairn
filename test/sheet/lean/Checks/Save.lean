@@ -1,5 +1,7 @@
 import Checks.Desktop
 import Checks.Codec
+import Cairn.Fuzz.Metrics
+import Cairn.Layout.Check
 
 /-! Drive the real controls and reply routing. Every request here is captured, never executed. -/
 
@@ -273,5 +275,46 @@ def pendingDraft := send during #[.insertText "4"]
 def ackDraft := send pendingDraft #[.reply 1 .done]
 #guard ackDraft.app.editing && ackDraft.app.field == pendingDraft.app.field &&
   !ackDraft.app.canClose && rightCell ackDraft == [1]
+
+-- Fuzz seed 77, shrunk to five operations. The former new-file hint was
+-- 217 points wide in the inspector's 195-point text area.
+def fit77 : Screen :=
+  let cfg : Runtime.Config := { metrics := Fuzz.randomMetrics 8166709558475580979 }
+  let start := Runtime.start app cfg ⟨1033, 630⟩ 200
+  let step := fun s es => Runtime.stepBytesWithMenuKeys app cfg Frame.boundary s (encodeEvents es)
+  let invalid := step start #[.clock {}, .reply 0 (.bytes ⟨#[255]⟩)]
+  let closed := step invalid #[.menuSelect 9 inspectorRef]
+  let opened := step closed #[.menuSelect 9 inspectorRef]
+  let reading := step opened #[.menuSelect 9 reopenRef]
+  step reading #[.reply 1 (.failed .notFound "missing")]
+
+#guard fit77.app.inspector && fit77.app.verified && fit77.app.source == .newFile &&
+  fit77.app.nextReq == 2 && canSave fit77.app && shows fit77 "Not saved"
+#guard Layout.checkPressable fit77.ui.size fit77.laid && Layout.controlsNonempty fit77.laid
+
+-- Upper bounds for the ordinary scalars in the interface under Fuzz.randomMetrics.
+-- Use them simultaneously, including on every digit of a long negative sum.
+def roomyType : TextMetrics where
+  offsets f str := (Array.range (str.length + 1)).map fun i => Int.ofNat (i * (f.size * 9 / 10))
+  ascent f := Int.ofNat f.size
+  descent f := Int.ofNat (f.size * 35 / 100)
+
+def fitsMinimum (s : Model) : Bool :=
+  let size := app.minSize s
+  let l := Layout.layout roomyType size (view s { size, focus := some editor })
+  Layout.checkPressable size l && Layout.controlsNonempty l
+
+def largeRange := (send (click fresh ⟨2, 119⟩)
+  #[.paste "-123456789012\t-212345678901\n-334567890123\t-123456789012"]).app
+#guard rangeName largeRange.book.current.selection == "G15:H16" &&
+  (summary largeRange.book.current).sum == -793827147048
+#guard [boot, fresh, first, saved, typing, failed, refusedCaret, skipped, cleanCaret, pendingDraft].all
+  fun rs => fitsMinimum rs.app
+#guard [largeRange, { largeRange with inspector := false },
+  { largeRange with fileNotice := .writeFailed }, { largeRange with fileNotice := .kept },
+  { largeRange with nextReq := 4294967296 }, { largeRange with notice := .invalidEdit },
+  { largeRange with notice := .rejectedPaste .overflow },
+  { largeRange with notice := .rejectedPaste .jagged },
+  { largeRange with notice := .rejectedPaste .invalidInteger }].all fitsMinimum
 
 end Sheet.Desktop.Tests.Save
