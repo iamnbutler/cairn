@@ -447,16 +447,21 @@ Interpreting this as saved content relies on the following contract.
   and a faithful encoder. Thread the returned state through every step. Undo and redo pass
   content to `edit`, never an old state. Exclude external changes and unfinished writes
   from earlier sessions. Dropping their replies alone cannot stop those writes.
-- Allocate increasing request ids across all documents and other requests in this app
-  session. The ticket is the actual request id. The component checks its own lower bound
-  and the wire's u32 limit. At exhaustion it emits nothing and stays dirty. The app must
-  still fit the path, bytes and enclosing frame ([frame.md](frame.md#what-fits)).
+- Use one increasing counter for every request in the app session. A ticket is the actual
+  request id. Only use `d.nextTicket` directly if this document is the sole request source
+  throughout the session. If two documents request id 0 in one batch, `Runtime.World` drops
+  the second request, yet broadcasting the first success can mark both clean. Each document checks
+  only its own lower bound and the wire's u32 limit. At exhaustion it emits nothing and
+  stays dirty. The app must still fit the path, bytes and enclosing frame
+  ([frame.md](frame.md#what-fits)).
 - Dispatch each returned `writeFile` once, without cancellation. Route `Msg.reply` with its
   original id. Under ^911 and ^914 the host answers only for that request, after the write
   finishes. A `done` means the supplied bytes replaced the file atomically. A `failed`
   releases the slot without acknowledging anything. No earlier write may still take effect
   after its answer. Progress requires delivery of a terminal reply. Until then even a
   repeated Save sends nothing. After failure or an intervening edit, Save again explicitly.
+  Before closing without discarding edits, recheck `canClose` on every affected document's
+  latest state. A successful reply alone cannot authorize closing.
 
 This covers the host's report of replacement. It provides no guarantee of survival across
 a crash or power loss.

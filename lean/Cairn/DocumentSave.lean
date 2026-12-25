@@ -11,7 +11,9 @@ holds content only. Restoring an earlier save state would also rewind the ticket
 
 Save sends a snapshot only when dirty and idle. Repeated presses while pending do nothing,
 even after edits. After a failure or an intervening edit, press Save again for the latest
-revision. A missing reply leaves the write pending. See docs/trusted.md for the host contract.
+revision. A missing reply leaves the write pending. To close without discarding edits, check
+`canClose` on the latest state of each affected document after processing replies and edits.
+See docs/trusted.md for the host contract.
 -/
 
 @[expose] public section
@@ -25,15 +27,21 @@ structure DocumentSave.Snapshot where
   bytes : ByteArray
 deriving Repr, DecidableEq
 
-/-- One path and one writer. Use `loaded`, `edit`, `save` and `receive` to advance the state.
+/-- One path and one writer. Keep a single increasing request counter in app state for
+all documents and every other request. Use `d.nextTicket` alone only if this one document
+is the app's sole request source for the entire session.
 
 ```lean
 example :
-    (let doc := DocumentSave.loaded "note.txt" ""
-     let (writing, effects) := (doc.edit "A").save String.toUTF8 7
-     -- Return effects to Cairn. Here Msg.reply 7 .done arrives after another edit.
-     let doc := (writing.edit "B").receive 7 .done
-     effects.length == 1 && doc.dirty && !doc.canClose) = true := by decide +kernel
+    (let next := 7  -- app-wide counter
+     let a := (DocumentSave.loaded "a.txt" "").edit "A"
+     let b := (DocumentSave.loaded "b.txt" "").edit "B"
+     let (a, ea) := a.save String.toUTF8 next
+     let (b, eb) := b.save String.toUTF8 (next + 1)
+     -- Keep next + 2 in app state and return ea ++ eb. B answers first.
+     let a := a.receive (next + 1) .done
+     let b := b.receive (next + 1) .done
+     (ea ++ eb).length == 2 && !a.canClose && b.canClose) = true := by decide +kernel
 ```
 -/
 structure DocumentSave (α : Type) where
@@ -42,7 +50,7 @@ structure DocumentSave (α : Type) where
   revision : Nat
   /-- Revision of the baseline or the last acknowledged write. -/
   saved : Nat
-  /-- Lower bound on the next request id, including retries of the same revision. -/
+  /-- This document's lower bound on the next request id, including retries. -/
   nextTicket : Nat
   inFlight : Option DocumentSave.Snapshot
   saved_le : saved ≤ revision
@@ -71,8 +79,11 @@ def edit (d : DocumentSave α) (content : α) : DocumentSave α :=
              let ⟨lo, hi, t⟩ := d.bounds s h
              ⟨lo, Nat.le_succ_of_le hi, t⟩ }
 
-/-- Supply a fresh id from the app-wide increasing request counter. With no other requests,
-use `d.nextTicket`. Old and out-of-range ids issue nothing, so exhaustion cannot wrap. -/
+/-- Supply a fresh id from one increasing counter shared by all documents and every other
+app request. Use `d.nextTicket` directly only when this document is the app's sole request
+source throughout the session. The runtime can drop a colliding request while both documents
+accept the same success. Clean or pending saves, old ids and out-of-range ids issue nothing.
+After failure or edits during a write, save again explicitly once the reply arrives. -/
 def save (d : DocumentSave α) (encode : α → ByteArray) (ticket : Nat) :
     DocumentSave α × List Effect :=
   if h : d.saved < d.revision ∧ d.inFlight = none ∧ d.nextTicket ≤ ticket ∧ Wire.FitsU32 ticket then

@@ -1,4 +1,5 @@
 import Cairn.DocumentSave
+import Cairn.Runtime.World
 
 /-! Executable save regressions. Built with CairnProofs and kept out of the app library. -/
 
@@ -70,5 +71,39 @@ private def last := (failed.save String.toUTF8 4294967295).1
 private def exhausted := last.receive 4294967295 (.failed .other "")
 #guard last.pending && exhausted.dirty && exhausted.nextTicket == 4294967296
 #guard exhausted.save String.toUTF8 exhausted.nextTicket == (exhausted, [])
+
+-- Both documents issue a write. Only the choice of request ids differs between runs.
+private def issueBoth (shared : Bool) : Runtime.World × List Effect × Doc × Doc :=
+  let a := (loaded "a" "").edit "A"
+  let b := (loaded "b" "").edit "B"
+  let next := 0
+  let (a, ea) := a.save String.toUTF8 (if shared then next else a.nextTicket)
+  let (b, eb) := b.save String.toUTF8 (if shared then next + 1 else b.nextTicket)
+  let (w, sent) := ({} : Runtime.World).absorb (ea ++ eb)
+  (w, sent, a, b)
+
+-- Deliver only replies the runtime accepts, offering each to both documents.
+private def broadcast (w : Runtime.World) (a b : Doc) (id : Nat) :
+    Option (Runtime.World × Doc × Doc) := do
+  let w ← w.takeReply id .done
+  return (w, a.receive id .done, b.receive id .done)
+
+-- B replies first. A still needs its own reply, and a later edit still needs another save.
+#guard Id.run do
+  let (w, sent, a, b) := issueBoth true
+  let some (w, a₁, b₁) := broadcast w a b 1 | return false
+  let some (w, a₂, b₂) := broadcast w (a₁.edit "later") b₁ 0 | return false
+  return sent == [.request 0 (.writeFile "a" "A".toUTF8), .request 1 (.writeFile "b" "B".toUTF8)] &&
+    a₁ == a && a₁.pending && !a₁.canClose && b₁.canClose &&
+    a₂.content == "later" && a₂.dirty && !a₂.pending && !a₂.canClose && b₂ == b₁ &&
+    w.pending.isEmpty
+
+-- Negative control. Two local counters both issue 0. Only A reaches the host, yet the
+-- sole accepted reply falsely makes even the unwritten B eligible to close.
+#guard Id.run do
+  let (w, sent, a, b) := issueBoth false
+  let some (w, a₁, b₁) := broadcast w a b 0 | return false
+  return a.pending && b.pending && sent == [.request 0 (.writeFile "a" "A".toUTF8)] &&
+    a₁.canClose && b₁.canClose && (w.takeReply 0 .done).isNone
 
 end Cairn.DocumentSave.Tests
