@@ -62,3 +62,27 @@ The direct editing run grows one shared draft to 400 digits. The editor
 checks incoming UTF-8 size, applies the field operation once and checks the
 candidate size before accepting it. Selection and width changes do not
 serialize the worksheet, read files or run the workbook calculation engine.
+
+## Integrated document host
+
+The run at `163dd5f79c878e4fc0c79269ca15e0267bc51e99` on 2026-12-25 used
+the same window, input paths, build modes, machine and toolchain as above.
+The one-minute load average was 19.84. Each entry gives the median and
+range of five bursts after one warmup, in milliseconds from enqueue to
+publication. Display is excluded.
+
+| Input | 8 events | 400 events |
+|---|---:|---:|
+| Alternating Right / Left | 4.53 (4.48–4.77) | 204.92 (203.54–210.86) |
+| Hover across cells | 1.02 (1.01–1.10) | 1.24 (1.18–1.30) |
+| Insert one digit per event into A1 | 4.52 (4.34–4.92) | 236.64 (229.94–239.91) |
+| Primary held from A1 | 5.29 (5.20–5.86) | 236.61 (232.29–243.87) |
+| Primary held from A's divider | 4.96 (4.67–5.11) | 216.10 (211.16–219.83) |
+| Primary held from empty space | 4.53 (4.41–5.05) | 200.75 (200.39–202.56) |
+
+All 72 timed bursts passed their frame checks outside the measured
+interval. These included the exact sequence of typed digits, range and
+hover endpoints, divider width, unchanged selection on a blank hold and
+the return to the starting state on release. The separate untimed trace
+saw the final hover point once and all 400 points in order for each of
+the three holds at the Lean input encoder.
