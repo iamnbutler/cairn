@@ -135,6 +135,7 @@ private final class FaultCore: AppCore {
         let engine = Engine(size: size, scalePercent: 200, world: world, clock: false) { core }
         let restart = engine.restart(size: size, scalePercent: 200)
         let next = engine.send([.pointerExit])
+        let later = engine.restart(size: size, scalePercent: 200)
         core.resume.signal()
         engine.start()
         defer { engine.stop() }
@@ -142,8 +143,28 @@ private final class FaultCore: AppCore {
         #expect(engine.failure == .frame)
         #expect(engine.wait(through: restart) == nil)
         #expect(engine.wait(through: next) == nil)
+        #expect(engine.wait(through: later) == nil)
         #expect(core.input.all.isEmpty)
         #expect(core.reads == 2 && core.closes == 2 && !core.wrongThread)
+    }
+
+    @Test func restartSeparatesInputsAndOldReplies() throws {
+        let core = KeyLogCore()
+        let engine = Engine(size: size, scalePercent: 200, clock: false) { core }
+        let a = Event.pointerMove(Point(x: 1, y: 0))
+        let b = Event.pointerMove(Point(x: 2, y: 0))
+        engine.send([a])
+        _ = engine.restart(size: size, scalePercent: 200)
+        engine.send([b])
+        // A reply can already be on its way under World's lock when restart is requested.
+        engine.world.send?([.reply(id: 1, .done)])
+        _ = engine.restart(size: size, scalePercent: 200)
+        let seq = engine.send([a])
+        engine.start()
+        defer { engine.stop() }
+        let p = try #require(engine.wait(through: seq))
+        #expect(p.version == 3 && p.throughSeq == 5)
+        #expect(core.batches == [[a], [b], [a]])
     }
 
     @Test func normalStopIsFinal() throws {

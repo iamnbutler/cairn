@@ -39,8 +39,9 @@ public final class Engine: @unchecked Sendable {
     private var phase = Phase.ready
     private var terminalFailure: SessionFailure?
     private var accepting: Bool { phase == .ready || phase == .running }
-    /// A pending `restart`: the size and scale to start at, and the sequence number it takes.
-    private var restartRequest: (size: Size, scalePercent: UInt32, seq: UInt64)?
+    /// Keep each restart in sequence until the old World has reset. While one is pending,
+    /// callbacks from the old state must not enter the queue behind it.
+    private var restarts: [(size: Size, scalePercent: UInt32, seq: UInt64)] = []
 
     /// A strict dispatch timer for the latest frame's `wake` (monotonic ms), when to send a
     /// clock event with no other input: `NSCondition.wait(until:)` runs about 7 ms late on
@@ -85,7 +86,7 @@ public final class Engine: @unchecked Sendable {
         self.initialScale = scalePercent
         self.world = world
         self.sendsClock = clock
-        world.send = { [weak self] es in self?.send(es) }
+        world.send = { [weak self] es in _ = self?.enqueue(es, time: hostNow(), fromWorld: true) }
     }
 
     public func start() {
@@ -113,7 +114,7 @@ public final class Engine: @unchecked Sendable {
         scheduleWake(nil)
         wakeDue = false
         queue.removeAll()
-        restartRequest = nil
+        restarts.removeAll()
         effects.removeAll()
         cond.broadcast()
     }
@@ -137,17 +138,23 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// Enqueues events and returns the sequence number of the last one (or of the last event
-    /// sent, if `events` is empty). Never blocks on Lean.
+    /// sent, if `events` is empty). After stop or failure a nonempty send returns
+    /// `lastSeq + 1`, which cannot be published. Never blocks on Lean.
     @discardableResult
     public func send(_ events: [Event], time: Double = hostNow()) -> UInt64 {
+        enqueue(events, time: time, fromWorld: false)
+    }
+
+    private func enqueue(_ events: [Event], time: Double, fromWorld: Bool) -> UInt64 {
         if Self.logEvents { for e in events { FileHandle.standardError.write("cairn event: \(e)\n".data(using: .utf8)!) } }
         cond.lock()
         defer { cond.unlock() }
-        guard accepting || events.isEmpty else { return nextSeq }
+        guard !events.isEmpty else { return nextSeq - 1 }
+        guard accepting, !fromWorld || restarts.isEmpty else { return nextSeq }
         for e in events {
             let seq = nextSeq
             nextSeq += 1
-            if var last = queue.last, last.seq > (restartRequest?.seq ?? 0),
+            if var last = queue.last, last.seq > (restarts.last?.seq ?? 0),
                let merged = Self.coalesce(last.event, e) {
                 last.event = merged
                 last.seq = seq
@@ -156,7 +163,7 @@ public final class Engine: @unchecked Sendable {
                 queue.append(Pending(event: e, seq: seq, time: time))
             }
         }
-        if !events.isEmpty { cond.broadcast() }  // test waiters share the condition
+        cond.broadcast()  // test waiters share the condition
         return nextSeq - 1
     }
 
@@ -175,19 +182,19 @@ public final class Engine: @unchecked Sendable {
     /// Starts the app again from its initial state at `size` and `scalePercent`, after every event
     /// already sent. Returns the sequence number the restarted frame accounts for. For the debug
     /// socket (docs/conformance.md): each conformance sequence starts from a fresh state without
-    /// relaunching the app. Never waits on Lean.
+    /// relaunching the app. After stop or failure returns `lastSeq + 1` like a rejected send.
     public func restart(size: Size, scalePercent: UInt32) -> UInt64 {
         cond.lock()
         defer { cond.unlock() }
         guard accepting else { return nextSeq }
         let seq = nextSeq
         nextSeq += 1
-        restartRequest = (size, scalePercent, seq)
+        restarts.append((size, scalePercent, seq))
         cond.broadcast()
         return seq
     }
 
-    /// The newest frame, if Lean has produced one. Cheap; safe from any thread.
+    /// Last successful publication, including after failure. Safe from any thread.
     public var latest: Published? {
         cond.lock()
         defer { cond.unlock() }
@@ -211,7 +218,8 @@ public final class Engine: @unchecked Sendable {
         return e
     }
 
-    /// Blocks until a frame includes event `seq`. Tests and tools only; the host never waits.
+    /// Returns the latest publication covering `seq`, or nil on timeout or when stop
+    /// or failure makes that publication impossible. Tests and tools only.
     public func wait(through seq: UInt64, timeout: Double = 5) -> Published? {
         let deadline = Date(timeIntervalSinceNow: timeout)
         cond.lock()
@@ -260,7 +268,7 @@ public final class Engine: @unchecked Sendable {
     /// Waits for input, a restart or a stop, or the wake deadline (then returns with nothing
     /// queued). Called with `cond` locked.
     private func waitForInput() {
-        while queue.isEmpty && phase == .running && restartRequest == nil && !wakeDue { cond.wait() }
+        while queue.isEmpty && phase == .running && restarts.isEmpty && !wakeDue { cond.wait() }
         wakeDue = false
     }
 
@@ -321,10 +329,19 @@ public final class Engine: @unchecked Sendable {
             cond.lock()
             waitForInput()
             guard phase == .running else { cond.unlock(); return }
-            let batch = queue
-            queue.removeAll(keepingCapacity: true)
-            let restart = restartRequest
-            restartRequest = nil
+            // Drain through at most one restart. A later start must never mask an
+            // error opening or reading an earlier one.
+            let restart = restarts.first
+            if restart != nil { scheduleWake(nil) }
+            let batch: [Pending]
+            if restarts.count > 1 {
+                let end = queue.firstIndex { $0.seq > restarts[1].seq } ?? queue.endIndex
+                batch = Array(queue[..<end])
+                queue.removeFirst(end)
+            } else {
+                batch = queue
+                queue.removeAll(keepingCapacity: true)
+            }
             let lastThrough = through
             let held = clockHeld
             cond.unlock()
@@ -340,8 +357,12 @@ public final class Engine: @unchecked Sendable {
                     core.step(timed(before.map(\.event), held: held))
                     _ = try core.frame()
                 }
-                core.close()
                 world.reset()
+                cond.lock()
+                guard phase == .running else { cond.unlock(); return }
+                restarts.removeFirst()
+                cond.unlock()
+                core.close()
                 core.start(size: r.size, scalePercent: r.scalePercent)
                 // Held, the app boots on the driver's first clock, as the model does: no empty batch.
                 if !(held && after.isEmpty) {
