@@ -43,6 +43,13 @@ public enum CairnApp {
         @MainActor
         public func makeWindow(view: HostView, surfaces: SurfaceHost, first: Frame?,
                                persistToolbar: Bool = true) -> NSWindow {
+            Self.makeWindow(title: title, toolbar: toolbar, view: view, surfaces: surfaces,
+                            first: first, persistToolbar: persistToolbar)
+        }
+
+        @MainActor
+        static func makeWindow(title fallback: String, toolbar: NativeToolbar?, view: HostView,
+                               surfaces: SurfaceHost, first: Frame?, persistToolbar: Bool) -> NSWindow {
             let size = view.bounds.size
             let title = first?.surfaces.first { $0.kind == .window }?.title ?? ""
             let rect = NSRect(origin: .zero, size: size)
@@ -53,7 +60,7 @@ public enum CairnApp {
             // The delegate owns the window. AppKit's default for a window made in code is to
             // release it on close as well, which frees it under this strong reference.
             window.isReleasedWhenClosed = false
-            window.title = title.isEmpty ? self.title : title
+            window.title = title.isEmpty ? fallback : title
             if let toolbar {
                 surfaces.attach(toolbar, to: window, view: view, persist: persistToolbar)
                 window.setContentSize(size)

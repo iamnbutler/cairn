@@ -44,6 +44,7 @@ public struct NativeToolbar: Sendable {
 @MainActor
 final class CommandMenu: NSMenu {
     weak var host: SurfaceHost?
+    weak var documentBar: MenuBarHost?
     weak var view: HostView?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -51,18 +52,22 @@ final class CommandMenu: NSMenu {
         // AppKit's main-thread keyboard dispatch here.
         if Thread.isMainThread {
             nonisolated(unsafe) let menu = self, key = event
-            if MainActor.assumeIsolated({ menu.queueIfPending(key) }) { return true }
+            if let answer = MainActor.assumeIsolated({ menu.route(key) }) { return answer }
         }
         return super.performKeyEquivalent(with: event)
     }
 
-    private func queueIfPending(_ event: NSEvent) -> Bool {
+    private func route(_ event: NSEvent) -> Bool? {
+        let origin = event.window ?? NSApp.keyWindow
+        if documentBar != nil, origin?.contentView is HostView, origin !== view?.window {
+            return false  // never fall through to a new owner's identical key
+        }
         guard let view, let window = view.window, window.firstResponder === view,
               window.attachedSheet == nil, NSApp.modalWindow == nil,
-              (event.window ?? NSApp.keyWindow) === window,
+              origin === window,
               let shown = view.shown, shown.throughSeq < view.engine.lastSeq,
-              let bar = host?.bar, bar.main === self else { return false }
-        return bar.queueShortcut(event)
+              let bar = documentBar ?? host?.bar, bar.main === self else { return nil }
+        return bar.queueShortcut(event) ? true : nil
     }
 }
 
@@ -179,20 +184,26 @@ final class DesktopMenus {
     private let view: Section
     private(set) var headings: [NSMenuItem] = []
 
-    init?(_ main: NSMenu, window: NSWindow) {
+    init?(_ main: NSMenu, window: NSWindow?, toolbar: Bool = true) {
         guard let index = main.items.firstIndex(where: { $0.submenu?.title == "Edit" }) else { return nil }
         edit = Section(main.items[index])
         let menu = NSMenu(title: "View")
+        if toolbar {
         let toggle = menu.addItem(withTitle: "Show Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)),
                                   keyEquivalent: "t")
         toggle.keyEquivalentModifierMask = [.command, .option]
         toggle.target = window
         menu.addItem(withTitle: "Customize Toolbar…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:)),
                      keyEquivalent: "").target = window
+        }
         let heading = NSMenuItem()
         heading.submenu = menu
         main.insertItem(heading, at: index + 1)
         view = Section(heading)
+    }
+
+    func target(_ window: NSWindow?) {
+        for stock in view.standard { stock.item.target = window }
     }
 
     func sync(_ bar: MenuBarHost, _ indices: inout [Int], _ kids: [Int?: [Int]]) {

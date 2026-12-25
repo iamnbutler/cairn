@@ -49,11 +49,26 @@ public final class SurfaceHost {
         self.init(mode: mode, engine: engine, send: { engine.send($0) }, makeRenderer: makeRenderer)
     }
 
+    // A document's toolbar consumes its own records, even in the background.
+    // Only the application menu controller can install a document menu.
+    var documentMode = false
+
+    func tearDown() {
+        for status in statuses.values {
+            if let item = status.item { NSStatusBar.system.removeStatusItem(item) }
+        }
+        for panel in panels.values { panel.panel.orderOut(nil) }
+        panels.removeAll()
+        statuses.removeAll()
+        bar = nil
+        toolbar = nil
+    }
+
     private var toolbar: ToolbarHost?
     private var commandSend: (([Event]) -> UInt64)?
 
     func attach(_ layout: NativeToolbar, to window: NSWindow, view: HostView, persist: Bool) {
-        let main = mode == .live ? NSApp.mainMenu : mainMenu
+        let main = documentMode ? nil : (mode == .live ? NSApp.mainMenu : mainMenu)
         toolbar = ToolbarHost(layout, window: window, persist: mode == .live && persist, main: main)
         if layout.queuedShortcuts, let menu = main as? CommandMenu {
             menu.host = self
@@ -89,6 +104,14 @@ public final class SurfaceHost {
                 }()
                 h.update(s)
             case .menuBar:
+                if documentMode {
+                    guard toolbar != nil else { continue }
+                    if bar?.place != s.place {
+                        bar = MenuBarHost(place: s.place, main: nil, send: commandSend ?? send)
+                    }
+                    bar?.setRecords(s.status.menu)
+                    continue
+                }
                 let main = mode == .live ? NSApp.mainMenu : mainMenu
                 guard let main else { continue }  // an accessory app has no main menu
                 if bar == nil || bar!.place != s.place || bar!.main !== main {
@@ -340,9 +363,14 @@ public final class MenuBarHost: MenuHost {
     var desktop: DesktopMenus?
     override var preserveCommandRefs: Bool { desktop != nil }
 
-    init(place: UInt32, main: NSMenu, send: @escaping ([Event]) -> UInt64) {
+    init(place: UInt32, main: NSMenu?, send: @escaping ([Event]) -> UInt64) {
         self.main = main
         super.init(place: place, reportsOpenClose: false, send: send)
+    }
+
+    public override func choose(_ sender: NSMenuItem) {
+        guard sender.target === self else { return }
+        super.choose(sender)
     }
 
     /// Match the displayed shortcut, including modifiers, even if the item

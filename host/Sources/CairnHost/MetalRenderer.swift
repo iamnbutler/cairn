@@ -17,6 +17,11 @@ public final class MetalRenderer: FrameRenderer {
         renderer.clearColor = clearColor
     }
 
+    convenience init(images: ImageStore, clearColor: Color = MetalRenderer.defaultClearColor) {
+        self.init(clearColor: clearColor)
+        renderer.images = images
+    }
+
     public func configure(_ layer: CAMetalLayer) {
         layer.device = renderer.device
         layer.pixelFormat = .bgra8Unorm

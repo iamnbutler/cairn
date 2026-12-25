@@ -13,6 +13,14 @@ public final class WindowSizer: NSObject, NSWindowDelegate {
 
     override public init() {}
 
+    var becameMain: (() -> Void)?
+    var resignedMain: (() -> Void)?
+    var didClose: (() -> Void)?
+
+    public func windowDidBecomeMain(_ notification: Notification) { becameMain?() }
+    public func windowDidResignMain(_ notification: Notification) { resignedMain?() }
+    public func windowWillClose(_ notification: Notification) { didClose?() }
+
     var shouldClose: (() -> Bool)?
     public func windowShouldClose(_ sender: NSWindow) -> Bool { shouldClose?() ?? true }
 
