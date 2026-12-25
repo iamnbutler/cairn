@@ -11,6 +11,8 @@ final class DemoFile: Sendable {
     static let name = "bakery.sheet"
     let url: URL
     private let directory: Int32
+    // Only a comparison for changes between operations. Lean owns the accepted
+    // baseline and won't send a write after a rejected read until revalidated.
     private let observed = Mutex<Reply?>(nil)
 
     init(in folder: URL) throws {
@@ -31,7 +33,9 @@ final class DemoFile: Sendable {
     // The World dispatches off-thread. Confine both operations, then use the
     // production file implementation including its atomic replacement and errors.
     private func run(_ request: Request) -> Reply {
-        observed.withLock { previous in
+        observed.withLock { observation in
+            // Even a read refused by inspection invalidates the old comparison.
+            if case .readFile(Self.name) = request { observation = nil }
             var info = stat()
             var locked = stat()
             guard fstat(directory, &locked) == 0,
@@ -48,18 +52,18 @@ final class DemoFile: Sendable {
             switch request {
             case .readFile(Self.name):
                 let result = Files.read(url.path)
-                previous = result
+                observation = result
                 return result
             case .writeFile(Self.name, let data):
                 // Refuse a file that appeared or changed behind the demo's back.
                 // Like Files.write itself, this assumes no racing external writer.
-                switch (previous, Files.read(url.path)) {
+                switch (observation, Files.read(url.path)) {
                 case (.failed(.notFound, _), .failed(.notFound, _)): break
                 case (.bytes(let old), .bytes(let now)) where old == now: break
                 default: return .failed(.denied, "File changed")
                 }
                 let result = Files.write(url.path, data)
-                if result == .done { previous = .bytes(data) }
+                if result == .done { observation = .bytes(data) }
                 return result
             default: return .failed(.invalid, "Unknown worksheet path")
             }

@@ -123,7 +123,7 @@ move ^7 saveWorksheet (s : Model) "Save the worksheet" in ^1 where
     sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
 
 move ^8 reopenWorksheet (s : Model) "Reopen the worksheet" in ^1 where
-  does "Press Reopen when no write or edit is pending."
+  does "Press Reopen on a clean sheet or Recheck to verify the file while keeping edits."
   sees "Wait for the file without changing the current sheet."
   enabled := canReopen s
   on press
@@ -168,7 +168,9 @@ theorem receive_bound (s : Model) (m : Msg) (h : bounded s) :
       · split <;> exact h
       · exact h
     · split
-      · split <;> exact h
+      · split
+        · exact h
+        · split <;> exact h
       · exact h
   | _ => exact h
 

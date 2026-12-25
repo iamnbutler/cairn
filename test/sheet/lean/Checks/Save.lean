@@ -51,10 +51,9 @@ theorem undo_before_done (s : Model) (snap : DocumentSave.Snapshot)
   obtain ⟨ack, _, _, settled⟩ := u.doc.receive_done snap hs
   obtain ⟨dirty, unsafeClose⟩ := u.doc.old_success snap hs older
   have result : (receive u (.reply snap.ticket .done)).1 =
-      { u with doc := u.doc.receive snap.ticket .done, source := .stored } := by
+      { u with doc := u.doc.receive snap.ticket .done, source := .stored snap.bytes, verified := true } := by
     simp only [receive, Reply.answers, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
-      DocumentSave.pending, hs, settled, Option.isSome_some, Option.isSome_none, Bool.not_false,
-      Bool.and_true]
+      DocumentSave.pending, hs, settled, Option.isSome_none]
     rfl
   change (receive u (.reply snap.ticket .done)).1.book = u.book ∧
     (receive u (.reply snap.ticket .done)).1.doc.saved = snap.revision ∧
@@ -62,6 +61,25 @@ theorem undo_before_done (s : Model) (snap : DocumentSave.Snapshot)
     (receive u (.reply snap.ticket .done)).1.canClose = false
   rw [result]
   exact ⟨rfl, ack, dirty, by simp only [Model.canClose, unsafeClose, Bool.false_and]⟩
+
+/-- A rejected file cannot authorize either closing or the real Save control. -/
+theorem refused_bytes (s : Model) (bytes : ByteArray)
+    (rejected : Codec.decode bytes = none ∨
+      (replaceable s = false ∧ (s.source == .stored bytes) = false)) :
+    let t := finishRead s (.bytes bytes)
+    t.source = s.source ∧ t.canClose = false ∧ app.update t (.press saveRef) = (t, []) := by
+  let t := finishRead s (.bytes bytes)
+  have kept : t.source = s.source ∧ t.verified = false := by
+    cases h : Codec.decode bytes with
+    | none => simp only [t, finishRead, h, and_self]
+    | some w =>
+      obtain ⟨busy, different⟩ := rejected.resolve_left (by rw [h]; exact nofun)
+      simp only [t, finishRead, h, busy, different, Bool.false_eq_true, ↓reduceIte, and_self]
+  refine ⟨kept.1, ?_, ?_⟩
+  · change t.canClose = false
+    simp only [Model.canClose, kept.2, Bool.and_false]
+  · change (if canSave t then saveWorksheet.press.emit t else (t, [])) = (t, [])
+    simp only [canSave, kept.2, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 def boot := send launch #[.clock {}]
 def fresh := send boot #[.reply 0 (.failed .notFound "new file")]
@@ -85,6 +103,7 @@ def writes (rs : Screen) (id : Nat) (w : Worksheet) : Bool :=
 #guard (app.update undo.app (.press reopenRef)) == (undo.app, []) &&
   (app.update undo.app (.press saveRef)) == (undo.app, [])
 #guard late.app.book.current == base.app.book.current && late.app.book.future == [block.app.book.current] &&
+  late.app.source == .stored (Codec.encode block.app.book.current) &&
   late.app.doc.saved == first.app.doc.revision && late.app.doc.dirty && !late.app.doc.pending &&
   !late.app.canClose && shows late "Dirty · Keep open"
 -- Re-doing the very bytes on disk still advances the revision.
@@ -101,8 +120,11 @@ def reading := click saved reopenRef
 def reverse := Checks.Codec.sheet
 def reopened := send reading #[.reply 3 (.bytes (Codec.encode reverse))]
 #guard reading.effects.contains (.request 3 (.readFile fileName)) && !canReopen reading.app
+-- The runtime itself drops these. Exercise the app's own pending-id check directly.
+#guard app.receive reading.app (.reply 2 (.bytes (Codec.encode reverse))) == (reading.app, []) &&
+  app.receive reading.app (.reply 4 (.failed .denied "other")) == (reading.app, [])
 #guard reopened.app.book == { current := reverse } && reopened.app.field == readField reverse &&
-  reopened.app.source == .stored && reopened.app.canClose && reopened.app.nextReq == 4 &&
+  reopened.app.source == .stored (Codec.encode reverse) && reopened.app.canClose && reopened.app.nextReq == 4 &&
   shows reopened "Selected H16:G15"
 #guard (send reopened #[.reply 3 (.bytes (Codec.encode opening))]).app == reopened.app
 #guard !((click reopened ⟨2, 1⟩).app.doc.dirty)
@@ -113,12 +135,16 @@ def selected := click edit ⟨2, 99⟩
 def writing := click selected saveRef
 #guard other.2 == [.request 4 .frontmostApp] && selected.app.book.current.selection == ⟨⟨12, 2⟩, ⟨12, 2⟩⟩
 #guard writes writing 5 selected.app.book.current && app.receive writing.app (.reply 4 .done) == (writing.app, [])
-def failed := send writing #[.reply 5 (.failed .denied "test")]
+-- Without a Reopen the host can still reject an external change at write time.
+def failed := send writing #[.reply 5 (.failed .denied "File changed")]
 def retry := click failed saveRef
 #guard shows failed "Save failed · Retry" && failed.app.book == selected.app.book &&
-  !failed.app.canClose && failed.app.doc.dirty && canSave failed.app
+  failed.app.source == reopened.app.source && !failed.app.canClose && failed.app.doc.dirty && canSave failed.app
 #guard writes retry 6 selected.app.book.current && (send retry #[.reply 5 .done]).app == retry.app
 #guard (send retry #[.reply 6 .done]).app.canClose
+def deniedAgain := send retry #[.reply 6 (.failed .denied "File changed")]
+#guard deniedAgain.app.source == reopened.app.source && deniedAgain.app.book == selected.app.book &&
+  !deniedAgain.app.canClose && writes (click deniedAgain saveRef) 7 selected.app.book.current
 
 -- Race a read with a committed change or an unsubmitted value. Test all three
 -- outcomes, including a truncated v1 and a valid but different document.
@@ -138,5 +164,48 @@ def kept (rs : Screen) (r : Reply) : Bool :=
 #guard !canSave (send boot #[.reply 0 (.failed .denied "protected")]).app
 #guard !canSave { failed.app with nextReq := 4294967296 } &&
   !canReopen { reopened.app with nextReq := 4294967296 }
+
+-- A is the acknowledged second write, B is another valid worksheet. A read is
+-- never permission to overwrite a file we couldn't (or chose not to) load.
+def bytesA := Codec.encode base.app.book.current
+def bytesB := Codec.encode reverse
+def foreign := "unrelated notes\n".toUTF8
+def refused (r : Reply) := send reading #[.reply 3 r]
+def blocked (s : Model) : Bool :=
+  !s.canClose && !canSave s && app.update s (.press saveRef) == (s, [])
+
+#guard !reading.app.canClose && Codec.decode foreign == none && bytesA != bytesB
+#guard [Reply.bytes foreign, .failed .other "io", .failed .denied "private", .failed .notFound "gone"].all fun r =>
+  let rs := refused r
+  let localEdit := send rs #[.paste "7"]
+  rs.app.doc == saved.app.doc && rs.app.book == saved.app.book && rs.app.field == saved.app.field &&
+    rs.app.source == .stored bytesA && blocked rs.app && shows rs "Check file · Keep open" &&
+    !shows rs "Safe to close" &&
+    blocked localEdit.app && canReopen localEdit.app
+def recovered := send (click (refused (.bytes foreign)) reopenRef) #[.reply 4 (.bytes bytesB)]
+#guard recovered.app.book == { current := reverse } && recovered.app.canClose &&
+  recovered.app.nextReq == 5 && writes (click (send recovered #[.paste "7"]) saveRef) 5
+    (send recovered #[.paste "7"]).app.book.current
+
+def localPaste := send reading #[.paste "7"]
+def skipped := send localPaste #[.reply 3 (.bytes bytesB)]
+def stillBlocked := send (click skipped reopenRef) #[.reply 4 (.bytes bytesB)]
+def restoredA := send (click stillBlocked reopenRef) #[.reply 5 (.bytes bytesA)]
+#guard [skipped, stillBlocked].all fun rs =>
+  blocked rs.app && rs.app.book == localPaste.app.book && rs.app.doc == localPaste.app.doc &&
+    canReopen rs.app && shows rs "Read skipped · Kept edits"
+#guard restoredA.app.book == localPaste.app.book && restoredA.app.doc == localPaste.app.doc &&
+  writes (click restoredA saveRef) 6 localPaste.app.book.current
+def same := send localPaste #[.reply 3 (.bytes bytesA)]
+#guard same.app.book == localPaste.app.book && writes (click same saveRef) 4 localPaste.app.book.current
+def withDraft := send typing #[.reply 3 (.bytes bytesB)]
+#guard blocked withDraft.app && !canReopen withDraft.app && withDraft.app.field == typing.app.field &&
+  blocked (send withDraft #[.key .enter {}]).app && blocked (send withDraft #[.key .escape {}]).app
+#guard (send (send typing #[.reply 3 (.bytes bytesA)]) #[.key .escape {}]).app.canClose
+-- If no baseline ever existed we can verify absence, but can't adopt B behind an edit.
+def early := send boot #[.paste "7", .reply 0 (.bytes bytesB)]
+def absent := send (click early reopenRef) #[.reply 1 (.failed .notFound "now absent")]
+#guard blocked early.app && absent.app.book == early.app.book &&
+  writes (click absent saveRef) 2 early.app.book.current
 
 end Sheet.Desktop.Tests.Save

@@ -138,7 +138,8 @@ enum SaveCheck {
         try capture("undo")
         try click(7)
         let right = try execute(2)
-        try require(try Data(contentsOf: file.url) != snapshot, "second save kept the paste")
+        let original = try Data(contentsOf: file.url)
+        try require(original != snapshot, "second save kept the paste")
         try step(held)
         try shown("Saving…")
         try step(right)
@@ -192,6 +193,125 @@ enum SaveCheck {
         try shown("Read failed")
         try require(control(7) == nil, "symlink writable at launch")
         try require(try Data(contentsOf: sentinel) == snapshot, "symlink target changed")
+        try fm.removeItem(at: file.url)
+
+        // A = single D6 selection after undo. B = valid 2×2 snapshot.
+        func loadA() throws {
+            try original.write(to: file.url, options: .atomic)
+            try start()
+            try verify(before, [44], "D6")
+        }
+        func read(_ id: UInt32, expecting fault: Fault? = nil) throws {
+            try click(8)
+            let event = try execute(id)
+            if let fault {
+                guard case .reply(_, .failed(fault, _)) = event else { throw Failure("expected \(fault)") }
+            }
+            try step(event)
+        }
+        func unverified(_ status: String) throws {
+            try shown(status)
+            try require(!frame.ax.contains { $0.label == "Safe to close" }, "\(status) allowed close")
+            try require(try cells() == before && control(7) == nil, "\(status) lost A or enabled Save")
+            try shown("Check file · Keep open")
+        }
+        var edited = before
+        edited[43] = "7"
+        func protected(_ data: Data) throws {
+            try require(try cells() == edited && control(4) != nil, "lost paste or undo")
+            try require(control(7) == nil && control(8)?.label == "Recheck", "unseen data writable")
+            try require(try Data(contentsOf: file.url) == data, "unseen data changed")
+            try shown("Dirty · Keep open")
+        }
+        func saveEdit(_ id: UInt32) throws {
+            try click(7)
+            try step(execute(id))
+            try shown("Safe to close")
+            try shown("Pasted D6")
+            try require(try cells() == edited, "save changed paste")
+            try read(id + 1)
+            try verify(edited, [44], "D6")
+        }
+
+        try loadA()
+        let foreign = Data("unrelated notes\n".utf8)
+        try foreign.write(to: file.url, options: .atomic)
+        try read(1)
+        try unverified("Invalid file")
+        try capture("unverified")
+        try step(.paste("7"))
+        try protected(foreign)
+        try read(2)
+        try protected(foreign)
+        try original.write(to: file.url, options: .atomic)
+        try read(3)
+        try saveEdit(4)
+        print("worksheet · invalid bytes protected, restored A rechecked and edits saved")
+
+        try loadA()
+        try snapshot.write(to: file.url, options: .atomic)
+        try click(8)
+        let other = try execute(1)
+        try step(.reply(id: 0, .bytes(Array(snapshot))))
+        try shown("Reading…")
+        try step(.paste("7"))
+        try step(other)
+        try shown("Read skipped · Kept edits")
+        try protected(snapshot)
+        try read(2)
+        try protected(snapshot)
+        try capture("skipped")
+        try original.write(to: file.url, options: .atomic)
+        try read(3)
+        try saveEdit(4)
+        print("worksheet · held B protected through recheck, edited A recovered")
+
+        try loadA()
+        try click(8)
+        let unchanged = try execute(1)
+        try step(.paste("7"))
+        try step(unchanged)
+        try saveEdit(2)
+        print("worksheet · held unchanged A allowed save")
+
+        // With no intervening Reopen, compare again at the write, including Retry.
+        try loadA()
+        try snapshot.write(to: file.url, options: .atomic)
+        try step(.paste("7"))
+        for id: UInt32 in [1, 2] {
+            try click(7)
+            try step(execute(id))
+            try require(try cells() == edited && Data(contentsOf: file.url) == snapshot, "unguarded write")
+            try shown("Save failed · Retry")
+        }
+        try original.write(to: file.url, options: .atomic)
+        try saveEdit(3)
+        print("worksheet · external change without Reopen blocked Save and Retry")
+
+        try loadA()
+        try require(chmod(file.url.path, 0) == 0, "deny read")
+        try read(1, expecting: .denied)
+        try require(chmod(file.url.path, 0o600) == 0, "restore read")
+        try unverified("Read failed")
+        try fm.removeItem(at: file.url)
+        try read(2, expecting: .notFound)
+        try unverified("Read failed")
+        try fm.createSymbolicLink(at: file.url, withDestinationURL: sentinel)
+        try read(3, expecting: .denied)
+        try unverified("Read failed")
+        try fm.removeItem(at: file.url)
+        try snapshot.write(to: file.url, options: .atomic)
+        try read(4)
+        try verify(pasted, [44, 45, 52, 53], "D6:E7")
+        try step(.paste("7"))
+        try click(7)
+        try step(execute(5))
+        try shown("Safe to close")
+        var editedB = pasted
+        editedB[43] = "7"
+        try read(6)
+        try verify(editedB, [44], "D6")
+        print("worksheet · denied, missing and refused reads blocked close until explicit reopen of B")
         print("worksheet replay PASS · held undo, stale success, retry, reopen 128 cells + D6:E7, invalid read")
     }
 }

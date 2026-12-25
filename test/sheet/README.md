@@ -23,7 +23,8 @@ make -C test/sheet check    # all worksheet checks, including both replays
   of an earlier paste. The outline stays at the top left. The fill shows the entire selection.
   Each column total and net sales update from the cells, with refunds counted as negatives.
 - Undo and Redo restore snapshots. ⌘Z and ⇧⌘Z use the field's own history first when available.
-  The sheet buttons act on committed writes.
+  The toolbar buttons act on committed writes and discard any live draft. A successful
+  paste also replaces the draft.
 - The grid has 16 rows and eight columns. It has no formulas or range dragging.
   Values with more than seven digits show as `######` in the grid. Select a cell to read its
   exact value in the bar. The net total shows up to 15 digits.
@@ -42,18 +43,29 @@ make -C test/sheet check    # all worksheet checks, including both replays
   sent. Save again for newer edits. **Retry** after a failed write saves the latest
   committed worksheet. No write overlaps another read or write.
 - **Reopen** replaces a clean sheet or untouched startup sample and clears history.
-  A live draft or a commit before the reply prevents replacement. Invalid bytes
-  and read failures preserve cells, history, selection and draft. If edits raced
-  the initial read of an existing file, Save stays blocked to protect that file.
-- **Safe to close** requires `DocumentSave.canClose` and no live draft. The app
+  A live draft or a commit before the reply prevents replacement. Invalid, missing
+  or unreadable files after a load block Save and the close indication. A skipped
+  read of different bytes does the same. All preserve cells, history, selection
+  and draft. A clean sheet can explicitly Reopen a valid file again.
+- With local edits, **Recheck** only verifies the file. Commit or cancel any draft
+  first. Save becomes available when the exact bytes last opened or successfully
+  written are back in place. An unchanged read racing an edit already satisfies
+  that check. If the initial read raced edits before any file was accepted, only
+  confirmed absence permits a first save. Preserve the other file separately
+  before restoring anything. If the baseline cannot be restored, local edits
+  remain in memory only. The demo has no merge or Save As.
+- **Safe to close** requires `DocumentSave.canClose`, no draft, no pending read
+  and a verified file. This reflects the last completed operation. The app
   does not intercept Quit or window close. Wait for writes before closing or
   restarting. `Engine.restart` drops old replies and cannot cancel filesystem work
   already running. Missing replies leave requests pending.
 
-The private directory is locked to one demo process. The host rejects links and
-checks for unexpected file changes before writing. It assumes a trusted checkout
-and no concurrent external writers. This is a single local test slot with atomic
-replacement, without crash recovery, conflict resolution or a file picker.
+Lean retains the accepted bytes independently of both undo and the host's latest
+read. The private directory is locked to one demo process. The host rejects links
+and compares the file again before every write, including Retry. If it changed
+without a Reopen, restore the original before retrying. This assumes a trusted
+checkout and no external writer racing the comparison and atomic replacement.
+There is no continuous file monitoring, crash recovery or file picker.
 [Sheet.Codec](lean/Sheet/Codec.lean) proves `decode_encode`. Malformed data can
 fail to decode, but a valid change can even preserve the total. There is no checksum
 or bit-rot detection. Inputs must fit memory and the host's 32-bit wire lengths.
@@ -92,12 +104,14 @@ including the shared history bound across actions and replies. Save and Reopen a
 `sheet^7` and `sheet^8`. Look under `test/sheet/build/` for `audit.json`, `kernel.log`,
 `save.log`, `save-check/*.png` and `fuzz/Worksheet.json`.
 
-[Checks.Save](lean/Checks/Save.lean) proves the Save dispatch and the effect of an
-old success after Undo. It schedules replies through the runtime alongside the
+[Checks.Save](lean/Checks/Save.lean) proves the Save dispatch, the effect of an
+old success after Undo and the block on Save and close after rejected bytes.
+It schedules replies through the runtime alongside the
 [codec regressions](lean/Checks/Codec.lean). [The native replay](Sources/Sheet/SaveCheck.swift)
 runs the linked Lean app on a dedicated thread, drives the controls by frame coordinates,
 and holds a real World callback after verifying the snapshot on disk. It compares all
-128 values and both selection corners on reopen. It uses a disposable private directory,
+128 values and both selection corners on reopen. It also changes the file between
+operations and checks rejection, revalidation and recovery. It uses a disposable private directory,
 offscreen Metal and synthetic paste events. It never touches the demo file or clipboard.
 
 The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum

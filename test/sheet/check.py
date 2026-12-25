@@ -30,6 +30,7 @@ def check_audit():
     theorems = report("audit.json")["theorems"]
     for name in ("Sheet.Codec.decode_encode", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
+                 "Sheet.Desktop.Tests.Save.refused_bytes",
                  "Sheet.Desktop.history.receive", "Sheet.Desktop.keep_unsaved"):
         require(theorems.get(name, {}).get("ok"), f"missing or failed audit for {name}")
         print(f"audited {name}")

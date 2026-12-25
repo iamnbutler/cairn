@@ -48,7 +48,7 @@ def reopenRef : ControlRef := ⟨8, 0⟩
 def fileName := "bakery.sheet"
 
 inductive Source where
-  | unchecked | newFile | stored
+  | unchecked | newFile | stored (bytes : ByteArray)
 deriving BEq, Repr
 
 inductive FileNotice where
@@ -69,9 +69,12 @@ structure Model where
   /-- Session-wide, including the first read. Never restored from a file or history. -/
   nextReq : Nat := 0
   reading : Option Nat := none
-  /-- Save only after a successful load or a confirmed absence at launch. -/
+  /-- Last accepted file, independent of live edits, navigation and undo. -/
   source : Source := .unchecked
   fileNotice : FileNotice := .none
+  /-- The last read or successful write agrees with source. A failed read
+  revokes permission without forgetting which bytes would restore it. -/
+  verified : Bool := false
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/
@@ -83,18 +86,22 @@ def readField (w : Worksheet) : Text.Field :=
 def cancelDraft (s : Model) : Model :=
   { s with field := readField s.book.current, editing := false, notice := .ready }
 
-def Model.canClose (s : Model) : Bool := s.doc.canClose && !s.editing
+def Model.canClose (s : Model) : Bool :=
+  s.doc.canClose && !s.editing && s.reading.isNone && s.verified
 
 /-- Recheck at delivery. The only dirty content we may replace is untouched sample data. -/
 def replaceable (s : Model) : Bool :=
-  s.canClose || (s.source == .unchecked && s.doc.revision == 1 && !s.doc.pending && !s.editing)
+  !s.editing && (s.doc.canClose ||
+    (s.source == .unchecked && s.doc.revision == 1 && !s.doc.pending))
 
 def idle (s : Model) : Bool :=
   !s.doc.pending && s.reading.isNone && decide (Wire.FitsU32 s.nextReq)
 
-def canSave (s : Model) : Bool := idle s && s.source != .unchecked && s.doc.dirty && !s.editing
+def canSave (s : Model) : Bool := idle s && s.verified && s.doc.dirty && !s.editing
 
-def canReopen (s : Model) : Bool := idle s && replaceable s
+/-- When dirty, allow only a check against the retained baseline. -/
+def canReopen (s : Model) : Bool :=
+  idle s && !s.editing && (replaceable s || !s.verified)
 
 /-- One allocator for all requests. Callers check availability before dispatch. -/
 def issue (s : Model) (send : Nat → Model × List Effect) : Model × List Effect :=
@@ -127,7 +134,7 @@ theorem save_roundtrip (s : Model) (sent : (saveFile s).2 ≠ []) :
   ⟨((snapshot s).save_snapshot Codec.encode s.nextReq sent).2.2.2.2.2, Codec.decode_encode _⟩
 
 def finishRead (s : Model) (r : Reply) : Model :=
-  let t := { s with reading := none }
+  let t := { s with reading := none, verified := false }
   match r with
   | .bytes bytes =>
     match Codec.decode bytes with
@@ -135,10 +142,13 @@ def finishRead (s : Model) (r : Reply) : Model :=
     | some w =>
       if replaceable s then
         { book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
-          source := .stored, nextReq := s.nextReq }
-      else { t with fileNotice := .kept }
+          source := .stored bytes, verified := true, nextReq := s.nextReq }
+      else
+        let same := s.source == .stored bytes
+        { t with verified := same, fileNotice := if same then .none else .kept }
   | .failed .notFound _ =>
-    if s.source == .unchecked then { t with source := .newFile } else { t with fileNotice := .readFailed }
+    if s.source == .unchecked then { t with source := .newFile, verified := true }
+    else { t with fileNotice := .readFailed }
   | _ => { t with fileNotice := .readFailed }
 
 theorem keep_unsaved (s : Model) (r : Reply) (busy : replaceable s = false) :
@@ -158,10 +168,12 @@ def receive (s : Model) : Msg → Model × List Effect
     if s.reading == some id && r.answers .readFile then (finishRead s r, [])
     else
       let doc := s.doc.receive id r
-      if s.doc.pending && !doc.pending then
-        if r == .done then ({ s with doc, source := .stored }, [])
+      match s.doc.inFlight with
+      | some snap =>
+        if doc.pending then (s, [])
+        else if r == .done then ({ s with doc, source := .stored snap.bytes, verified := true }, [])
         else ({ s with doc, fileNotice := .writeFailed }, [])
-      else (s, [])
+      | none => (s, [])
   | _ => (s, [])
 
 def committed (s : Model) (a : Sheet.Action) : Bool :=

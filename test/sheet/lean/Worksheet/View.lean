@@ -58,7 +58,8 @@ def fileStatus (s : Model) : String × Color :=
 def closeStatus (s : Model) : String :=
   if s.canClose then "Safe to close"
   else if s.editing then "Draft · Keep open"
-  else "Dirty · Keep open"
+  else if s.doc.dirty then "Dirty · Keep open"
+  else "Check file · Keep open"
 
 def title (s : Model) : Node :=
   let w := s.book.current
@@ -98,7 +99,7 @@ def toolbar (s : Model) (ui : UI) : Node :=
     toolButton ui undoRef "Undo" (!s.book.past.isEmpty),
     toolButton ui redoRef "Redo" (!s.book.future.isEmpty),
     toolButton ui saveRef (if s.fileNotice == .writeFailed then "Retry" else "Save") (canSave s),
-    toolButton ui reopenRef "Reopen" (canReopen s) ]
+    toolButton ui reopenRef (if !s.verified && !replaceable s then "Recheck" else "Reopen") (canReopen s) ]
 
 def tile (bg : Color) : Style :=
   { width := .fill, height := .fill, justify := .center, align := .finish, clip := true,
