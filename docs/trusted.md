@@ -1143,7 +1143,11 @@ enabled item, nothing for a greyed one. Conformance chooses items through the so
   pending input. Lean resolves it in order. `NativeToolbarTests` checks the legacy path,
   toggles, removal and restored refs. The linked worksheet's `--toolbar-check` drives AppKit
   items, installed menus and key equivalents in a never-shown window, including
-  stale clicks, a pending Save and shortcuts sent before applying a frame. These
+  stale clicks, a pending Save and shortcuts sent before applying a frame. It also
+  checks the content, host view, Lean frame and top edge across repeated toolbar
+  toggles at minimum and standard sizes. The host relies on synchronous AppKit
+  content/frame conversions after the toggle. Zoom, full screen, live resize and
+  a corrected frame outside the visible screen remain under AppKit control. These
   tests exercise programmatic customization with autosave off. They do not open the system
   customization palette, exercise persistence across launches or verify WindowServer output.
 - **Status item image.** The SF Symbol name exists on the running macOS; a missing one is logged

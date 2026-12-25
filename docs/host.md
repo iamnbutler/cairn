@@ -104,6 +104,11 @@ The window keeps the title of its first Lean window record and the existing
 content size. AppKit owns the unified toolbar, its dimensions, customization,
 overflow and display mode. Live windows autosave customization. Detached
 windows use a fresh identifier with autosave disabled.
+For toolbar windows the factory uses a private `NSWindow` subclass. A View menu
+toggle preserves content size and the top edge using AppKit's frame conversions.
+This avoids accumulating the titlebar height when the minimum size kicks in.
+The correction leaves zoom, full screen, live resize and screen constraints to
+AppKit. The delegate, minimum size and close handling are unchanged.
 
 The first ref identifies a customization slot. List mutually exclusive replacement
 refs in `alternatives` when a single slot can act on different controls. The first

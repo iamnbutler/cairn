@@ -45,9 +45,11 @@ public enum CairnApp {
                                persistToolbar: Bool = true) -> NSWindow {
             let size = view.bounds.size
             let title = first?.surfaces.first { $0.kind == .window }?.title ?? ""
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                                  backing: .buffered, defer: false)
+            let rect = NSRect(origin: .zero, size: size)
+            let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
+            let window = toolbar == nil
+                ? NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
+                : ToolbarWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
             // The delegate owns the window. AppKit's default for a window made in code is to
             // release it on close as well, which frees it under this strong reference.
             window.isReleasedWhenClosed = false
@@ -279,5 +281,25 @@ final class LatencyProbe {
         sent += 1
         // ~ 3 events per 60 Hz frame on average, uncorrelated with the display link.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.0047) { [self] in tick() }
+    }
+}
+
+/// AppKit can subtract the entire unified titlebar when hiding the toolbar,
+/// then add it back after WindowSizer has grown the content to the minimum.
+/// Preserve the old content and top edge across a normal View menu toggle.
+private final class ToolbarWindow: NSWindow {
+    override func toggleToolbarShown(_ sender: Any?) {
+        let old = frame
+        let content = contentRect(forFrameRect: old)
+        let preserve = !styleMask.contains(.fullScreen) && !isZoomed && !inLiveResize
+        let shown = toolbar?.isVisible
+        super.toggleToolbarShown(sender)
+        guard preserve, shown != toolbar?.isVisible else { return }
+        var target = frameRect(forContentRect: content)
+        target.origin.y = old.maxY - target.height
+        if isVisible {
+            guard let screen, screen.visibleFrame.contains(target) else { return }
+        }
+        if frame != target { setFrame(target, display: isVisible) }
     }
 }

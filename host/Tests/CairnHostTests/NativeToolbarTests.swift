@@ -27,7 +27,9 @@ import Testing
             host.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(menu: [
                 .init(kind: .submenu, label: "Go")
             ]))]))
+            #expect(type(of: window) == NSWindow.self)
             #expect(window.toolbar == nil)
+            #expect(window.contentView?.bounds.size == NSSize(width: 800, height: 400))
             #expect(window.title == "Test")
             let main = try #require(host.bar?.main)
             #expect(main.items.compactMap { $0.submenu?.title } == ["App", "Edit", "Go", "Window"])
