@@ -7,6 +7,9 @@ This is the worked example for docs/proof-primer.md, checked by `make fuzz-scope
 namespace App
 open Cairn Cairn.Claims
 
+-- Anonymous examples leave no theorem for the axiom audit, so reject warnings here.
+set_option warningAsError true
+
 structure State where
   n : Nat := 0
 
