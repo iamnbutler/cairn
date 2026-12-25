@@ -61,6 +61,7 @@ public final class HostView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        engine.abandonClipboard()
         renderLoop.stop()
         secureInput.set(false)
     }
@@ -332,6 +333,7 @@ public final class HostView: NSView {
         isShutDown = true
         updateSecureInput()
         engine.stop()
+        engine.abandonClipboard()
         renderLoop.stop()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
@@ -366,14 +368,16 @@ public final class HostView: NSView {
     func applyPendingEffects() {
         guard !isShutDown else { return }
         let (effects, copies) = engine.takeDelivery()
-        for effect in effects { run(effect) }
+        for effect in effects { run(effect, copies: copies) }
         for copy in copies { copy.finish() }
     }
 
-    private func run(_ effect: Effect) {
+    private func run(_ effect: Effect, copies: [ClipboardCopy]) {
         if effectHook?(effect) == true { return }
         switch effect {
         case .setClipboard(let s):
+            // A changed destination must never inherit a delayed copy.
+            guard !isShutDown, copies.allSatisfy({ $0.name == pasteboard.name }) else { return }
             pasteboard.clearContents()
             pasteboard.setString(s, forType: .string)
         case .beep:

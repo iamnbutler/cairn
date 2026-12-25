@@ -7,7 +7,7 @@ import CairnFrame
 @MainActor
 final class ClipboardCopy {
     private static var tail: [NSPasteboard.Name: ClipboardCopy] = [:]
-    private let name: NSPasteboard.Name
+    let name: NSPasteboard.Name
     private var after: [() -> Void] = []
     private var waiting = false
     private var finished = false

@@ -770,6 +770,15 @@ extension Engine {
         cond.broadcast()
     }
 
+    /// A disappearing producer cannot deliver a reserved native copy.
+    func abandonClipboard() {
+        cond.lock()
+        defer { cond.unlock() }
+        guard !copies.isEmpty else { return }
+        if accepting { endSession() }
+        cancelCopies()
+    }
+
     private func cancelCopies() {
         queue.removeAll { blocked.contains($0.seq) }
         blocked.removeAll()

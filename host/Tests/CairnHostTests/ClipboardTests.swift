@@ -3,6 +3,10 @@ import CairnFrame
 import Testing
 @testable import CairnHost
 
+@MainActor private func privateBoard() -> NSPasteboard {
+    NSPasteboard(name: .init("cairn.test." + UUID().uuidString))
+}
+
 private final class CopyCore: AppCore, @unchecked Sendable {
     var events: [Event] = []
     var effects: [Effect] = []
@@ -41,7 +45,7 @@ private final class CopyCore: AppCore, @unchecked Sendable {
     }
 
     @Test func burst() async throws {
-        let board = NSPasteboard.withUniqueName()
+        let board = privateBoard()
         let a = CopyCore("67"), b = CopyCore("42")
         let x = make(a, board), y = make(b, board)
         defer { x.shutDown(); y.shutDown(); board.releaseGlobally() }
@@ -70,7 +74,7 @@ private final class CopyCore: AppCore, @unchecked Sendable {
     }
 
     @Test func interception() async throws {
-        let board = NSPasteboard.withUniqueName(), other = NSPasteboard.withUniqueName()
+        let board = privateBoard(), other = privateBoard()
         let a = CopyCore("hidden"), b = CopyCore(nil)
         let x = make(a, board), y = make(b, other)
         defer { x.shutDown(); y.shutDown(); board.releaseGlobally(); other.releaseGlobally() }
@@ -94,7 +98,7 @@ private final class CopyCore: AppCore, @unchecked Sendable {
 extension ClipboardTests {
     @Test func terminalPaths() async throws {
         for path in ["restart", "stop", "fault", "shutdown"] {
-            let board = NSPasteboard.withUniqueName()
+            let board = privateBoard()
             let a = CopyCore("old session"), b = CopyCore(nil)
             let x = make(a, board), y = make(b, board)
             defer { x.shutDown(); y.shutDown(); board.releaseGlobally() }
@@ -124,5 +128,30 @@ extension ClipboardTests {
             #expect(b.events == [.paste("untouched")])
             #expect(board.string(forType: .string) == "untouched")
         }
+    }
+}
+
+extension ClipboardTests {
+    @Test func producerLossAndBoardSwitch() async throws {
+        let first = privateBoard(), second = privateBoard()
+        let b = CopyCore(nil)
+        let y = make(b, first)
+        defer { y.shutDown(); first.releaseGlobally(); second.releaseGlobally() }
+        first.setString("old", forType: .string)
+        second.setString("other", forType: .string)
+        var x: HostView? = make(CopyCore("secret"), first)
+        x?.copy(nil)
+        y.paste(nil)
+        x = nil
+        y.engine.start()
+        try await settle(y)
+        #expect(b.events == [.paste("old")])
+        let v = make(CopyCore("secret"), first)
+        defer { v.shutDown() }
+        v.copy(nil)
+        v.pasteboard = second
+        v.engine.start()
+        try await settle(v)
+        #expect(second.string(forType: .string) == "other")
     }
 }
