@@ -1,0 +1,8 @@
+# claims.lock: every claim id ever issued. Written by `lake exe ledger update`; never edit by hand.
+# id	kind	status	statement	title
+1	place	active	-	Worksheet
+2	move	active	5cb6a1bb054f87f2	Select the paste origin
+3	move	active	e2addaae633f7cd5	Edit a number or paste a rectangle
+4	move	active	37021d9246acaa03	Undo a write
+5	move	active	c71127dc3d9a900c	Redo a write
+6	invariant	active	03c516d7c1613588	Undo and redo share a 32-snapshot limit

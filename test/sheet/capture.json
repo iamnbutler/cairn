@@ -1,0 +1,17 @@
+{
+  "scale": 2,
+  "sequences": [
+    {
+      "name": "sales",
+      "steps": [
+        {"trigger":"edit",   "claim":3,"key":0,"op":{"kind":"insert","text":"360"}},
+        {"trigger":"submit", "claim":3,"key":0},
+        {"trigger":"press",  "claim":2,"key":44},
+        {"trigger":"edit",   "claim":3,"key":0,"op":{"kind":"paste","text":"145\t69\r\n188\t78\r\n"}},
+        {"trigger":"edit",   "claim":3,"key":0,"op":{"kind":"paste","text":"9\t8\n7"}},
+        {"trigger":"press",  "claim":4,"key":0},
+        {"trigger":"edit",   "claim":3,"key":0,"op":{"kind":"redo"}}
+      ]
+    }
+  ]
+}

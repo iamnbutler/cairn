@@ -1,0 +1,159 @@
+module
+
+public import Worksheet.View
+
+@[expose] public section
+
+namespace Sheet.Desktop
+open Cairn Cairn.Claims
+
+place ^1 window "Worksheet" where
+  does "Shows daily sales, the selected cells, the entry field and totals."
+
+def selects (s t : Model) (k : Nat) : Prop :=
+  ∀ p, position k = some p → t.book = { s.book with current.selection := ⟨p, p⟩ }
+
+theorem choose_selects (s : Model) (k : Nat) : selects s (choose s k) k := by
+  intro p hp
+  simp only [choose, hp]
+  rfl
+
+move ^2 selectCell (s : Model) (k : Nat) "Select the paste origin" in ^1 where
+  does "Click a cell or activate it with Return."
+  sees "Only this cell is selected. Its value is ready to replace in the entry field."
+  enabled := (position k).isSome
+  on press
+    emit := (choose s k, [.focus editor])
+    post t := selects s t k
+    sound := by intro s k _; exact choose_selects s k
+  on doublePress
+    emit := (choose s k, [.focus editor])
+    post t := selects s t k
+    sound := by intro s k _; exact choose_selects s k
+
+/-- State the contract at the raw text boundary, including malformed and overflowing
+rectangles. On success the inverse restores the entire grid and both selection corners. -/
+def pastePost (s t : Model) (text : String) : Prop :=
+  let result := update s.book (.paste text)
+  t.book = result.state ∧
+    match result.error with
+    | some e => t.book = s.book ∧ t.notice = .rejectedPaste e
+    | none => (update t.book .undo).state.current = s.book.current
+
+theorem paste_sound (s : Model) (text : String) :
+    pastePost s (input s (.paste text)).1 text := by
+  change pastePost s (perform s (.paste text)) text
+  unfold pastePost
+  refine ⟨rfl, ?_⟩
+  cases h : (update s.book (.paste text)).error with
+  | none => exact undo_paste s.book text h
+  | some e =>
+    refine ⟨rejected s.book (.paste text) e h, ?_⟩
+    simp only [perform, h]
+
+move ^3 enterValue (s : Model) "Edit a number or paste a rectangle" in ^1 where
+  does "Type a whole number and press Return, or paste tab-separated rows."
+  sees "A paste selects the written block. An error leaves the sheet and its history intact."
+  on edit (op : TextOp)
+    emit := input s op
+    post t := (∀ text, op = .paste text → pastePost s t text) ∧
+      (actionFor s op = none → t.book = s.book)
+    sound := by
+      intro s op
+      constructor
+      · intro text h; subst op; exact paste_sound s text
+      · intro h; simp only [emit, input, h]
+  on submit
+    apply := submit s
+    post t := s.editing = true →
+      (∀ n, parseInteger s.field.textString = .ok n → ∀ p, t.book.current.get p =
+        if p = s.book.current.selection.origin then some n else s.book.current.get p) ∧
+      (∀ e, parseInteger s.field.textString = .error e → t.book = s.book ∧ t.notice = .invalidEdit)
+    sound := by
+      intro s editing
+      simp only [apply, submit, editing, ↓reduceIte]
+      constructor
+      · intro n parsed p; exact edit_get s.book _ n parsed p
+      · intro e bad; simp only [perform, edit_invalid s.book _ e bad, and_self]
+  on cancel
+    apply := load s.book
+    post t := t.book = s.book ∧ t.editing = false
+    sound := by intro s; exact ⟨rfl, rfl⟩
+
+move ^4 undoWrite (s : Model) "Undo a write" in ^1 where
+  does "Press Undo."
+  sees "The previous values and selection return. Redo can restore the whole sheet."
+  enabled := !s.book.past.isEmpty
+  on press
+    emit := (perform s .undo, [.focus editor])
+    post t := t.book.current :: t.book.past = s.book.past ∧ (update t.book .redo).state = s.book
+    sound := by
+      intro s h
+      cases hp : s.book.past with
+      | nil => simp only [enabled, hp, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true] at h
+      | cons =>
+        refine ⟨?_, redo_undo s.book (by rw [hp]; exact List.cons_ne_nil _ _)⟩
+        change (update s.book .undo).state.current :: (update s.book .undo).state.past = _
+        simp only [update, hp]
+
+move ^5 redoWrite (s : Model) "Redo a write" in ^1 where
+  does "Press Redo."
+  sees "The values and selection from the next snapshot return."
+  enabled := !s.book.future.isEmpty
+  on press
+    emit := (perform s .redo, [.focus editor])
+    post t := t.book.current :: t.book.future = s.book.future ∧ t.book.past = s.book.current :: s.book.past
+    sound := by
+      intro s h
+      cases hf : s.book.future with
+      | nil => simp only [enabled, hf, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true] at h
+      | cons =>
+        change (update s.book .redo).state.current :: (update s.book .redo).state.future = _ ∧
+          (update s.book .redo).state.past = _
+        simp only [update, hf, and_self]
+
+def machine : Machine Model := { init := initial, moves := moves% }
+
+def bounded (s : Model) : Prop :=
+  s.book.past.length + s.book.future.length ≤ historyLimit
+
+theorem perform_bound {s : Model} (a : Sheet.Action) (h : bounded s) :
+    bounded (perform s a) := history_bounded s.book a h
+
+theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
+    bounded (input s op).1 := by
+  unfold input
+  split
+  · exact perform_bound _ h
+  · exact h
+
+theorem choose_bound (s : Model) (k : Nat) (h : bounded s) : bounded (choose s k) := by
+  unfold choose
+  split
+  · exact perform_bound _ h
+  · exact h
+
+invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
+  does "Selection, text input, paste, undo and redo keep at most 32 worksheets in both stacks combined."
+  holds s := bounded s
+  decidable s := inferInstanceAs (Decidable (s.book.past.length + s.book.future.length ≤ historyLimit))
+  init := Nat.zero_le _
+  step := machine.preserves <|
+    Move.all_cons (selectCell.preserves _
+      (fun s k _ => choose_bound s k) (fun s k _ => choose_bound s k))
+    (Move.all_cons (enterValue.preserves _ input_bound (fun s h => by
+      change bounded (submit s)
+      unfold submit
+      split
+      · exact perform_bound _ h
+      · exact h) (fun _ h => h))
+    (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
+    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h) Move.all_nil)))
+
+def claimInfos : List ClaimInfo := claims%
+
+def app : App Model :=
+  { machine.toApp [.window 1 "Worksheet" view] claimInfos (some editor) with
+    minSize := fun _ => ⟨880, 680⟩ }
+
+end Sheet.Desktop

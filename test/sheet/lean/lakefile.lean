@@ -11,6 +11,14 @@ require cairn from "../../../lean"
 lean_lib Sheet where
   defaultFacets := #[LeanLib.staticFacet]
 
+@[default_target]
+lean_lib Worksheet where
+  roots := #[`Worksheet.Abi, `Worksheet]
+  defaultFacets := #[LeanLib.staticFacet]
+
 /-- Build examples separately so an app importing Sheet never links test data. -/
 @[default_target]
 lean_lib Checks
+
+lean_exe fuzz where
+  root := `FuzzMain

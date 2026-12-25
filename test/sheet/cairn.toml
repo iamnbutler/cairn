@@ -1,11 +1,13 @@
 [package]
 name = "sheet"
 version = "0.1.0"
-kind = "lib"
-description = "Local worksheet model and checks."
+kind = "bin"
+description = "Local worksheet prototype and checks."
 license = "MIT"
 lean = "lean"
-libs = ["Sheet"]
+libs = ["Sheet", "Worksheet"]
+swift = "."
+claims = "claims.lock"
 
 [dependencies]
 cairn = "^0.5.2"
