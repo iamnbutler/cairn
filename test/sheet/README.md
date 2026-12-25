@@ -235,6 +235,15 @@ launches are outside this offscreen check. The check paths use a parser test
 for unknown double-dash options. The live entry point rejects those options
 before opening the private directory.
 
+The regression in [Checks.Save](lean/Checks/Save.lean) replays the five operations
+from fuzz seed 77 at 1033 × 630 under its original metrics. It also checks
+document guidance, errors and long signed values at the minimum size using
+the simultaneous upper bounds for ordinary characters in the fuzz metrics.
+The native check measures the actual shaped text and its visible bounds at
+the minimum. To repeat the ten additional sequences, use
+`lake exe fuzz Worksheet --seed 77 --iterations 10 --steps 40 --out ../build/fuzz77`
+from `test/sheet/lean`.
+
 The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum
 window size. These cover the 128 hit targets, focus, visible totals and feedback, exact
 equality of the sheet and both stacks on rejection, undo of all 128 cells and the selection,

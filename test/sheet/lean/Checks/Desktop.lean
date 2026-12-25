@@ -104,7 +104,7 @@ def restored (rs : Screen) : Bool :=
 #guard pasted.app.book.current.total == 840 && shows pasted "Sum  480" &&
   shows pasted "Count  4" && neutral pasted
 #guard refused.app.book == pasted.app.book && shows refused "Sum  480" &&
-  shows refused "Nothing pasted. Every row needs the same number of cells."
+  shows refused "Nothing pasted. Use equal row lengths."
 #guard restored undone
 -- Negative control. One cell to the right, with identical cells and grand total.
 def shifted := click undone ⟨2, 45⟩

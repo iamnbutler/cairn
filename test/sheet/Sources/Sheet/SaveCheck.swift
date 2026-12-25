@@ -172,7 +172,7 @@ enum SaveCheck {
         try step(held)
         try require(try cells() == before && Data(contentsOf: file.url) == snapshot, "late success changed undo")
         try shown("Unsaved changes")
-        try shown("Save before closing")
+        try shown("Save your edits")
         try capture("undo")
         try choose(7)
         let right = try execute(2)
@@ -251,7 +251,7 @@ enum SaveCheck {
             try shown(status)
             try require(!frame.ax.contains { $0.label == "All changes saved" }, "\(status) allowed close")
             try require(try cells() == before && command(7)?.enabled == false, "\(status) lost A or enabled Save")
-            try shown("Reopen to check file")
+            try shown("Reopen to check")
         }
         var edited = before
         edited[43] = "7"
@@ -294,7 +294,7 @@ enum SaveCheck {
         try shown("Reading…")
         try step(.paste("7"))
         try step(other)
-        try shown("Reopen skipped · Edits kept")
+        try shown("Reopen skipped")
         try protected(snapshot)
         try read(2)
         try protected(snapshot)

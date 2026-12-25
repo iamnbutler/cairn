@@ -187,7 +187,7 @@ def blocked (s : Model) : Bool :=
   let rs := refused r
   let localEdit := send rs #[.paste "7"]
   rs.app.doc == saved.app.doc && rs.app.book == saved.app.book && rs.app.field == saved.app.field &&
-    rs.app.source == .stored bytesA && blocked rs.app && shows rs "Reopen to check file" &&
+    rs.app.source == .stored bytesA && blocked rs.app && shows rs "Reopen to check" &&
     !shows rs "All changes saved" &&
     blocked localEdit.app && canReopen localEdit.app
 def recovered := send (command (refused (.bytes foreign)) reopenRef) #[.reply 4 (.bytes bytesB)]
@@ -201,7 +201,7 @@ def stillBlocked := send (command skipped reopenRef) #[.reply 4 (.bytes bytesB)]
 def restoredA := send (command stillBlocked reopenRef) #[.reply 5 (.bytes bytesA)]
 #guard [skipped, stillBlocked].all fun rs =>
   blocked rs.app && rs.app.book == localPaste.app.book && rs.app.doc == localPaste.app.doc &&
-    canReopen rs.app && shows rs "Reopen skipped · Edits kept"
+    canReopen rs.app && shows rs "Reopen skipped"
 #guard restoredA.app.book == localPaste.app.book && restoredA.app.doc == localPaste.app.doc &&
   writes (command restoredA saveRef) 6 localPaste.app.book.current
 def same := send localPaste #[.reply 3 (.bytes bytesA)]

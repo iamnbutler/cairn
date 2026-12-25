@@ -66,12 +66,12 @@ def reopenLabel (s : Model) := if !s.verified && !replaceable s then "Recheck" e
 def fileStatus (s : Model) : String × Color :=
   if s.doc.pending then ("Saving…", muted) else
   if s.reading.isSome then ("Reading…", muted) else
-  if !decide (Wire.FitsU32 s.nextReq) then ("Request limit reached", red) else
+  if !decide (Wire.FitsU32 s.nextReq) then ("File limit reached", red) else
   match s.fileNotice with
   | .writeFailed => ("Save failed · Retry", red)
   | .readFailed => ("Read failed", red)
   | .invalid => ("Invalid file", red)
-  | .kept => ("Reopen skipped · Edits kept", red)
+  | .kept => ("Reopen skipped", red)
   | .none =>
     if s.source == .newFile && s.doc.revision == 1 && !s.editing then ("Not saved", muted)
     else if s.doc.dirty then ("Unsaved changes", accent)
@@ -80,14 +80,14 @@ def fileStatus (s : Model) : String × Color :=
 
 def guidance (s : Model) : String :=
   if s.editing then "Return to apply · Esc to cancel"
-  else if s.doc.pending then "Wait for save to finish"
+  else if s.doc.pending then "Save in progress"
   else if s.reading.isSome then "Checking file…"
-  else if !decide (Wire.FitsU32 s.nextReq) then "File commands unavailable"
+  else if !decide (Wire.FitsU32 s.nextReq) then "Save unavailable"
   else if !s.verified then
-    if replaceable s then "Reopen to check file" else "Recheck before saving"
-  else if s.source == .newFile && s.doc.revision == 1 then "Save to create a local copy"
+    if replaceable s then "Reopen to check" else "Recheck to save"
+  else if s.source == .newFile && s.doc.revision == 1 then "Save to disk"
   else if s.canClose then "All changes saved"
-  else "Save before closing"
+  else "Save your edits"
 
 def feedback (s : Model) : String × Color :=
   let range := rangeName s.book.current.selection
@@ -100,9 +100,9 @@ def feedback (s : Model) : String × Color :=
   | .invalidEdit => ("Enter a whole number, such as 125 or -10.", red)
   | .rejectedPaste e =>
     let reason := match e with
-      | .invalidInteger => "Each cell needs a whole number."
-      | .jagged => "Every row needs the same number of cells."
-      | .overflow => "The block extends past column H or row 16."
+      | .invalidInteger => "Use whole numbers."
+      | .jagged => "Use equal row lengths."
+      | .overflow => "Past column H or row 16."
     ("Nothing pasted. " ++ reason, red)
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
@@ -209,9 +209,16 @@ def grid (g : GridStyle) (w : Worksheet) (ui : UI) : Node :=
     gridRow .fill (guide g (toString (r.val + 1)) selected true) (fun c => cell g w ui ⟨r, c⟩)
   .box { width := .fill, height := .fill } none (head :: rows)
 
-def stat (name value : String) : Node :=
-  .box { axis := .row, width := .fill, align := .center, justify := .stretch } none [
-    label name 13 400 muted, label value 13 550 ink ]
+/-- At 13 pt, allow eleven points per character and a gap. Stack the two
+labels for long values so the entire signed number has room. -/
+def stat (available : Nat) (name value : String) : Node :=
+  let key := label name 13 400 muted
+  let digits := label value 13 550 ink
+  if (name.length + value.length) * 11 + 6 ≤ available then
+    .box { axis := .row, width := .fill, align := .center, justify := .stretch } none [key, digits]
+  else
+    .box { width := .fill, gap := 2 } none [
+      key, .box { width := .fill, align := .finish } none [digits] ]
 
 def gridToggle (s : Model) (ui : UI) : Node :=
   let on := s.gridlines
@@ -229,25 +236,29 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   let w := s.book.current
   let sel := w.selection
   let p := sel.origin
+  let available := width - 32
+  let item := stat available
+  let title := "Selection"
+  let addressSize := if (title.length + (rangeName sel).length) * 11 ≤ available then 13 else 12
   let stats := if sel.anchor == sel.focus then
-    [stat "Value" ((w.get p).map (fun n => number n) |>.getD "Empty")]
+    [item "Value" ((w.get p).map (fun n => number n) |>.getD "Empty")]
   else
-    [stat "Count" (toString a.count), stat "Sum" (number a.sum),
-     stat "Minimum" ((a.low.map (fun n => number n)).getD "—"),
-     stat "Maximum" ((a.high.map (fun n => number n)).getD "—")]
+    [item "Count" (toString a.count), item "Sum" (number a.sum),
+     item "Minimum" ((a.low.map (fun n => number n)).getD "—"),
+     item "Maximum" ((a.high.map (fun n => number n)).getD "—")]
   .box { width := .fixed width, height := .fill, background := some wash,
          padding := ⟨0, 16, 18, 16⟩, gap := 16, clip := true } none [
     .box { width := .fill, height := .fixed 49 } none [
       .box { height := .fill, justify := .center } none [label "Inspector" 15 650 ink], line ],
     .box { width := .fill, gap := 13 } none (
       .box { width := .fill, axis := .row, justify := .stretch, align := .center } none [
-        label "Selection" 13 650 ink, label (rangeName sel) 13 650 (if ui.windowFocused then accent else muted) ]
+        label title 13 650 ink, label (rangeName sel) addressSize 650 (if ui.windowFocused then accent else muted) ]
       :: stats),
     line, .box { width := .fill, gap := 6 } none [label "Display" 13 650 ink, gridToggle s ui],
     .box { height := .fill } none [], line,
     .box { width := .fill, gap := 7 } none [
       label "Document" 13 650 ink,
-      label (if s.editing then "Finish editing to save" else guidance s) 12 450 muted ] ]
+      label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
 
 def status (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
@@ -256,7 +267,7 @@ def status (s : Model) (a : Summary) : Node :=
   let warning := if color != red then [] else
     [label (if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes" else "Save blocked") 12 500 muted]
   .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
-         background := some wash, gap := 14 } none <|
+         background := some wash, gap := 10 } none <|
     [label state 12 550 color] ++ warning ++
     [label selection 12 450 muted, .box { width := .fill } none []] ++
     (if s.book.current.selection.anchor != s.book.current.selection.focus then

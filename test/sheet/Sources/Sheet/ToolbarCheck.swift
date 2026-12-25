@@ -260,6 +260,17 @@ enum ToolbarCheck {
         try capture(window, frame, "opening")
         try resize(minimum)
         try blank()
+        func checkGuidance(_ text: String) throws {
+            guard let label = frame.ax.first(where: { $0.label == text }),
+                  let font = frame.draws.compactMap({ draw -> Font? in
+                      if case let .text(_, font, _, string) = draw, text == string { return font }
+                      return nil
+                  }).first else { throw SaveCheck.Failure("missing guidance \(text)") }
+            let width = TextSystem.shared.shape(font, text).offsets.last ?? 0
+            try require(width > 0 && label.rect.w + 1 >= width &&
+                        label.rect.x + width <= frame.size.w - 16, "clipped inspector guidance \(text)")
+        }
+        try checkGuidance("Save to disk")
         try capture(window, frame, "blank-minimum")
         try resize(size)
         func clearEnabled(_ enabled: Bool) throws {
@@ -310,6 +321,7 @@ enum ToolbarCheck {
         try capture(window, frame, "numbers")
         try resize(minimum)
         try require(!shown("######") && shown("126807"), "six-digit values hidden")
+        try checkGuidance("Save your edits")
         try capture(window, frame, "numbers-minimum")
         // A real negative six-digit value and a nine-digit sum fit without
         // clipping the sign or substituting an overflow marker in the inspector.
@@ -323,6 +335,7 @@ enum ToolbarCheck {
                 try require(!visible.isEmpty && visible.allSatisfy { $0.rect.w + 1 >= width }, "clipped \(text)")
             }
         }
+        try checkGuidance("Save your edits")
         try once { try key("z") }
         try resize(size)
         let filled = frame.ax.filter { $0.control?.claim == 2 }
