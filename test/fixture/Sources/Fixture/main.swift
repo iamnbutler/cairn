@@ -57,7 +57,8 @@ final class NullRenderer: FrameRenderer {
 @MainActor
 enum SelfTest {
     static func run() {
-        let engine = Engine(size: size, scalePercent: 200) { LeanCore(fixture) }
+        let engine = Engine(size: size, scalePercent: 200, world: World(devices: .inert)) { LeanCore(fixture) }
+        engine.world.holdRequests()  // No HTTP, and only the replies we send below.
         let view = HostView(engine: engine, renderer: NullRenderer(),
                             size: NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
         engine.start()
@@ -92,9 +93,10 @@ enum SelfTest {
                 return l
             }.first
         }
-        func press(_ id: String) {
+        @discardableResult
+        func press(_ id: String) -> Frame {
             if !need(id).accessibilityPerformPress() { fail("AXPress on \(id) refused") }
-            settle()
+            return settle()
         }
         func type(_ s: String) {
             view.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -158,7 +160,7 @@ enum SelfTest {
         } catch { fail("render: \(error)") }
 
         // The Passcode field (^9) is secure: bullets in the frame, an AXSecureTextField with no
-        // value, and Enter clears it (its request is redacted; nothing listens at its URL).
+        // value, and Enter clears it (its redacted request is held).
         need("^9").setAccessibilityFocused(true)
         f = settle()
         if f.textInput?.control.label != "^9" || f.textInput?.secure != true { fail("^9 is not a focused secure field") }
@@ -268,8 +270,47 @@ enum SelfTest {
         press("^47")
         expect("notices", notices, [Effect.badge("1"), .badge("2"), .badge(nil), .announce("Announcement 1", priority: .high)])
 
+        // Like (^21): query the same two AX elements before the press, before the reply
+        // and after refusal. Only post 3 should change.
+        let like = need("^21#3"), other = need("^21#2")
+        func checkLikes(_ frame: Frame, liked: Bool) {
+            for (k, element, checked) in [(3, like, liked), (2, other, false)] {
+                let id = "^21#\(k)"
+                guard frame.ax.first(where: { $0.control?.label == id })?.checked == checked else {
+                    fail("\(id) expected checked=\(checked) in the frame")
+                }
+                guard need(id) === element, element.accessibilityLabel() == "Like post \(k)" else {
+                    fail("\(id) lost its identity or label")
+                }
+                let role = element.accessibilityRole(), value = element.accessibilityValue()
+                guard role == .checkBox, value as? Int == (checked ? 1 : 0) else {
+                    fail("\(id) checked=\(checked) reached AX as \(role?.rawValue ?? "nil") with value \(value ?? "nil")")
+                }
+                if !element.isAccessibilitySelectorAllowed(#selector(NSAccessibilityElement.accessibilityPerformPress)) {
+                    fail("\(id) does not offer AXPress")
+                }
+            }
+        }
+        checkLikes(settle(), liked: false)
+        f = press("^21#3")
+        checkLikes(f, liked: true)
+        guard f.effects.count == 1,
+              case let .request(id, .http("PUT", "http://127.0.0.1:9/like/3", _, body, _, _, _, _)) = f.effects[0],
+              body == Array("1".utf8) else { fail("expected one PUT for post 3") }
+        // Tab to the pending Like. A reply must leave keyboard focus on it.
+        for _ in f.ax {
+            if like.isAccessibilityFocused() { break }
+            settle(engine.send([.key(.tab, Mods())]))
+        }
+        guard like.isAccessibilityFocused() else { fail("Tab skipped ^21#3") }
+        f = settle(engine.send([.reply(id: id, .http(status: 403, headers: [], body: []))]))
+        checkLikes(f, liked: false)
+        guard like.isAccessibilityFocused(), view.accessibilityFocusedUIElement as? NSAccessibilityElement === like
+        else { fail("^21#3 lost focus on refusal") }
+        if label("Couldn't like post 3: the server said 403") == nil { fail("missing refusal for post 3") }
+
         engine.stop()
-        print("selftest: PASS (Fixture: focus, type, Enter, Add, toggle, delete, timer, Tab, AX, paint, secure field, virtual list, scrollTo, kept offset, badge, announce)")
+        print("selftest: PASS (Fixture: focus, type, Enter, Add, toggle, delete, timer, Tab, AX, paint, secure field, virtual list, scrollTo, kept offset, badge, announce, Like AXPress and refusal)")
     }
 }
 

@@ -78,6 +78,39 @@ import Testing
 @MainActor @Suite struct AXKeyTests {
     let r = Rect(x: 0, y: 0, w: 10, h: 10)
 
+    @Test func toggleValueRequiresCheckboxRole() throws {
+        let button = NSButton(title: "Favourite", target: nil, action: nil)
+        button.setButtonType(.toggle)
+        // AppKit can expose the cell and ignore the button itself.
+        let native = try #require(NSAccessibility.unignoredChildren(from: [button]).first as? any NSAccessibilityProtocol)
+        #expect(native.accessibilityRole() == .checkBox)
+
+        let size = Size(w: 100, h: 100)
+        let engine = Engine(size: size, scalePercent: 100, world: World(devices: .inert)) { KeyLogCore() }
+        let view = HostView(engine: engine, renderer: TestRenderer(), size: NSSize(width: 100, height: 100))
+        for checked in [false, true, false] {
+            button.state = checked ? .on : .off
+            let value = try #require(native.accessibilityValue() as? Int)
+            #expect(value == (checked ? 1 : 0))
+            let nodes = [
+                AxNode(control: ControlRef(claim: 1), role: .button, rect: r, label: "Favourite", checked: checked),
+                AxNode(control: ControlRef(claim: 2), role: .checkbox, rect: r, label: "Favourite", checked: checked),
+                AxNode(control: ControlRef(claim: 3), role: .button, rect: r, label: "A1", value: "-12345678", selected: true)
+            ]
+            view.mirror.update(Frame(size: size, draws: [], ax: nodes), host: view)
+            // Negative control: the same checked bit on a button gives no toggle value.
+            let plain = try #require(view.mirror.byKey["^1"])
+            #expect(plain.accessibilityRole() == .button)
+            #expect(plain.accessibilityValue() == nil)
+            let toggle = try #require(view.mirror.byKey["^2"])
+            #expect(toggle.accessibilityRole() == native.accessibilityRole())
+            #expect(toggle.accessibilityValue() as? Int == value)
+            // Selection on a worksheet cell must leave its exact digits intact.
+            let cell = try #require(view.mirror.byKey["^3"])
+            #expect(cell.accessibilityValue() as? String == "-12345678")
+        }
+    }
+
     @Test func controlsKeyByRef() {
         let nodes = [AxNode(control: ControlRef(claim: 5, key: 12), role: .checkbox, rect: r, label: "a"),
                      AxNode(control: ControlRef(claim: 2), role: .button, rect: r, label: "b")]
