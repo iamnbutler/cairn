@@ -220,3 +220,29 @@ extension ClipboardTests {
         }
     }
 }
+
+extension ClipboardTests {
+    @Test func inputServiceCommands() async throws {
+        for selector in [#selector(NSText.copy(_:)), #selector(NSText.cut(_:))] {
+            for published in [false, true] {
+                let board = privateBoard()
+                let source = CopyCore("67"), destination = CopyCore(nil)
+                let x = make(source, board), y = make(destination, board)
+                defer { x.shutDown(); y.shutDown(); board.releaseGlobally() }
+                board.setString("9988", forType: .string)
+                x.doCommand(by: selector)
+                if published {
+                    x.engine.start()
+                    #expect(x.engine.wait(through: x.engine.lastSeq) != nil)
+                }
+                y.paste(nil)
+                y.engine.send([.insertText("8")])
+                if !published { x.engine.start() }
+                y.engine.start()
+                try await settle(x, y)
+                #expect(destination.events == [.paste("67"), .insertText("8")])
+                #expect(board.string(forType: .string) == "67")
+            }
+        }
+    }
+}

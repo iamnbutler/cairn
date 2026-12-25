@@ -50,7 +50,10 @@ extension HostView: @preconcurrency NSTextInputClient {
     public override func doCommand(by selector: Selector) {
         let name = NSStringFromSelector(selector)
         if let e = KeyMapping.command(name) {
-            sendEditing([e], time: inputTime())
+            switch e {
+            case .copy, .cut: ClipboardCopy.send(e, from: self)
+            default: sendEditing([e], time: inputTime())
+            }
         } else if name == "noop:", let e = currentKeyEvent,
                   !e.modifierFlags.intersection([.command, .control]).isEmpty,
                   let ev = KeyMapping.key(keyCode: e.keyCode, charactersIgnoringModifiers: e.charactersIgnoringModifiers,
