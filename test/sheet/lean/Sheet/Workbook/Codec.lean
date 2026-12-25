@@ -185,7 +185,7 @@ public def encode (b : Book) : Except Error ByteArray :=
     let bytes := packet b
     if bytes.size > maxFileBytes then .error .tooLarge else .ok bytes
 
-private def admit (b : Book) : Except Error Book :=
+private def checkedBook (b : Book) : Except Error Book :=
   match b.check with
   | .error e => .error e
   | .ok () => .ok b
@@ -195,7 +195,7 @@ private def migrate (w : Worksheet) : Book :=
     { source := Formula.ofWorksheet w ⟨r, c⟩ } }] }
 
 /-- Lift a v1 worksheet exactly, with no styles and canonical integer spelling. -/
-public def ofWorksheet (w : Worksheet) : Except Error Book := admit (migrate w)
+public def ofWorksheet (w : Worksheet) : Except Error Book := checkedBook (migrate w)
 
 -- Bound the v1 decoder's work *before* it starts multiplying by 128. Each
 -- decimal digit costs < 1/2 byte in base 128, plus at most one byte per cell.
@@ -238,7 +238,7 @@ private def candidate (bytes : ByteArray) : Except Error Book :=
 public def decode (bytes : ByteArray) : Except Error Book :=
   match candidate bytes with
   | .error e => .error e
-  | .ok b => admit b
+  | .ok b => checkedBook b
 
 /-- Both the v1 migration and the v2 decoder pass through the same admission gate. -/
 public theorem decode_checked (bytes : ByteArray) (b : Book) (ok : decode bytes = .ok b) :
@@ -246,7 +246,7 @@ public theorem decode_checked (bytes : ByteArray) (b : Book) (ok : decode bytes 
   unfold decode at ok
   split at ok
   · contradiction
-  unfold admit at ok
+  unfold checkedBook at ok
   split at ok
   · contradiction
   · cases ok; assumption
@@ -264,7 +264,7 @@ private theorem unpack_packet (b : Book) (ok : b.check = .ok ())
   have sum : FitsU32 (checksum (V2.pack b)) := Nat.mod_lt _ (by decide)
   rw [decode, candidate, ite_eq_right size]
   simp only [packet, List.toList_toArray, unpack, Dec.u32_enc sum, ↓reduceIte,
-    V2.parse_pack b (b.fits_of_check ok) (nonempty b ok), admit, ok]
+    V2.parse_pack b (b.fits_of_check ok) (nonempty b ok), checkedBook, ok]
 
 /-- Every successful save reopens as the identical book, including the allocator,
 page order, selections, raw source strings, styles, widths and freeze counts. -/
