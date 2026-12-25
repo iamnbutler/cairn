@@ -258,7 +258,9 @@ over a batch as well as the largest individual edit. The single-line example
 limits text to 524,288 UTF-8 bytes and display names to 4,096 bytes. It checks
 both incoming edits and the resulting field. Refusal preserves text, history,
 revision and queued work, invalidates previous consent and shows “Edit too
-large”. The adapter's separate per-file refusal still applies when the host
+large”. For explicit replacements the sample runs the routed caret
+moves and the final edit together. If the edit fails, it restores the prior
+field, mark and history before layout. The adapter's separate per-file refusal still applies when the host
 selects a smaller limit.
 
 ## Close coordination

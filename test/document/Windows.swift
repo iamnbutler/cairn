@@ -207,6 +207,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         try operations(a, b)
         try adverse(a, b)
         try failedOpen(a, b)
+        composition()
         try declinedBinding()
         try duplicateOpen()
         barriers()
@@ -601,6 +602,43 @@ private extension Windows {
         until("stale clean votes stranded Quit") { h.finished }
         require(a.committed && b.committed, "partial clean Quit")
         print("windows: fresh votes after hover, clock wake and accepted sheets")
+    }
+
+    static func composition() {
+        let count = host.documents.count
+        host.newDocument()
+        until("editor") { host.documents.count > count && host.documents.values.allSatisfy { $0.ready } }
+        let d = host.main!, v = d.view
+        focus(d)
+        let replace = NSRange(location: 1, length: 3)
+        let sel = NSRange(location: 2, length: 4)
+        for marking in [true, false] {
+            d.engine.send([.selectAll, .insertText("123456789")])
+            d.settle()
+            v.setMarkedText("private-mark", selectedRange: sel, replacementRange: .init(location: 3, length: 2))
+            d.settle()
+            let state = v.textShadow.state, input = v.shown?.frame.textInput
+            require(state?.marked == 3..<15 && state?.selection == 5..<9, "prior mark")
+            func edit(_ s: String) {
+                if marking { v.setMarkedText(s, selectedRange: sel, replacementRange: replace) }
+                else { v.insertText(s, replacementRange: replace) }
+            }
+            edit("private-marked-sentinel" + String(repeating: "x", count: 524288))
+            d.settle()
+            require(v.textShadow.state == state && v.shown?.frame.textInput == input &&
+                v.selectedRange() == NSRange(location: 5, length: 4) && v.hasMarkedText() &&
+                v.shown!.frame.draws.contains {
+                    if case .text(_, _, _, "Edit too large") = $0 { true } else { false }
+                }, "explicit refusal changed mark or selection")
+            edit("smaller")
+            let prediction = v.textShadow.state
+            d.settle()
+            require(v.textShadow.state == prediction && d.text.hasPrefix("1smaller") &&
+                    v.hasMarkedText() == marking, "smaller replacement failed")
+        }
+        d.window.performClose(nil)
+        confirm(d)(.discard)
+        until("composition close") { d.committed }
     }
 
     static func declinedBinding() throws {

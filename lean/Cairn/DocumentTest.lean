@@ -360,10 +360,26 @@ def profile : Profile Model where
 @[export cairn_app_init]
 def appInit (w h sc : UInt32) := Runtime.initDocument app {} w h sc
 
+def hasReplacement : Event → Bool
+  | .insertText _ (some _) | .setMarked _ _ _ (some _) => true
+  | .surface _ inner => hasReplacement inner
+  | _ => false
+
+/-- Explicit replacement routes two caret moves before the final edit.
+Keep the refusal and invalidate consent, but restore the original field
+including its history before layout and subsequent events. -/
+def lineStep : Runtime.Handler Model := fun s e =>
+  let cfg : Runtime.Config := {}
+  if !hasReplacement e then Runtime.step app cfg s e else
+  let (next, actions) := Runtime.route cfg.metrics s e
+  let c := Runtime.act app (Runtime.admit app s e) actions
+  let t := if c.app.tooLarge then { c.app with field := s.app.field } else c.app
+  Runtime.finishDelivery app cfg next { c with app := t }
+
 @[export cairn_app_step]
 def appStep (s : Session Model) (events : ByteArray) :=
   let model := { s.state.app with published := s.world.issued }
-  Runtime.stepDocumentBytes app {} profile { s with state := { s.state with app := model } } events
+  Runtime.runDocumentBytes app {} profile lineStep { s with state := { s.state with app := model } } events
 
 @[export cairn_app_frame]
 def appFrame (s : Session Model) := Runtime.documentFrameBytes profile s

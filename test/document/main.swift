@@ -400,6 +400,37 @@ func editorBudget() throws {
     print("document-check: six 1M edits, paste, IME, discard invalidation, undo/redo, 524288 UTF-8 bytes, smaller save")
 }
 
+func replacementBudget() throws {
+    for marking in [false, true] {
+        let s = DocumentSession(app: app, id: marking ? 35 : 36, limits: limits)
+        defer { s.close() }
+        _ = try start(s, .recovered("draft", Array("1234".utf8)))
+        let marked = try s.step([.input(.setMarked("composition", selStart: 2, selLen: 4,
+            replacing: .init(start: 1, end: 2))), .close(win)])
+        let ask = only(marked, .confirm(win, name: "Untitled"))
+        let before = try s.step([ask.reply(.choice(.discard))])
+        check(before.frame.textInput?.marked != nil && before.vote?.decision == .accept, "prior composition")
+        func change(_ count: Int) -> DocumentEvent {
+            let text = String(repeating: "a", count: count)
+            let range = ScalarRange(start: 1, end: 4)
+            return .input(marking ? .setMarked(text, selStart: 0, selLen: 1, replacing: range)
+                                 : .insertText(text, replacing: range))
+        }
+        let exact = Int(limits.file) - before.frame.textInput!.text.utf8.count + 3
+        let refused = try s.step([change(exact + 1)])
+        check(refused.frame.textInput == before.frame.textInput && refused.vote?.decision == .decline,
+              "refused replacement moved the caret, lost composition or preserved consent")
+        let full = try s.step([.revoke(win), change(exact)])
+        check(full.frame.textInput?.text.utf8.count == Int(limits.file), "exact replacement refused")
+        check(try s.step([.input(.undo)]).frame.textInput?.text == before.frame.textInput?.text,
+              "undo skipped prior draft")
+        check(try s.step([.input(.undo)]).frame.textInput?.text == "1234", "refusal changed history")
+        check(try s.step([.input(.redo)]).frame.textInput?.text == before.frame.textInput?.text,
+              "redo lost prior draft")
+    }
+    print("document-check: explicit insert and mark preserve selection and history on refusal, exact limit accepted")
+}
+
 func initialFailure() throws {
     let s = DocumentSession(app: app, id: 27, limits: limits)
     defer { s.close() }
@@ -461,6 +492,7 @@ func run() throws {
     try replayLimits()
     try initialFailure()
     try publication()
+    try replacementBudget()
     try editorBudget()
 }
 
