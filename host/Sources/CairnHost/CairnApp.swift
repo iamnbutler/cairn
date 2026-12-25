@@ -19,17 +19,20 @@ public enum CairnApp {
     public struct Config {
         public var title: String
         public var size: Size
+        public var toolbar: NativeToolbar?
         public var makeCore: () -> AppCore
         public var makeRenderer: () -> FrameRenderer
         /// The world the app's effects and subscriptions reach, given whether the debug socket is
         /// on (driven detached): an app that records or types swaps in fakes then.
         public var makeWorld: (_ debug: Bool) -> World
 
-        public init(title: String, size: Size, makeRenderer: @escaping () -> FrameRenderer = { MetalRenderer() },
+        public init(title: String, size: Size, toolbar: NativeToolbar? = nil,
+                    makeRenderer: @escaping () -> FrameRenderer = { MetalRenderer() },
                     makeWorld: @escaping (_ debug: Bool) -> World = { _ in World() },
                     makeCore: @escaping () -> AppCore) {
             self.title = title
             self.size = size
+            self.toolbar = toolbar
             self.makeCore = makeCore
             self.makeRenderer = makeRenderer
             self.makeWorld = makeWorld
@@ -40,7 +43,7 @@ public enum CairnApp {
         @MainActor
         public func makeWindow(view: HostView, surfaces: SurfaceHost, first: Frame?) -> NSWindow {
             let size = view.bounds.size
-            let title = first?.windowIndex.map { first!.surfaces[$0].title } ?? ""
+            let title = first?.surfaces.first { $0.kind == .window }?.title ?? ""
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
@@ -48,6 +51,10 @@ public enum CairnApp {
             // release it on close as well, which frees it under this strong reference.
             window.isReleasedWhenClosed = false
             window.title = title.isEmpty ? self.title : title
+            if let toolbar {
+                surfaces.attach(toolbar, to: window, view: view)
+                window.setContentSize(size)
+            }
             window.contentView = view
             window.makeFirstResponder(view)
             return window

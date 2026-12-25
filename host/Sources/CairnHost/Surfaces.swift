@@ -49,6 +49,21 @@ public final class SurfaceHost {
         self.init(mode: mode, engine: engine, send: { engine.send($0) }, makeRenderer: makeRenderer)
     }
 
+    private var toolbar: ToolbarHost?
+    private var commandSend: (([Event]) -> UInt64)?
+
+    func attach(_ layout: NativeToolbar, to window: NSWindow, view: HostView) {
+        let main = mode == .live ? NSApp.mainMenu : mainMenu
+        toolbar = ToolbarHost(layout, window: window, live: mode == .live, main: main)
+        // A menu command can change the field just like a responder-chain
+        // edit. Reconcile the text input shadow when its frame arrives.
+        commandSend = { [send, weak view] events in
+            let seq = send(events)
+            view?.textShadow.taint(seq: seq)
+            return seq
+        }
+    }
+
     public func apply(_ frame: Frame) {
         surfaces = frame.surfaces
         for s in frame.surfaces {
@@ -74,10 +89,18 @@ public final class SurfaceHost {
                 guard let main else { continue }  // an accessory app has no main menu
                 if bar == nil || bar!.place != s.place || bar!.main !== main {
                     bar?.remove()
-                    bar = MenuBarHost(place: s.place, main: main, send: send)
+                    bar = MenuBarHost(place: s.place, main: main, send: commandSend ?? send)
+                    bar?.desktop = toolbar?.menus
                 }
                 bar!.update(s.status.menu)
             }
+        }
+        if let toolbar {
+            if !surfaces.contains(where: { $0.kind == .menuBar }) {
+                bar?.remove()
+                bar = nil
+            }
+            toolbar.update(bar)
         }
     }
 
@@ -223,7 +246,11 @@ public class MenuHost: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// An item was chosen: report its ref. Lean checks it against the menu it is showing.
     @objc public func choose(_ sender: NSMenuItem) {
         guard let box = sender.representedObject as? RefBox else { return }
-        lastSeq = send([.menuSelect(place: place, box.ref)])
+        select(box.ref)
+    }
+
+    func select(_ ref: ControlRef) {
+        lastSeq = send([.menuSelect(place: place, ref)])
     }
 
     public func menuWillOpen(_ menu: NSMenu) {
@@ -282,7 +309,7 @@ public class MenuHost: NSObject, NSMenuDelegate, NSMenuItemValidation {
 /// The app's own menus (docs/surfaces.md, "The app's menus"), from a `menuBar` surface's items:
 /// each top-level submenu is a menu in the menu bar, before the host's Window menu; every other
 /// top-level entry goes in the app menu, above the host's Hide and Quit, with a separator after
-/// them. The host's own items stay the host's. Chosen items, by click or key equivalent, are
+/// them. Toolbar windows merge the standard headings through DesktopMenus. Choices are
 /// reported as `menuSelect(place, ref)`, as a status item's are.
 @MainActor
 public final class MenuBarHost: MenuHost {
@@ -291,8 +318,11 @@ public final class MenuBarHost: MenuHost {
     /// How many items this host put at the top of the app menu (and whether a separator follows).
     public private(set) var appCount = 0
     private var appSeparator = false
-    /// How many menus this host put in the menu bar.
-    public private(set) var barCount = 0
+    /// Include the app's File, Edit and View headings in debug reports.
+    public var barCount: Int { insertedCount + (desktop?.headings.count ?? 0) }
+    /// Only the contiguous run immediately before Window is spliced as a unit.
+    private var insertedCount = 0
+    var desktop: DesktopMenus?
 
     init(place: UInt32, main: NSMenu, send: @escaping ([Event]) -> UInt64) {
         self.main = main
@@ -305,7 +335,7 @@ public final class MenuBarHost: MenuHost {
     /// Where the bar's menus start: before the Window menu, else at the end.
     private func barStart(_ main: NSMenu) -> Int {
         let window = main.items.firstIndex { $0.submenu != nil && $0.submenu?.title == "Window" }
-        return (window ?? main.items.count) - barCount
+        return (window ?? main.items.count) - insertedCount
     }
 
     public override func update(_ records: [MenuRecord]) {
@@ -313,14 +343,15 @@ public final class MenuBarHost: MenuHost {
         let kids = Self.children(records)
         setRecords(records)
         let top = kids[nil] ?? []
-        let menus = top.filter { records[$0].kind == .submenu }
+        var menus = top.filter { records[$0].kind == .submenu }
+        desktop?.sync(self, &menus, kids)
         let items = top.filter { records[$0].kind != .submenu }
         if appSeparator { app.removeItem(at: appCount); appSeparator = false }
         sync(app, at: 0, replacing: appCount, items, kids)
         appCount = items.count
         if appCount > 0 { app.insertItem(.separator(), at: appCount); appSeparator = true }
-        sync(main, at: barStart(main), replacing: barCount, menus, kids)
-        barCount = menus.count
+        sync(main, at: barStart(main), replacing: insertedCount, menus, kids)
+        insertedCount = menus.count
     }
 
     /// This host's items in the main menu: those at the top of the app menu, and its menus in the
@@ -328,16 +359,13 @@ public final class MenuBarHost: MenuHost {
     public var own: (app: [NSMenuItem], menus: [NSMenuItem]) {
         guard let main, let app = appMenu else { return ([], []) }
         let start = barStart(main)
-        return (Array(app.items.prefix(appCount)), Array(main.items[start..<(start + barCount)]))
+        let native = desktop?.headings ?? []
+        return (Array(app.items.prefix(appCount)), native + main.items[start..<(start + insertedCount)])
     }
 
     /// Takes this host's items out of the main menu.
     func remove() {
-        guard let main, let app = appMenu else { return }
-        for _ in 0..<(appCount + (appSeparator ? 1 : 0)) { app.removeItem(at: 0) }
-        let start = barStart(main)
-        for _ in 0..<barCount { main.removeItem(at: start) }
-        appCount = 0; barCount = 0; appSeparator = false
+        update([])
     }
 
     /// The bar's item `id` (a ref's label or a submenu's `^P`) and its menu, in the main menu.
