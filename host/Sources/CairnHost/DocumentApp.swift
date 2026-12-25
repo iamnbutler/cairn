@@ -51,6 +51,7 @@ import UniformTypeIdentifiers
     public private(set) var finished = false
     private struct Installation {
         let url: URL?
+        var waitingFor: UInt64?
         // The first request owns the launch. Each subsequent one waits
         // for validation. A nil reply means a native Open.
         var replies: [((DocumentOutcome) -> Void)?]
@@ -122,9 +123,17 @@ import UniformTypeIdentifiers
         nextID += 1
         let id = nextID
         launching[id] = Installation(url: url, replies: [reply])
+        launch(id, source: source)
+    }
+
+    private func launch(_ id: UInt64, source: DocumentFiles.Source, retry: Bool = false) {
         files.begin(id, source: source, limits: config.limits) { [weak self] result in
             guard let self else { return }
             switch result {
+            case .failure(.owned(let owner)) where !retry && self.retiring[owner] != nil:
+                // Still admitted for duplicate requests and Quit. Only
+                // this exact owner's completed end permits one fresh read.
+                self.launching[id]?.waitingFor = owner
             case .failure(.owned(let owner)) where self.launching[owner] != nil:
                 // A different spelling can collide only at the file service.
                 if let alias = self.launching.removeValue(forKey: id) {
@@ -282,8 +291,14 @@ import UniformTypeIdentifiers
         let id = document.id
         guard retiring[id] === document else { return }
         files.end(id) { [weak self] in
-            self?.retiring[id] = nil
-            self?.finishIfReady()
+            guard let self else { return }
+            self.retiring[id] = nil
+            for job in self.launching.keys.sorted() {
+                guard self.launching[job]?.waitingFor == id, let url = self.launching[job]?.url else { continue }
+                self.launching[job]?.waitingFor = nil
+                self.launch(job, source: .open(url), retry: true)
+            }
+            self.finishIfReady()
         }
     }
 

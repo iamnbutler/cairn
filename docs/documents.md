@@ -102,7 +102,10 @@ A New or Open issued by Lean gets its terminal result on the **originating**
 session. Duplicate opens wait for validation. A live owner is brought
 forward and yields `failed(.owned(id))` to subsequent callers. A rejected
 open sends its failure to each caller and shows at most one native alert
-for the group. The app must present any errors from
+for the group. An ownership conflict with a retiring session defers only
+that Open. Once the original owner finishes cleanup, the host retries the
+observation once, using the requested URL and checking current bytes and
+ownership again. The app must present any errors from
 its own requests. The host reports failures from Finder or Open Recent.
 
 ### Installing a file

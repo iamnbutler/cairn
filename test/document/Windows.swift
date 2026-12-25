@@ -210,6 +210,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         composition()
         try declinedBinding()
         try duplicateOpen()
+        try reopenAfterClose()
         barriers()
         quit(a, b)
         cleanQuit()
@@ -747,6 +748,68 @@ private extension Windows {
         require(replies.count == 2 && replies.last == .failed(.stale) && host.documents.count == 2,
                 "phantom owner after retirement")
         print("windows: duplicate validation, one native notice, repair, late release and retired owner")
+    }
+
+    static func reopenAfterClose() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let folder = root.appendingPathComponent("Reopen")
+        let alias = root.appendingPathComponent("Alias")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+        for i in 0..<3 {
+            let file = folder.appendingPathComponent("Old\(i).test")
+            let other = folder.appendingPathComponent("Other\(i).test")
+            let request = i == 1 ? alias.appendingPathComponent(file.lastPathComponent) : file
+            try Data("original".utf8).write(to: file)
+            try Data("other".utf8).write(to: other)
+            let count = host.documents.count
+            host.open(file)
+            until("initial open") { host.main?.window.representedURL == file }
+            let old = host.main!
+            // Hold delivery of the stopped callback to Main. This keeps the
+            // old reservation live without blocking the serial file worker.
+            let release = old.engine.onDocumentStopped!
+            var stopped = false
+            old.engine.onDocumentStopped = { stopped = true }
+            old.window.performClose(nil)
+            until("old owner running") { old.committed && stopped }
+            let reports = panels.failures
+            var outcomes: [DocumentOutcome] = []
+            host.spawn(.open(request)) { outcomes.append($0) }
+            host.open(request)
+            host.spawn(.open(request)) { outcomes.append($0) }
+            host.open(request)
+            host.open(other)
+            until("unrelated open blocked") { host.main?.window.representedURL == other }
+            let live = host.main!
+            require(outcomes.isEmpty && reports == panels.failures, "retiring owner reported as stale")
+            let notices = panels.notices.count
+            host.quit()
+            require(panels.notices.count == notices + 1 && host.attempt == nil, "Quit missed deferred Open")
+            panels.dismissNotice?()
+            let recent = panels.recentURLs
+            if i == 2 { try FileManager.default.removeItem(at: file) }
+            else { try Data("new bytes".utf8).write(to: file, options: .atomic) }
+            release()
+            until("reopen replies lost") { outcomes.count >= 2 }
+            if i == 2 {
+                require(outcomes == [.failed(.io(ENOENT)), .failed(.io(ENOENT))] &&
+                        panels.failures == reports + [.io(ENOENT)] && panels.recentURLs == recent,
+                        "deletion hidden or duplicate notice")
+            } else {
+                let fresh = host.main!
+                require(fresh.id != old.id && outcomes == [.spawned(fresh.id), .failed(.owned(fresh.id))] &&
+                        fresh.text == "new bytes" && fresh.window.representedURL == request &&
+                        panels.recentURLs == recent + [request] && panels.failures == reports,
+                        "reopen did not reobserve the requested URL")
+                fresh.window.performClose(nil)
+                until("reopened close") { fresh.committed }
+            }
+            live.window.performClose(nil)
+            until("unrelated close") { live.committed }
+            require(host.documents.count == count && outcomes.count == 2, "orphan or multiple replies")
+        }
+        print("windows: held owner cleanup, independent Open, joined same-path and alias retries, deletion")
     }
 
     static func barriers() {
