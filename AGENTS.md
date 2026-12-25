@@ -41,6 +41,9 @@ together.
 
 ## Writing Lean
 
+For a first claim, follow the [proof primer](docs/proof-primer.md). Check a move, see the
+proof fail on a one-line change and run the invariant with the fuzzer.
+
 From [research/lean/](research/lean/), measured on our toolchain:
 
 - **Banned:** `implemented_by` (runs unchecked code), `debug.skipKernelTC`, `native_decide`,
