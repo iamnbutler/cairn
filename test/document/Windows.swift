@@ -1,0 +1,357 @@
+// Offscreen only. This executable has no live entry point or launch flags.
+import AppKit
+import CLean
+import CairnFrame
+@_spi(Testing) @testable import CairnHost
+import Synchronization
+
+private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
+    guard !pass else { return }
+    FileHandle.standardError.write(Data("windows:\(line): \(reason)\n".utf8))
+    exit(2)
+}
+
+@MainActor private final class Panels: DocumentPresentation {
+    var recentURLs: [URL] = []
+    var failures: [DocumentFailure] = []
+    var confirmations: [ObjectIdentifier: (DocumentChoice?) -> Void] = [:]
+    var picks: [ObjectIdentifier: (URL?) -> Void] = [:]
+    var dismissed = 0
+    func noteRecent(_ url: URL) { recentURLs.append(url) }
+    func report(_ failure: DocumentFailure, in window: NSWindow?) { failures.append(failure) }
+    func pick(in window: NSWindow?, suggestion: String?,
+              reply: @escaping @MainActor (URL?) -> Void) -> () -> Void {
+        let id = ObjectIdentifier(window!)
+        picks[id] = reply
+        return { [self] in dismissed += 1; picks[id] = nil; reply(nil) }
+    }
+    func confirm(in window: NSWindow, name: String,
+                 reply: @escaping @MainActor (DocumentChoice?) -> Void) -> () -> Void {
+        let id = ObjectIdentifier(window)
+        confirmations[id] = reply
+        return { [self] in dismissed += 1; confirmations[id] = nil; reply(nil) }
+    }
+}
+
+@MainActor private func until(_ reason: String, line: Int = #line, _ ready: () -> Bool) {
+    let end = Date().addingTimeInterval(6)
+    while !ready() {
+        require(Date() < end, reason, line: line)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.002))
+    }
+}
+
+@MainActor private extension DocumentWindow {
+    var text: String { view.shown?.frame.textInput?.text ?? "<unfocused>" }
+    var identity: ObjectIdentifier { ObjectIdentifier(window!) }
+
+    func settle(line: Int = #line) {
+        until("session \(id) failed to drain", line: line) {
+            view.shown?.throughSeq == engine.lastSeq && view.shown?.version == engine.latest?.version
+        }
+    }
+
+    func key(_ character: String, command: Bool = true) -> NSEvent {
+        let codes: [String: UInt16] = ["q": 12, "z": 6, "s": 1, "b": 11, "n": 45, "o": 31]
+        return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command ? [.command] : [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: character, charactersIgnoringModifiers: character,
+            isARepeat: false, keyCode: codes[character] ?? 0)!
+    }
+
+    func type(_ c: String) { window.firstResponder?.keyDown(with: key(c, command: false)) }
+
+    func command(_ c: String, line: Int = #line) {
+        require(NSApp.mainMenu!.performKeyEquivalent(with: key(c)), "unhandled Cmd-\(c)", line: line)
+    }
+
+    func choose(_ claim: UInt32) {
+        engine.send([.menuSelect(place: 9301, .init(claim: claim))])
+    }
+
+    func click() {
+        let p = view.convert(NSPoint(x: 3, y: 15), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: hostNow(),
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: 1)!
+            if type == .leftMouseDown { view.mouseDown(with: e) } else { view.mouseUp(with: e) }
+        }
+    }
+}
+
+@MainActor @main private struct Windows {
+    static let panels = Panels()
+    nonisolated static let fault = Mutex(false)
+    static let app = LeanApp(module: runtime_initialize_cairn_Cairn_DocumentTest,
+        initialize: { cairn_app_init($0, $1, $2) }, step: { cairn_app_step($0, $1) },
+        frame: { s in
+            let result = cairn_app_frame(s)!
+            if fault.withLock({ $0 }) {
+                // A valid header with a bad output request count. The reader
+                // must fault this incarnation, never retry its input.
+                var bytes = LeanRuntime.withBytes(result) { Array($0) }
+                if bytes[8] == 3 {
+                    let start = 20 + Int(bytes[16]) + 2
+                    guard bytes[start] == 0 else { return LeanRuntime.bytes([]) }
+                    bytes[start + 1] = 1
+                    bytes[start + 2] = 16
+                }
+                return LeanRuntime.bytes(bytes)
+            }
+            return result
+        }, codec: FrameV1Codec())
+    static let toolbar = NativeToolbar(identifier: "Cairn.Commands", items: [
+        .command(.init(claim: 9309), symbol: "arrow.uturn.backward"),
+        .command(.init(claim: 9304), symbol: "square.and.arrow.down")
+    ], initialDisplayMode: .iconOnly)
+    static let config = CairnDocumentApp.Config(title: "Line", size: .init(w: 480, h: 220),
+        app: app, limits: .init(file: 1024, recovery: 2048), toolbar: toolbar)
+    static let host = DocumentCoordinator(offscreen: config, presentation: panels)
+    static var menu: NSMenu { NSApp.mainMenu! }
+
+    static func document(_ id: UInt64) -> DocumentWindow {
+        until("missing window \(id)") { host.documents[id]?.window != nil }
+        let d = host.documents[id]!
+        d.settle()
+        require(!d.window.isVisible && !d.window.isKeyWindow && d.id == d.frame?.session, "unsafe presentation")
+        return d
+    }
+
+    static func focus(_ d: DocumentWindow) {
+        if let old = host.main, old !== d {
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: old.window)
+            old.window.resignMain()
+        }
+        d.window.becomeMain()
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: d.window)
+        require(d.window.makeFirstResponder(d.view) && d.window.firstResponder === d.view, "responder")
+        require(host.main === d, "main window routing")
+    }
+
+    static func item(_ heading: String, _ title: String) -> NSMenuItem {
+        guard let m = menu.items.first(where: { $0.submenu?.title == heading })?.submenu else {
+            require(false, "missing \(heading)"); fatalError()
+        }
+        m.update()
+        guard let item = m.items.first(where: { $0.title == title }) else {
+            require(false, "missing \(title) in \(m.items.map(\.title))"); fatalError()
+        }
+        return item
+    }
+
+    static func validate(_ d: DocumentWindow, undo: Bool) {
+        let titles = menu.items.compactMap { $0.submenu?.title }
+        require(titles.dropFirst().prefix(4) == ["File", "Edit", "View", "Window"], "order \(titles)")
+        require(item("Edit", "Undo").isEnabled == undo, "stale menu")
+        require(item("Edit", "Copy").keyEquivalent == "c", "stock command lost")
+        require(item("View", "Late").isEnabled, "View lost")
+        let toolbar = d.window.toolbar!
+        require(toolbar.displayMode == .iconOnly && !toolbar.autosavesConfiguration, "toolbar config")
+        toolbar.validateVisibleItems()
+        require(toolbar.items[0].isEnabled == undo, "stale toolbar")
+    }
+
+    static func exercise(_ a: DocumentWindow, _ b: DocumentWindow) {
+        let installed = menu
+        require(a.engine !== b.engine && a.engine.world.images !== b.engine.world.images, "aliased sessions")
+        for _ in 0..<4 {
+            focus(a)
+            validate(a, undo: false)
+            a.type("a")
+            a.command("z")
+            a.settle()
+            require(a.text == "", "queued Undo \(a.text)")
+            let held = item("View", "Late")
+            let target = held.target as! MenuBarHost
+            let event = a.key("z")
+            focus(b)
+            b.type("b")
+            b.settle()
+            validate(b, undo: true)
+            target.choose(held)
+            require(!menu.performKeyEquivalent(with: event), "foreign key accepted")
+            b.command("z")
+            b.settle()
+            require(a.text.isEmpty && b.text.isEmpty, "wrong session")
+            focus(a)
+            target.choose(held)
+            a.settle()
+            require(a.text.isEmpty && menu === installed, "stale menu callback or menu replacement")
+        }
+        print("windows: installed File/Edit/View, negative stale item + key, queued Undo, repeated A/B switches")
+    }
+
+    static func main() throws {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.prohibited)
+        require(application.activationPolicy() == .prohibited, "activation policy")
+        application.delegate = host
+        host.newDocument()
+        let a = document(1)
+        a.command("n")
+        let b = document(2)
+        exercise(a, b)
+        geometry(a, b)
+        try operations(a, b)
+        quit(a, b)
+        try "pass".write(toFile: "windows.pass", atomically: true, encoding: .utf8)
+    }
+}
+
+private extension Windows {
+    static func geometry(_ a: DocumentWindow, _ b: DocumentWindow) {
+        for d in [a, b, a] {
+            focus(d)
+            let w = d.window!
+            let size = d === b ? NSSize(width: 530, height: 250) : w.contentMinSize
+            w.setContentSize(size)
+            d.settle()
+            let top = w.frame.maxY
+            let rect = d.view.shown!.frame.textInput!.rect
+            let toggle = item("View", "Hide Toolbar")
+            require(toggle.target === w, "wrong toolbar owner")
+            for hidden in [true, false, true, false] {
+                let m = toggle.menu!
+                m.update()
+                m.performActionForItem(at: m.index(of: toggle))
+                d.settle()
+                require(w.toolbar!.isVisible != hidden && d.view.bounds.size == size &&
+                        w.frame.maxY == top && w.contentLayoutRect.size == size &&
+                        w.firstResponder === d.view && d.view.shown?.frame.textInput?.rect == rect,
+                        "toolbar drift at \(size)")
+            }
+        }
+        a.click()
+        a.type("a")
+        a.settle()
+        let before = a.view.shown!.frame.textInput!
+        focus(b)
+        a.settle()
+        let inactive = a.view.shown!.frame
+        require(inactive.textInput == before && !inactive.draws.contains {
+            if case .rect(let r, _, _, _) = $0 { r == before.caret } else { false }
+        }, "inactive caret or changed IME geometry")
+        focus(a)
+        a.engine.send([.selectAll])
+        a.settle()
+        let selection = a.view.shown!.frame.textInput
+        focus(b)
+        a.settle()
+        require(a.view.shown!.frame.textInput == selection && a.view.shown!.frame.draws.contains {
+            if case .rect(_, let c, _, _) = $0 { c == Color(r: 128, g: 128, b: 128, a: 77) } else { false }
+        }, "inactive selection")
+        let board = a.view.pasteboard
+        board.clearContents()
+        board.setString("9988", forType: .string)
+        require(board.name == b.view.pasteboard.name, "different boards")
+        require(NSApp.sendAction(#selector(NSText.copy(_:)), to: a.view, from: nil), "Copy")
+        b.click()
+        require(NSApp.sendAction(#selector(NSText.paste(_:)), to: b.view, from: nil), "Paste")
+        b.engine.send([.selectAll])
+        require(NSApp.sendAction(#selector(NSText.cut(_:)), to: b.view, from: nil), "Cut")
+        require(NSApp.sendAction(#selector(NSText.paste(_:)), to: a.view, from: nil), "Paste back")
+        a.settle()
+        b.settle()
+        require(a.text == "a" && b.text.isEmpty && board.string(forType: .string) == "a", "clipboard order")
+        let held = a.view.mirror.byKey["^9302"]!
+        a.engine.send([.pointerExit])
+        require(!held.accessibilityPerformPress(), "admitted stale AX")
+        focus(a)
+        a.settle()
+        require(held.accessibilityPerformPress(), "current AX refused")
+        a.settle()
+        validate(a, undo: true)
+        print("windows: minimum-size toolbar, click, AX freshness, inactive selection, shared private clipboard")
+    }
+
+    static func pick(_ d: DocumentWindow) -> (URL?) -> Void {
+        until("missing picker") { panels.picks[d.identity] != nil }
+        return panels.picks.removeValue(forKey: d.identity)!
+    }
+
+    static func confirm(_ d: DocumentWindow) -> (DocumentChoice?) -> Void {
+        until("missing confirmation \(d.id)") { panels.confirmations[d.identity] != nil }
+        return panels.confirmations.removeValue(forKey: d.identity)!
+    }
+
+    static func operations(_ a: DocumentWindow, _ b: DocumentWindow) throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let path = root.appendingPathComponent("Line.test")
+        let stale = root.appendingPathComponent("Retired.test")
+        let invalid = root.appendingPathComponent("Rejected.test")
+        a.engine.send([.key(.enter, Mods())])
+        a.command("s")
+        let save = pick(a)
+        focus(b)
+        save(path)
+        save(stale)
+        until("promotion") { a.frame?.binding == 4 && a.frame?.edited == false }
+        require(panels.recentURLs == [path] && a.window.title == path.lastPathComponent &&
+                !FileManager.default.fileExists(atPath: stale.path), "bad binding")
+        require(try String(contentsOf: path, encoding: .utf8) == "a", "saved wrong view")
+        b.command("o")
+        pick(b)(path)
+        until("owned Open didn't select existing") { host.main === a }
+        require(host.documents.count == 2, "duplicate owner")
+        try Data([255]).write(to: invalid)
+        host.open(invalid)
+        until("did not reject invalid open") { panels.failures == [.unaccepted] }
+        require(panels.recentURLs == [path], "invalid recent")
+        // The two failed opens consumed incarnations 3 and 4.
+        try "live".write(to: invalid, atomically: true, encoding: .utf8)
+        host.open(invalid)
+        let other = document(5)
+        require(other.text == "live" && panels.recentURLs == [path, invalid], "accepted open")
+        other.window.performClose(nil)
+        until("clean close") { other.committed && other.view.isShutDown }
+        focus(b)
+        b.type("b")
+        b.settle()
+        require(b.text == "b" && !b.view.isShutDown, "surviving window")
+        b.window.performClose(nil)
+        confirm(b)(.save)
+        until("save picker") { panels.picks[b.identity] != nil }
+        let obsolete = panels.picks[b.identity]!
+        b.window.performClose(nil)
+        let decline = confirm(b)
+        require(panels.dismissed > 0, "obsolete picker still up")
+        obsolete(stale)
+        decline(nil)
+        until("ordinary decline") { host.attempt == nil }
+        b.settle()
+        require(!FileManager.default.fileExists(atPath: stale.path), "retired picker resurrected")
+        print("windows: promoted Save As, collision, rejected then accepted Open, recents, close, obsolete picker")
+    }
+
+    static func quit(_ a: DocumentWindow, _ b: DocumentWindow) {
+        focus(b)
+        b.command("q")
+        let no = confirm(b)
+        until("no clean vote") { a.frame?.vote?.decision == .accept }
+        no(nil)
+        until("veto ignored") { host.attempt == nil }
+        require(!host.quitCommitted && !a.committed && !b.committed, "partial close")
+        focus(a)
+        a.type("a")
+        focus(b)
+        b.type("b")
+        a.settle()
+        b.settle()
+        require(a.text == "aa" && b.text == "bb", "stranded after veto")
+        a.choose(9308)
+        let discard = confirm(a)
+        let cancel = confirm(b)
+        discard(.discard)
+        until("discard") { a.frame?.vote?.decision == .accept }
+        cancel(nil)
+        until("cancel after discard") { host.attempt == nil }
+        require(a.frame?.edited == true && !a.committed, "discard was irreversible")
+        host.quit()
+        confirm(a)(.discard)
+        confirm(b)(.discard)
+        until("retry did not quit") { host.finished }
+        require(a.committed && b.committed && host.documents.isEmpty, "partial retry")
+        print("windows: Cmd-Q dirty veto, both edited, Lean Quit withdrawn, successful atomic retry")
+    }
+}

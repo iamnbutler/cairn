@@ -20,3 +20,15 @@ subprocess.run(["./replay"], cwd=sys.argv[1], check=True, timeout=60)' "$temp"
 else
     exit 1
 fi
+# Separate offscreen-only AppKit process. Never dispatch through a launch flag.
+if swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macosx27.0" \
+    -I "$d" -I test/embed -I host/Sources/CLean/include -import-objc-header test/document/exports.h \
+    test/document/Windows.swift "$d/CLean.o" "$d/CairnFrame.o" "$d/CairnHost.o" "$d/CairnRender.o" \
+    -Xlinker "$app" "$lib" -lc++ -Xlinker -stack_size -Xlinker 0x4000000 -o "$temp/windows"; then
+    python3 -c 'import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+subprocess.run(["./windows"], cwd=root, check=True, timeout=60)
+assert (root / "windows.pass").read_text() == "pass", "child exited before completing checks"' "$temp"
+else
+    exit 1
+fi

@@ -92,12 +92,16 @@ move ^9302 line (s : Model) "Edit" in ^9300 where
   does "Type and press Return."
   sees "The draft becomes the current revision."
   on edit (op : TextOp)
-    apply := edit s op
+    emit := (edit s op, match op with
+      | .copy | .cut => (Text.Field.apply op s.field).2
+      | _ => [])
     post t := t.outbox = s.outbox ∧ t.saved = s.saved ∧
       (t.tooLarge = true → t.field = s.field ∧ t.revision = s.revision)
     sound := by
       intro s op
-      unfold apply edit
+      unfold emit
+      dsimp only
+      unfold edit
       split
       · exact ⟨rfl, rfl, fun _ => ⟨rfl, rfl⟩⟩
       · exact ⟨rfl, rfl, by intro h; contradiction⟩
@@ -163,11 +167,25 @@ move ^9308 quit (s : Model) "Quit" in ^9300 where
     post t := t = s
     sound := by intro s; rfl
 
+move ^9309 undoLine (s : Model) "Undo" in ^9300 where
+  does "Undo the latest field edit."
+  sees "The saved revision is unchanged."
+  enabled := !s.field.undoStack.isEmpty
+  on press
+    apply := edit s .undo
+    post t := t.saved = s.saved
+    sound := by intro s _; unfold apply edit; split <;> rfl
+
 def menu (s : Model) : List MenuItem :=
-  [.button ⟨9303, s.revision⟩ "Save" (canSave s) (some { key := .char 's' }),
-   .button ⟨9304, 0⟩ "Save As" (!busy s && !s.blocked),
-   .button ⟨9305, 0⟩ "New", .button ⟨9305, 1⟩ "Open",
-   .button ⟨9306, 0⟩ "Late", .button ⟨9308, 0⟩ "Quit", .info s!"Samples {s.drags}"]
+  [.submenu "File" none [
+     .button ⟨9305, 0⟩ "New" true (some { key := .char 'n' }),
+     .button ⟨9305, 1⟩ "Open" true (some { key := .char 'o' }),
+     .button ⟨9303, s.revision⟩ "Save" (canSave s) (some { key := .char 's' }),
+     .button ⟨9304, 0⟩ "Save As" (!busy s && !s.blocked)],
+   .submenu "Edit" none [
+     .button ⟨9309, 0⟩ "Undo" (!s.field.undoStack.isEmpty) (some { key := .char 'z' })],
+   .submenu "View" none [
+     .button ⟨9306, 0⟩ "Late", .button ⟨9308, 0⟩ "Quit", .info s!"Samples {s.drags}"]]
 
 def view (s : Model) (ui : UI) : Node :=
   .box { width := .fill, height := .fill } none [
@@ -185,6 +203,7 @@ def machine : Machine Model := { init := {}, moves := moves% }
 
 def app : App Model :=
   { machine.toApp [.window 9300 "Line" view, .menuBar 9301 menu] (claims%) (some ⟨9302,0⟩) with
+    minSize := fun _ => ⟨320, 140⟩
     initEffects := [.setTimer "init" 100], subscriptions := fun _ => [.every 500] }
 
 def parse (b : ByteArray) : Option Text.Field := do
