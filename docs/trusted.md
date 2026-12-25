@@ -474,6 +474,10 @@ Interpreting this as saved content relies on the following contract.
 This covers the host's report of replacement. It provides no guarantee of survival across
 a crash or power loss.
 
+The optional [local document registry](local-document-files.md) trusts one process,
+cooperating sessions and local APFS. Its tests check alias ownership, explicit acceptance,
+metadata and replacement outcomes. External writers can race the final comparison.
+
 ### Guarded close
 
 The [optional host protocol](host.md#opting-into-guarded-close) protects work admitted
