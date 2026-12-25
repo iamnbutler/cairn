@@ -74,10 +74,10 @@ be fuzzed at the model level only: actions straight into `machine.update`, check
 invariants. Every app has an `App` now (Counter since it moved to v1), so both run through the
 runtime.
 
-**Runnable invariants.** `invariant` now also generates `name.check : S → Bool :=
-fun s => decide (holds s)` when `Decidable` can be synthesized for `holds s` (unfolding the
-definitions at the head of its body). An invariant without one is reported as "not runnable".
-`check` is `decide`, so it agrees with `holds` by construction.
+**Runnable invariants.** `invariant` generates `name.check s := decide (name.holds s)` when
+its bounded search finds `Decidable (name.holds s)`. Otherwise the fuzzer reports “not runnable”.
+To require the check, [supply the decision procedure](claims.md#invariant) with
+`decidable s := …`. Either way, `check` agrees with `holds` by construction.
 
 ## What is generated
 

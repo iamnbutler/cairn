@@ -216,6 +216,21 @@ error: `check` names a fuzzer check, like "frame.decode" (lowercase, digits, `.`
   does "Something."
   check "Frame decode"
 
+-- Even when automatic search would succeed, an explicit decision must typecheck.
+/--
+has type
+  Bool
+but is expected to have type
+  Decidable (holds s)
+-/
+#guard_msgs (substring := true) in
+#reject invariant ^9130 badDecision "Log keys are small" for machine where
+  does "Every logged key is below 10."
+  holds s := small.holds s
+  decidable s := s.log.isEmpty
+  init := small.init
+  step := small.step
+
 /--
 error: a retired claim says why it was retired
 -/

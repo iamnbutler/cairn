@@ -546,21 +546,28 @@ def decidableUnfolds (holds : Name) (SM : Term) : CommandElabM (Option (Array Na
   checkTitle titleStx title
   checkFresh stx[2] id
   checkUnsealed stx[1] false
-  let c ← Clauses.read stx[8] ["does", "holds", "init", "step", "receive"] "invariant"
+  let c ← Clauses.read stx[8] ["does", "holds", "decidable", "init", "step", "receive"] "invariant"
   let does ← needProse c stx[1] "does" "the property, in words"
   let full := (← getCurrNamespace) ++ name
   let SM ← `(Cairn.Claims.StateOf $M)
   let (hbs, hrhs) ← needDefn c.items stx[1] "holds" "the property, as `holds s := …`" 1
   mkDef (name ++ `holds) #[(hbs[0]!, SM)] (← `(Prop)) hrhs s!"^{id} {title}: {does}"
   let holds := cid (full ++ `holds)
-  -- Runnable invariants (docs/fuzz.md): `check` is `decide`, so it agrees with `holds` by
-  -- construction. Generated only when `Decidable` can be found.
-  if let some names ← decidableUnfolds (full ++ `holds) SM then
-    let sId := mkIdent `s
+  -- The author can supply the decision procedure, never the Boolean result.
+  let mkCheck (s : Ident) (inst : Term) : CommandElabM Unit := do
+    mkDef (name ++ `check) #[(s, SM)] (← `(Bool)) (← `(@decide ($holds $s) $inst))
+      s!"^{id} {title}, decided: what `lake exe fuzz` runs after every step."
+  if let some it := c.items.find? (·.key == "decidable") then
+    let .defn _ #[b] rhs := it
+      | throwErrorAt it.ref "expected `decidable s := …` with a term of type `Decidable (holds s)`"
+    unless b[0].isIdent do throwErrorAt b "name the state in `decidable s := …`"
+    -- A requested check must compile even inside a noncomputable section.
+    withRef rhs <| Command.withScope (fun sc => { sc with isNoncomputable := false }) do
+      mkCheck ⟨b[0]⟩ rhs
+  else if let some names ← decidableUnfolds (full ++ `holds) SM then
     let inst ← if names.isEmpty then `(inferInstance)
       else `(by unfold $(names.map cid)*; infer_instance)
-    mkDef (name ++ `check) #[(sId, SM)] (← `(Bool)) (← `(@decide ($holds $sId) $inst))
-      s!"^{id} {title}, decided: what `lake exe fuzz` runs after every step."
+    mkCheck (mkIdent `s) inst
   let (_, initP) ← needDefn c.items stx[1] "init" "the proof that it holds initially" 0
   mkThm (name ++ `init) (← `($holds (Cairn.Claims.Machine.init $M))) initP
     s!"^{id} holds in the initial state."

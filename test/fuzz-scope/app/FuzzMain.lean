@@ -8,4 +8,8 @@ dependency's (cairn#221). -/
 
 def targets : List Cairn.Fuzz.Target := fuzz_targets%
 
+-- Discovery keeps both invariants and passes the generated function itself to the walk.
+example : targets[0].invariants.map (fun i => (i.info.id, i.check)) =
+    [(3, none), (4, some App.positive.check)] := rfl
+
 def main (args : List String) : IO UInt32 := Cairn.Fuzz.main targets args

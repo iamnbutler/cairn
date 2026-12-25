@@ -87,6 +87,9 @@ A property that holds in every reachable state.
 <bongo:include src="test/fixture/lean/Fixture.lean#fixture-invariant" />
 
 - **`holds s := P`**: the property.
+- **`decidable s := d s`** requires a runnable check. Supply a term of type
+  `Decidable (holds s)`. For example, with `holds s := Inv s`, use
+  `d : ∀ s, Decidable (Inv s)`. A Boolean or a decision for another property fails here.
 - **`init`**: a proof that it holds for the machine's starting state.
 - **`step`**: a proof that every action keeps it. `machine.preserves` with `Move.all_cons` splits
   it one move at a time.
@@ -94,8 +97,9 @@ A property that holds in every reachable state.
   too. Optional, and proved for you, when the machine ignores the world.
 
 Generates `reachable` and `reachableAll` (it holds in every state reachable by actions, and by
-actions and messages), and, when the property is decidable, `check`, a runnable version the fuzzer
-calls after every step.
+actions and messages). The fuzzer runs `check s := decide (holds s)` after every step.
+Omit `decidable` for automatic search. If that bounded search fails, the proofs still check
+and the fuzzer reports “not runnable”.
 
 ## `assume`
 

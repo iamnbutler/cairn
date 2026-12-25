@@ -121,11 +121,16 @@ subscription events; docs/effects.md) needs a third clause, `receive : ∀ s m, 
 person's actions (Clock's `cairn_examples^409`). For a machine that ignores the world the
 clause is optional and proved for you. Also generates
 `itemsLeft.reachable : ∀ s, machine.Reachable s → holds s`,
-`itemsLeft.reachableAll : ∀ s, machine.ReachableAll s → holds s` (actions and messages), and, when `Decidable (holds s)` can
-be synthesized (after unfolding `holds` and the definitions at the head of its body),
-`itemsLeft.check : S → Bool := fun s => decide (holds s)`: the invariant as a runnable check,
-for the fuzzer (docs/fuzz.md). Without an instance there is no `check` and the fuzzer reports the
-invariant as not runnable; give the predicate a `Decidable` instance to fix that.
+`itemsLeft.reachableAll : ∀ s, machine.ReachableAll s → holds s` (actions and messages).
+
+The fuzzer runs `itemsLeft.check s := decide (itemsLeft.holds s)` after each step. By default
+the command tries to find `Decidable (itemsLeft.holds s)` by unfolding a bounded number of
+definitions at the head. If it fails, the proofs still check and the fuzzer reports “not runnable”.
+
+To require a runnable check, supply `decidable s := d s` alongside `holds s := Inv s`, where
+`d : ∀ s, Decidable (Inv s)`. This skips the search. Lean checks the term against
+`Decidable (itemsLeft.holds s)` and rejects a Boolean or a decision for a different property
+at the clause.
 
 ### `assume`
 
