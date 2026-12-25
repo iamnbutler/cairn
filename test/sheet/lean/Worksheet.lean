@@ -158,6 +158,23 @@ move ^10 draftHistory (s : Model) (k : Nat) "Undo or redo in the entry field" in
     post t := t = (input s (draftOp k)).1 ∧ t.book = s.book
     sound := by intro s k h; exact ⟨rfl, draft_only s k h⟩
 
+move ^11 toggleInspector (s : Model) "Show or hide the inspector" in ^9 where
+  does "Toggle the inspector from View or the window toolbar."
+  sees "Only the inspector visibility changes. The entry field receives focus."
+  on press
+    emit := ({ s with inspector := !s.inspector }, [.focus editor])
+    post t := t = { s with inspector := !s.inspector }
+    sound := by intro s; rfl
+
+move ^12 toggleGridlines (s : Model) "Show or hide gridlines" in ^1 where
+  does "Toggle Gridlines in the inspector."
+  sees "Only the gridline setting changes. The entry field receives focus."
+  enabled := s.inspector
+  on press
+    emit := ({ s with gridlines := !s.gridlines }, [.focus editor])
+    post t := t = { s with gridlines := !s.gridlines }
+    sound := by intro s _; rfl
+
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
@@ -220,7 +237,9 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
     (Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp k) h)
-      Move.all_nil))))))
+    (Move.all_cons (toggleInspector.preserves _ fun _ h => h)
+    (Move.all_cons (toggleGridlines.preserves _ fun _ _ h => h)
+      Move.all_nil))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -236,11 +255,14 @@ def menuBar (s : Model) : List MenuItem :=
         (draftAvailable s 0 || !s.book.past.isEmpty) (some { key := .char 'z' }),
       .button (if draftAvailable s 1 then ⟨10, 1⟩ else redoRef) "Redo"
         (draftAvailable s 1 || !s.book.future.isEmpty)
-        (some { key := .char 'z', mods := { command := true, shift := true } }) ] ]
+        (some { key := .char 'z', mods := { command := true, shift := true } }) ],
+    .submenu "View" none [
+      .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
+        (some { key := .char 'i', mods := { command := true, option := true } }) ] ]
 
 def app : App Model :=
   { machine.toApp [.window 1 "Bakery sales" view, .menuBar 9 menuBar] claimInfos (some editor) with
     initEffects := bootstrap.2
-    minSize := fun _ => ⟨880, 680⟩ }
+    minSize := fun _ => ⟨864, 580⟩ }
 
 end Sheet.Desktop

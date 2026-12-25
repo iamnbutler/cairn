@@ -19,15 +19,26 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
   Type a signed whole number and press Return. Esc cancels the draft. Choosing another cell
   also discards it. Click in the bar to use the arrows to edit text. Tab visits controls and
   Return activates a focused cell.
-- ⌘V writes a whole rectangle starting at the outlined cell, including when that cell is part
-  of an earlier paste. The outline stays at the top left. The fill shows the entire selection.
-  Each column total and net sales update from the cells, with refunds counted as negatives.
-- The in-canvas Undo and Redo buttons act on committed writes and discard any live draft.
-  A successful paste also replaces the draft. These controls remain available to the
-  coordinate-based replays.
-- The grid has 16 rows and eight columns. It has no formulas or range dragging.
-  Values with more than seven digits show as `######` in the grid. Select a cell to read its
-  exact value in the bar. The net total shows up to 15 digits.
+- ⌘V writes a rectangle starting at the address in the bar. The full
+  selection has a continuous outline, with a white origin for the next paste.
+  A paste replaces any draft. Negative refunds reduce both column and net totals.
+- The 16 rows and eight columns fit the 864 × 580 point minimum, including the
+  inspector. Compact columns show five or six digits, wider ones seven.
+  `######` protects against reading a clipped number. Select a cell for its
+  exact digits in the entry field or its accessibility value. The net total
+  shows up to 15 digits. The worksheet still edits whole dollars only.
+- The inspector opens with the window. A single cell shows its category,
+  receipt, day total and column total. A range shows count, sum, minimum and
+  maximum of committed values, including zero and ignoring blanks. The bottom
+  bar keeps the range, its sum and net sales visible with the inspector hidden.
+  Gridlines and inspector visibility belong to this window. Both survive a
+  successful or refused read, leave the draft intact and stay out of file bytes
+  and undo history.
+- The [Lean view](lean/Worksheet/View.lean) reserves a resizable share of the
+  width for the inspector (204–252 points). Its sections can later accommodate
+  workbook-backed range alignment, bold, italic, fills and number formats.
+  Inline editing, drag selection, formulas, sheet tabs and stored formatting
+  are outside this demo.
 
 ## Native commands
 
@@ -40,6 +51,7 @@ share the commands in [Worksheet.lean](lean/Worksheet.lean).
 | File → Reopen / Recheck | ⌘R | Reload a clean file or verify it while keeping edits |
 | Edit → Undo | ⌘Z | Undo in the entry field first, then undo a worksheet write |
 | Edit → Redo | ⇧⌘Z | Redo in the entry field first, then redo a worksheet write |
+| View → Hide / Show Inspector | ⌥⌘I | Collapse or restore the inspector |
 | View → Hide / Show Toolbar | ⌥⌘T | Toggle the native toolbar |
 
 Use **View → Customize Toolbar…** to rearrange or remove items or restore the
@@ -53,6 +65,11 @@ Map the ref to a symbol in [main.swift](Sources/Sheet/main.swift) using
 slots use `sheet^4` and `sheet^5` for committed writes. Each switches independently
 to `sheet^10` or `sheet^10#1` while the corresponding field history is available.
 A stale press still has to name a currently enabled menu item.
+`sheet^11` toggles the inspector. The Gridlines checkbox (`sheet^12`) is
+available while the inspector is open. Both commands return focus to the entry field.
+The original claims keep their contracts. Only the old `sheet^10` statement
+hash changed because its post refers to `input`, whose model updates carry
+the two additional window settings.
 
 For rapid shortcuts the Swift layout opts into `queuedShortcuts: true` and
 [the worksheet ABI](lean/Worksheet/Abi.lean) and replay both use
@@ -86,7 +103,7 @@ sequence with a held, stale menu selection keeps the original command ref.
   confirmed absence permits a first save. Preserve the other file separately
   before restoring anything. If the baseline cannot be restored, local edits
   remain in memory only. The demo has no merge or Save As.
-- **Safe to close** requires `DocumentSave.canClose`, no draft, no pending read
+- **All changes saved** in the inspector requires `DocumentSave.canClose`, no draft, no pending read
   and a verified file. This reflects the last completed operation. The app
   does not intercept Quit or window close. Wait for writes before closing or
   restarting. `Engine.restart` drops old replies and cannot cancel filesystem work
@@ -117,13 +134,13 @@ uses `\t` for tabs and `\r\n` for CRLF. The replay sends those actual characters
 | sales-3 | Click D6 | D6 = 93 | $13,263 |
 | sales-4 | Paste `145\t69\r\n188\t78\r\n` | D6:E7 | $13,457 |
 | sales-5 | Paste `9\t8\n7` | D6:E7, unequal rows rejected | $13,457 |
-| sales-6 | Click Undo | D6 = 93 | $13,263 |
+| sales-6 | Undo via focused field | D6 = 93 | $13,263 |
 | sales-7 | Redo | D6:E7 | $13,457 |
 
 Coffee and tea change from 1,842 and 757 to 1,977 and 816. In the app, the standard
 Edit menu sends the raw string as `TextOp.paste` to the focused field. The Lean
 [editor](lean/Worksheet/Model.lean) handles it before single-line text cleanup. Cairn
-routes paste and keyboard undo only to fields, so clicking a cell or a history button
+routes paste and keyboard undo only to fields, so selecting a cell or choosing a history command
 returns focus to that bar. The field maps Up and Down to Home and End, so those keys
 also move vertically outside a draft.
 
@@ -140,7 +157,8 @@ including the shared history bound across actions and replies. Save and Reopen a
 old success after Undo and the block on Save and close after rejected bytes.
 It schedules replies through the runtime alongside the
 [codec regressions](lean/Checks/Codec.lean). [The native replay](Sources/Sheet/SaveCheck.swift)
-runs the linked Lean app on a dedicated thread, drives the controls by frame coordinates,
+runs the linked Lean app on a dedicated thread, clicks cells at frame coordinates,
+selects the enabled commands from the actual frame menu,
 and holds a real World callback after verifying the snapshot on disk. It compares all
 128 values and both selection corners on reopen. It also changes the file between
 operations and checks rejection, revalidation and recovery. It uses a disposable private directory,
@@ -156,11 +174,30 @@ items and sends synthetic keys. It tests typing then ⌘Z, ⌘Z then ⇧⌘Z and
 Return then ⌘S without applying an intervening frame. It delivers held and
 stale items, stale Save and delayed replies, and
 exercises customization, hiding, label-only mode and forced overflow below
-the live minimum width. It leaves `toolbar.log` and `toolbar-check/*.png` in
+the live minimum width. The View menu toggles the toolbar twice in each
+display mode at standard and minimum sizes with the live minimum delegate.
+The replay compares the host view, content rectangle, top edge and delivered
+Lean frame. It uses a private pasteboard through the native Paste action,
+checks all 128 cell bounds and the four selected AX keys, probes actual
+Metal pixels at 1× and 2×, and checks draft focus across both display toggles. It leaves `toolbar.log` and `toolbar-check/*.png` in
 `test/sheet/build/`. Each `*-combined.png` places same-frame offscreen Metal
 content in the inactive window cache's content rectangle. AppKit omits the
 Metal layer from that cache. The original titlebar and content pixels are
 saved separately. No desktop pixels are read.
+
+| Capture stem | What to inspect |
+|---|---|
+| opening, edited | B3 at launch and after a paste of 511, at 944 × 728 |
+| range, closed | Reference paste in D6:E7, then the same values with eight wider columns |
+| inactive, no-lines | A synthetic window focus loss and the live gridline option |
+| minimum, minimum-closed | 864 × 580 with and without the inspector |
+| wide | 1440 × 920 after resizing |
+| range-1x.png | Metal-only 1× render of the same selection |
+| draft, saving, retry, saved, recheck | Field history and document feedback |
+
+The titlebar cache is always inactive. The content reflects the synthetic focus
+state sent to Lean. Visibility, zoom, full screen, screen constraints and
+preferences across launches are outside this offscreen check.
 
 The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum
 window size. These cover the 128 hit targets, focus, visible totals and feedback, exact

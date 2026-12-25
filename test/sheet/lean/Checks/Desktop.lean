@@ -169,7 +169,20 @@ def opened := send closed #[toggle]
   withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some editor
 #guard closed.app != withoutLines.app && opened.app == withoutLines.app &&
   (click opened lines).app == pasted.app && (send pasted #[shortcut 'i']).app == pasted.app
-#guard (send typing #[toggle, toggle]).app == typing.app
+def draftLines := click typing lines
+def draftClosed := send draftLines #[toggle]
+def draftOpen := command draftClosed panel
+#guard !draftLines.app.gridlines && draftLines.app.field == typing.app.field && !draftClosed.app.inspector
+#guard draftOpen.app == draftLines.app && (click draftOpen lines).app == typing.app
+#guard [draftLines, draftClosed, draftOpen].all fun rs =>
+  rs.ui.focus == some editor && rs.app.editing && rs.app.book == typing.app.book &&
+  rs.app.doc == typing.app.doc && rs.app.field == typing.app.field
+#guard (send draftClosed #[.menuSelect 9 undoRef]).app == draftClosed.app
+#guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
+#guard (command closed lines).app == closed.app
+#guard summary pasted.app.book.current == { count := 4, sum := 480, low := some 69, high := some 188 }
+#guard summary edge.app.book.current == {} && shows edge "—"
+#guard summary (choose initial 7).book.current == { count := 1, sum := 0, low := some 0, high := some 0 }
 
 end Tests
 end Sheet.Desktop

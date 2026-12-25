@@ -9,4 +9,6 @@
 7	move	active	6e3cbb06bd0e65e6	Save the worksheet
 8	move	active	30c3da06369f4a2f	Reopen the worksheet
 9	place	active	-	Worksheet commands
-10	move	active	7071dd33403b619f	Undo or redo in the entry field
+10	move	active	ec79412a18641761	Undo or redo in the entry field
+11	move	active	433b19a7af15e10f	Show or hide the inspector
+12	move	active	c399425aa2200d0d	Show or hide gridlines

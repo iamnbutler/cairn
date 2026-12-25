@@ -41,6 +41,23 @@ def check_capture():
     require(len(sequences) == 1 and sequences[0]["name"] == "sales", "missing sales replay")
     steps = sequences[0]["steps"]
     require([step["outcome"] for step in steps] == ["ok"] * 7, f"incomplete sales replay {steps}")
+    require([step["ref"] for step in steps] == ["^3", "^3", "^2#44", "^3", "^3", "^3", "^3"],
+            "sales replay lost the field or D6 target")
+    require([step["step"].get("op", {}).get("kind") for step in steps] ==
+            ["insert", None, None, "paste", "paste", "undo", "redo"], "sales actions changed")
+    shots = sequences[0]["shots"]
+    require(len(shots) == 8, "missing worksheet frames")
+    for i, shot in enumerate(shots):
+        controls = shot["controls"]
+        cells = [c for c in controls if c["claim"] == 2]
+        require([c["key"] for c in cells] == list(range(1, 129)), "missing or reordered cells")
+        require({c["claim"] for c in controls} == {2, 3, 12}, "duplicate commands or missing inspector")
+        field = [c["label"] for c in controls if c["claim"] == 3]
+        require(field == ["Value at " + ("B3" if i < 3 else "D6")], "entry and selection disagree")
+        require(cells[43]["label"] == "D6 Coffee" and cells[52]["label"] == "E7 Tea", "wrong paste axes")
+        require(Path("build/capture", shot["image"]).stat().st_size > 0, "empty image")
+    x, y, w, h = next(c["rect"] for c in shots[2]["controls"] if c["ref"] == "^2#44")
+    require(steps[2]["at"] == [x + w // 2, y + h // 2], "D6 missed the actual target")
 
 
 def check_fuzz():

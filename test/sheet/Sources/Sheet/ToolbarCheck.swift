@@ -78,11 +78,12 @@ enum ToolbarCheck {
             m.performActionForItem(at: index)
         }
         func key(_ char: String, enabled: Bool = true) throws {
-            let mask: NSEvent.ModifierFlags = char == "Z" ? [.command, .shift] : .command
+            let mask: NSEvent.ModifierFlags = char == "Z" ? [.command, .shift] :
+                char == "i" ? [.command, .option] : .command
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mask,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, characters: char, charactersIgnoringModifiers: char,
-                isARepeat: false, keyCode: char.lowercased() == "z" ? 6 : char == "s" ? 1 : 15)!
+                isARepeat: false, keyCode: char.lowercased() == "z" ? 6 : char == "s" ? 1 : char == "i" ? 34 : 15)!
             let handled = main.performKeyEquivalent(with: event)
             if !handled { view.keyDown(with: event) }
             try require(!enabled || handled, "menu did not handle ⌘\(char)")
@@ -138,7 +139,7 @@ enum ToolbarCheck {
                     "Edit responder commands")
         try require(edit.items.filter { $0.title == "Undo" || $0.title == "Redo" }.count == 2, "duplicate history")
         let late = edit.addItem(withTitle: "Late command", action: nil, keyEquivalent: "")
-        try require(surfaces.bar?.barCount == 2 && shown("New worksheet"), "bootstrap")
+        try require(surfaces.bar?.barCount == 3 && shown("Unsaved changes"), "bootstrap")
         try enabled(4, "Undo", false)
         try enabled(5, "Redo", false)
         try enabled(7, "Save", true)
@@ -149,6 +150,151 @@ enum ToolbarCheck {
         try require(engine.lastSeq == emptyHistory, "disabled Edit shortcut fell through")
         let undo = try button(4)
         let save = try button(7)
+        func node(_ claim: UInt32, _ key: UInt32 = 0) throws -> AxNode {
+            guard let n = frame.ax.first(where: { $0.control == .init(claim: claim, key: key) }) else {
+                throw SaveCheck.Failure("missing canvas control ^\(claim)#\(key)")
+            }
+            return n
+        }
+        func click(_ claim: UInt32, _ key: UInt32 = 0) throws {
+            let r = try node(claim, key).rect
+            let p = Point(x: r.x + r.w / 2, y: r.y + r.h / 2)
+            try settle([.pointerMove(p), .pointerDown(p, .primary, clicks: 1, Mods()), .pointerUp(p, .primary, Mods())])
+        }
+        func checkRange(_ open: Bool) throws {
+            let cells = frame.ax.filter { $0.control?.claim == 2 }
+            let lines = frame.ax.first { $0.control?.claim == 12 }
+            try require(cells.count == 128 && cells.filter(\.selected).compactMap { $0.control?.key } == [44, 45, 52, 53]
+                        && cells.allSatisfy { $0.rect.w >= 72 && $0.rect.h >= 23 && $0.rect.x >= 0 &&
+                            $0.rect.y >= 0 && $0.rect.x + $0.rect.w <= frame.size.w && $0.rect.y + $0.rect.h <= frame.size.h },
+                        "clipped grid or wrong AX range")
+            try require(try node(3).label == "Value at D6" && frame.textInput?.text == "145" &&
+                        shown("Pasted D6:E7") && shown("$13,457") && shown("Sum  $480"), "selection and totals")
+            try require(shown("Inspector") == open && (lines != nil) == open && (!open ||
+                        (lines?.role == .checkbox && shown("$69") && shown("$188") && shown("$480"))),
+                        "inspector details or AX")
+        }
+        guard let viewMenu = main.items[3].submenu else { throw SaveCheck.Failure("no View") }
+        guard let toggle = viewMenu.items.first(where: { $0.action == #selector(NSWindow.toggleToolbarShown(_:)) }),
+              let customize = viewMenu.items.first(where: { $0.action == #selector(NSWindow.runToolbarCustomizationPalette(_:)) }),
+              let i = frame.windowIndex else { throw SaveCheck.Failure("View toolbar commands") }
+        let sizer = WindowSizer()
+        window.delegate = sizer
+        let minimum = frame.surfaces[i].minSize
+        sizer.apply(minimum, to: window)
+        func resize(_ size: Size) throws {
+            window.setContentSize(NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
+            try settle()
+            try require(frame.size == size, "resize mismatch")
+        }
+        func cycle(_ mode: NSToolbar.DisplayMode, minimumSize: Bool) throws {
+            toolbar.displayMode = mode
+            try resize(size)
+            if minimumSize {
+                let proposed = sizer.windowWillResize(window, to: NSSize(width: 100, height: 100))
+                window.setFrame(NSRect(origin: window.frame.origin, size: proposed), display: false)
+                try settle()
+            }
+            let expected = minimumSize ? minimum : size
+            let bounds = NSSize(width: CGFloat(expected.w), height: CGFloat(expected.h))
+            let original = window.frame
+            for hidden in [true, false, true, false] {
+                viewMenu.update()
+                try require(toggle.isEnabled && customize.isEnabled, "View toolbar commands")
+                viewMenu.performActionForItem(at: viewMenu.index(of: toggle))
+                try settle()
+                sizer.apply(minimum, to: window)
+                try settle()
+                try require(toolbar.isVisible != hidden && window.firstResponder === view, "toolbar visibility or focus")
+                try require(window.frame.maxY == original.maxY && window.frame.minX == original.minX &&
+                            window.contentRect(forFrameRect: window.frame).size == bounds &&
+                            window.contentLayoutRect.size == bounds && view.bounds.size == bounds &&
+                            frame.size == expected && view.shown?.frame.size == expected,
+                            "toolbar changed content or top edge at \(expected), frame \(window.frame), view \(view.bounds)")
+                try checkRange(true)
+            }
+            try require(original == window.frame, "toolbar frame drift")
+            print("toolbar · two View hide/show cycles, mode", mode.rawValue, "content", bounds)
+        }
+        func probe(lines: Bool, scale: Int) throws {
+            let image = try Renderer().image(frame, scale: Float(scale))
+            let d6 = try node(2, 44).rect, e7 = try node(2, 53).rect, a1 = try node(2, 1).rect
+            func pixel(_ x: Int32, _ y: Int32) -> Color { image.pixel(Int(x) * scale, Int(y) * scale) }
+            let x = e7.x + e7.w - 1, y = e7.y + e7.h - 1
+            let border = pixel(d6.x, d6.y)
+            let paper = pixel(a1.x + 4, a1.y + 4)
+            let tint = pixel(e7.x + 4, e7.y + 4)
+            try require(border == pixel(x, y) && border == pixel(x, d6.y) && border == pixel(d6.x, y)
+                        && border.r > border.g && Int(paper.g) - Int(border.g) > 100
+                        && paper == pixel(d6.x + 4, d6.y + 4) && tint != paper && tint != border,
+                        "range outline, origin or fill")
+            try require((pixel(a1.x + a1.w - 1, a1.y + 4) != paper) == lines &&
+                        (pixel(a1.x + 4, a1.y + a1.h - 1) != paper) == lines, "gridlines did not change")
+            if scale == 1 {
+                try image.writePNG(to: DemoFile.package.appendingPathComponent("build/toolbar-check/range-1x.png"))
+            }
+        }
+        try enabled(11, "Hide Inspector", true)
+        try capture(window, frame, "opening")
+        try settle([.insertText("360"), .key(.enter, Mods())])
+        try click(2, 44)
+        board.clearContents()
+        try require(board.setString("145\t69\r\n188\t78\r\n", forType: .string) &&
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: view, from: nil), "private Paste")
+        try settle([.pointerExit])
+        try checkRange(true)
+        let narrow = try node(2, 44).rect.w
+        try capture(window, frame, "range")
+        try probe(lines: true, scale: 2)
+        try settle([.scale(percent: 100)])
+        try probe(lines: true, scale: 1)
+        try settle([.scale(percent: 200)])
+        try once { try press(11) }
+        try enabled(11, "Show Inspector", true)
+        try checkRange(false)
+        try require(try node(2, 44).rect.w > narrow, "inspector space not returned to sheet")
+        try capture(window, frame, "closed")
+        try once { try key("i") }
+        try checkRange(true)
+        let active = frame
+        try settle([.windowFocus(false)])
+        try require(active.draws != frame.draws && active.textInput == frame.textInput &&
+                    active.ax == frame.ax, "inactive focus changed logical selection")
+        try capture(window, frame, "inactive")
+        try settle([.windowFocus(true)])
+        try require(active.draws == frame.draws, "active appearance did not return")
+        let on = try node(12)
+        try click(12)
+        try checkRange(true)
+        try require(try node(12).checked == false && on.checked == true, "checkbox did not toggle")
+        try settle([.pointerExit])
+        try capture(window, frame, "no-lines")
+        try probe(lines: false, scale: 2)
+        try once { try menu("^11") }
+        try checkRange(false)
+        try once { _ = try button(11).accessibilityPerformPress() }
+        try require(try node(12).checked == false, "lost display setting")
+        try click(12)
+        try settle([.pointerExit])
+        for mode in [NSToolbar.DisplayMode.labelOnly, .iconOnly, .iconAndLabel] {
+            try cycle(mode, minimumSize: false)
+            try cycle(mode, minimumSize: true)
+        }
+        try checkRange(true)
+        try capture(window, frame, "minimum")
+        try once { try press(11) }
+        try checkRange(false)
+        try capture(window, frame, "minimum-closed")
+        try once { try key("i") }
+        try resize(Size(w: 1440, h: 920))
+        try checkRange(true)
+        try capture(window, frame, "wide")
+        try resize(size)
+        try once { try press(4) }
+        try require(try node(2, 44).value == "93" && shown("$13,263"), "range undo")
+        try once { try press(4) }
+        try require(value() == "328" && shown("$13,231"), "edit undo")
+        print("toolbar · private Paste, AX selection, inspector via toolbar/⌥⌘I/View/AX, gridlines and undo")
         try settle([.paste("511")])
         try require(!undo.refusesFirstResponder, "toolbar refuses keyboard focus")
         print("toolbar · full keyboard access", NSApp.isFullKeyboardAccessEnabled,
@@ -170,6 +316,15 @@ enum ToolbarCheck {
         }
         let heldUndo = history.items[undoIndex]
         try settle([.insertText("67")])
+        let draft = frame.textInput
+        try click(12)
+        try once { try key("i") }
+        try require(frame.textInput?.text == "67" && !shown("Inspector") && value() == "511", "lost draft")
+        try once { try menu("^11") }
+        try require(try node(12).checked == false, "draft reset gridlines")
+        try click(12)
+        try require(frame.textInput == draft && window.firstResponder === view, "draft focus or selection")
+        try capture(window, frame, "draft")
         try require(try button(4) === undo && undo.accessibilityIdentifier() == "^10", "draft slot")
         try enabled(7, "Save", false)
         for stale in [heldOverflow, heldUndo] {
@@ -247,7 +402,7 @@ enum ToolbarCheck {
         try once { try menu("^8") }
         try require(try request(7) == .readFile(path: DemoFile.name), "File Reopen")
         try settle([.reply(id: 7, .bytes(snapshot))])
-        try require(value() == "511" && shown("Safe to close"), "File Reopen did not replace cells")
+        try require(value() == "511" && shown("All changes saved"), "File Reopen did not replace cells")
         print("toolbar · ⌘R, toolbar Recheck, toolbar Save and File Reopen")
 
         let defaults = toolbar.itemIdentifiers
@@ -274,39 +429,7 @@ enum ToolbarCheck {
         try require(value() == "511", "restored toolbar Undo")
         try once { try press(5) }
         try require(value() == "42", "customized Redo")
-        guard let viewMenu = main.items[3].submenu else { throw SaveCheck.Failure("no View") }
-        guard let toggle = viewMenu.items.first(where: { $0.action == #selector(NSWindow.toggleToolbarShown(_:)) }),
-              let customize = viewMenu.items.first(where: { $0.action == #selector(NSWindow.runToolbarCustomizationPalette(_:)) }),
-              let i = frame.windowIndex else { throw SaveCheck.Failure("View toolbar commands") }
-        let sizer = WindowSizer()
-        window.delegate = sizer
-        let minimum = frame.surfaces[i].minSize
-        sizer.apply(minimum, to: window)
-        let proposed = sizer.windowWillResize(window, to: NSSize(width: 100, height: 100))
-        window.setFrame(NSRect(origin: window.frame.origin, size: proposed), display: false)
-        try settle()
-        func dimensions(_ name: String) throws {
-            print(name, "frame", window.frame.size, "view", view.bounds.size, "min", window.minSize,
-                  window.contentMinSize, "app", frame.size)
-            try require(frame.size == minimum &&
-                        view.bounds.size == NSSize(width: CGFloat(frame.size.w), height: CGFloat(frame.size.h)),
-                        "invalid content size")
-        }
-        try dimensions("minimum")
-        for hidden in [true, false, true, false] {
-            viewMenu.update()
-            try require(toggle.isEnabled && customize.isEnabled, "View toolbar commands")
-            viewMenu.performActionForItem(at: viewMenu.index(of: toggle))
-            try settle()
-            sizer.apply(minimum, to: window)
-            try settle()
-            try require(toolbar.isVisible != hidden && window.firstResponder === view, "toolbar visibility or focus")
-            try dimensions(hidden ? "hidden" : "shown")
-        }
         toolbar.itemIdentifiers = defaults
-        window.delegate = nil
-        window.contentMinSize = .zero
-        window.setContentSize(NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
         try settle()
         try require(toolbar.isVisible && toolbar.itemIdentifiers == defaults, "restore toolbar")
         try require(frame.ax.allSatisfy { !["Undo", "Redo", "Save", "Reopen", "Bakery sales"].contains($0.label) } &&
@@ -330,6 +453,8 @@ enum ToolbarCheck {
         try require(value() == "511", "label-only undo")
         try once { try key("Z") }
         toolbar.displayMode = .iconAndLabel
+        window.delegate = nil
+        window.contentMinSize = .zero
         // Deliberately omit the live minimum-size delegate to force overflow.
         window.setContentSize(NSSize(width: 230, height: CGFloat(size.h)))
         try settle()

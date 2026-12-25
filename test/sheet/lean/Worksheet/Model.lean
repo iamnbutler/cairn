@@ -43,6 +43,8 @@ def redoRef : ControlRef := ⟨5, 0⟩
 
 def saveRef : ControlRef := ⟨7, 0⟩
 def reopenRef : ControlRef := ⟨8, 0⟩
+def inspectorRef : ControlRef := ⟨11, 0⟩
+def gridlinesRef : ControlRef := ⟨12, 0⟩
 
 -- A logical name. Only the demo host chooses the containing directory.
 def fileName := "bakery.sheet"
@@ -75,6 +77,9 @@ structure Model where
   /-- The last read or successful write agrees with source. A failed read
   revokes permission without forgetting which bytes would restore it. -/
   verified : Bool := false
+  /-- Window presentation survives reads and history, outside the saved worksheet. -/
+  inspector : Bool := true
+  gridlines : Bool := true
 deriving BEq, Repr
 
 /-- Select all for replacement on the next keystroke. -/
@@ -141,7 +146,8 @@ def finishRead (s : Model) (r : Reply) : Model :=
     | none => { t with fileNotice := .invalid }
     | some w =>
       if replaceable s then
-        { book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
+        { inspector := s.inspector, gridlines := s.gridlines
+          book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
           source := .stored bytes, verified := true, nextReq := s.nextReq }
       else
         let same := s.source == .stored bytes
