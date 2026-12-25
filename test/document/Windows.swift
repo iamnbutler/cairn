@@ -207,6 +207,7 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
         try operations(a, b)
         try adverse(a, b)
         try failedOpen(a, b)
+        try declinedBinding()
         barriers()
         quit(a, b)
         cleanQuit()
@@ -599,6 +600,25 @@ private extension Windows {
         until("stale clean votes stranded Quit") { h.finished }
         require(a.committed && b.committed, "partial clean Quit")
         print("windows: fresh votes after hover, clock wake and accepted sheets")
+    }
+
+    static func declinedBinding() throws {
+        let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Repair.test")
+        try Data("reject after accept".utf8).write(to: url)
+        let recent = panels.recentURLs
+        var replies: [DocumentOutcome] = []
+        host.spawn(.open(url)) { replies.append($0) }
+        until("release of advanced opening lease stranded child") { !replies.isEmpty }
+        require(replies == [.failed(.unaccepted)] && panels.recentURLs == recent && host.documents.count == 2,
+                "rejected binding installed or became recent")
+        try Data("repaired".utf8).write(to: url)
+        host.spawn(.open(url)) { replies.append($0) }
+        until("repair never completed") { replies.count == 2 }
+        let d = host.main!
+        require(replies.last == .spawned(d.id) && d.window.representedURL == url && d.text == "repaired" &&
+                panels.recentURLs == recent + [url], "opening reservation leaked")
+        d.window.performClose(nil)
+        until("repaired close") { d.committed }
     }
 
     static func barriers() {

@@ -162,11 +162,21 @@ import CairnRender
     private func run(_ request: DocumentRequest, destination: URL? = nil) {
         app?.files.run(request, destination: destination) { [weak self] receipt in
             guard let self, !self.closed else { return }
-            if let url = receipt.accepted, case .advanced(let l) = receipt.outcome {
-                self.candidates[l] = url
-            }
-            if case .release(let l) = request.command, case .released = receipt.outcome {
-                self.candidates[l] = nil
+            if case let .file(_, old) = request.key.target {
+                // Validation can reread, accept or recheck a file and
+                // still elect to release it before installing any window.
+                switch receipt.outcome {
+                case .advanced(let next):
+                    let previous = self.candidates.removeValue(forKey: old)
+                    self.candidates[next] = receipt.accepted ?? previous
+                    if self.opening == old { self.opening = next }
+                case .observed(let observation):
+                    self.candidates[old] = nil
+                    if self.opening == old { self.opening = observation.lease }
+                case .released:
+                    self.candidates[old] = nil
+                default: break
+                }
             }
             self.reply(request, receipt.outcome)
             if case .release(let l) = request.command, self.opening == l {

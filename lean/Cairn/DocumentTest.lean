@@ -291,7 +291,10 @@ def receiveReply (s : Model) (k : Document.Key) (o : Outcome) : Model :=
     | none => enqueue (fail t) (.release obs.lease)
   | .file .accept _, .advanced l =>
     match t.job with
-    | none => { t with binding := some l }
+    | none =>
+      -- Simulate late validation after accept rotates the opening lease.
+      if t.field.textString == "reject after accept" then enqueue t (.release l)
+      else { t with binding := some l }
     | some job =>
       if job.closing.any (fun a => t.active != some a) then enqueue (fail t) (.release l)
       else enqueue t (.write l job.bytes)

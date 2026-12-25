@@ -113,6 +113,7 @@ session. Lean must eventually decide its bootstrap observation.
   **returned** generation as the binding. Only then does the host install
   the window, report `spawned` and add the observed URL to recents.
 - Reject invalid bytes by requesting `release` of the exact observation.
+  Use the current generation if reread, accept or recheck has rotated it.
   Release before installation rejects Open. The hidden session receives
   the receipt before retirement and the origin receives `failed(.unaccepted)`.
   A failed initial accept still needs cleanup. Do not offer interactive
