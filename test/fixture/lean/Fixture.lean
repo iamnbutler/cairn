@@ -728,7 +728,7 @@ def likesRow (s : State) (ui : UI) : Node :=
         let label := s!"{if liked then "♥" else "♡"} {s.likes.countOf k}"
         .box { padding := ⟨3, 8, 3, 8⟩, radius := 4, border := ring ui (likeRef k) (some ⟨1, line⟩),
                background := some (if liked then ⟨255, 228, 236, 255⟩ else white) }
-          (some { ref := likeRef k, label := s!"Like post {k}", checked := some liked })
+          (some { ref := likeRef k, role := .checkbox, label := s!"Like post {k}", checked := some liked })
           [.text { font := { size := 13 },
                    color := if s.likes.busy k then muted else ink } label]) ++
        [.box { width := .fill } none [], button ui refreshRef "Refresh"])] ++
