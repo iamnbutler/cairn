@@ -1,6 +1,7 @@
 import Sheet
 import Checks.Codec
 import Checks.Desktop
+import Checks.Formula
 import Checks.Save
 
 /-! App-facing examples and a reference calculation, run by `lake build`. -/

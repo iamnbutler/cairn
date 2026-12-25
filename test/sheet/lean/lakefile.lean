@@ -9,7 +9,7 @@ require cairn from "../../../lean"
 
 @[default_target]
 lean_lib Sheet where
-  roots := #[`Sheet, `Sheet.Codec]
+  roots := #[`Sheet, `Sheet.Codec, `Sheet.Formula]
   defaultFacets := #[LeanLib.staticFacet]
 
 @[default_target]
