@@ -95,6 +95,7 @@ struct cairn_session {
     cairn_exports app;
     cairn_obj *state;
     cairn_status status;
+    uint64_t document;  // zero uses the original session protocol
     uint8_t frame_version;  // pinned on the first read
 };
 
@@ -118,6 +119,27 @@ cairn_status cairn_session_open(uint32_t abi, const cairn_exports *app, uint8_t 
     return CAIRN_OK;
 }
 
+cairn_status cairn_document_session_open(uint32_t abi, const cairn_exports *app, uint8_t exit_on_panic,
+    uint32_t w, uint32_t h, uint32_t scale, uint64_t incarnation, cairn_session **out) {
+    if (!incarnation) {
+        if (out) *out = NULL;
+        return CAIRN_INVALID;
+    }
+    cairn_status result = cairn_session_open(abi, app, exit_on_panic, w, h, scale, out);
+    if (result == CAIRN_OK) (*out)->document = incarnation;
+    return result;
+}
+
+// Common envelope. The profile and incarnation are fixed before any application code
+// can see a batch. The Lean decoder and synchronous frame reader validate the bodies.
+static bool document_header(const uint8_t *p, size_t n, const char *magic, uint64_t session) {
+    if (n < 16 || n > CAIRN_DOCUMENT_MAX_BYTES || memcmp(p, magic, 4) ||
+        p[4] != CAIRN_DOCUMENT_VERSION || p[5] || p[6] || p[7]) return false;
+    for (int i = 0; i < 8; i++)
+        if (p[8+i] != (uint8_t)(session >> (8*i))) return false;
+    return true;
+}
+
 static cairn_status check(cairn_session *s) {
     if (!s) return CAIRN_INVALID;
     if (!pthread_equal(s->owner, pthread_self())) return CAIRN_WRONG_THREAD;
@@ -129,7 +151,11 @@ cairn_status cairn_session_step(cairn_session *s, const uint8_t *events, size_t 
     if (status != CAIRN_OK) return status;
     if (!events || lean_alloc_sarray_would_overflow(1, size)) return CAIRN_INVALID;
     static const uint8_t header[] = {'C','A','E','V', 2,0,0,0};
-    if (size < 12 || memcmp(events, header, sizeof header)) return CAIRN_BAD_EVENTS;
+    if (s->document) {
+        if (size < 20 || !document_header(events, size, "CADE", s->document) ||
+            events[18] || events[19] || events[16] + 256 * events[17] > CAIRN_DOCUMENT_MAX_EVENTS)
+            return CAIRN_BAD_EVENTS;
+    } else if (size < 12 || memcmp(events, header, sizeof header)) return CAIRN_BAD_EVENTS;
     s->status = CAIRN_BUSY;
     // Both arguments are consumed. Keeping a second state reference forces copies.
     s->state = s->app.step(s->app.context, s->state, cairn_bytes_new(events, size));
@@ -148,8 +174,11 @@ cairn_status cairn_session_frame(cairn_session *s, cairn_frame_reader read, void
     if (frame) {
         const uint8_t *bytes = cairn_bytes_data(frame);
         size_t size = cairn_bytes_size(frame);
-        // Header, three list headers and wake. The reader validates the body.
-        if (size >= 44 && !memcmp(bytes, "CAFR", 4) && !bytes[5] && !bytes[7] &&
+        if (s->document) {
+            // Envelope, title, edited, binding, vote, request count and CAFR.
+            if (size >= 71 && document_header(bytes, size, "CADF", s->document))
+                ok = read(context, bytes, size);
+        } else if (size >= 44 && !memcmp(bytes, "CAFR", 4) && !bytes[5] && !bytes[7] &&
             ((bytes[4] == 13 && !bytes[6]) ||
              (bytes[4] == 14 && bytes[6] >= 1 && bytes[6] <= 3)) &&
             (!s->frame_version || bytes[4] == s->frame_version)) {

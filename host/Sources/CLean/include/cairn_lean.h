@@ -40,9 +40,18 @@ typedef enum {
 // failure *out is NULL. Use and close on this same thread (64 MiB stack).
 cairn_status cairn_session_open(uint32_t abi, const cairn_exports *app, uint8_t exit_on_panic,
                                 uint32_t w, uint32_t h, uint32_t scale_percent, cairn_session **out);
-// One CAEV v2 batch. Input borrowed until return, copied before calling Lean.
+// Explicit byte profile, same exports and lifetime. Pin a fresh nonzero incarnation.
+// First step must bootstrap with a clock before the first frame. See docs/documents.md.
+#define CAIRN_DOCUMENT_VERSION 1
+#define CAIRN_DOCUMENT_MAX_EVENTS 4096
+#define CAIRN_DOCUMENT_MAX_BYTES 16777216
+cairn_status cairn_document_session_open(uint32_t abi, const cairn_exports *app, uint8_t exit_on_panic,
+    uint32_t w, uint32_t h, uint32_t scale_percent, uint64_t incarnation, cairn_session **out);
+// One CAEV v2 batch (document sessions require CADE v1 instead).
+// Input borrowed until return, copied before calling Lean.
 cairn_status cairn_session_step(cairn_session *session, const uint8_t *events, size_t size);
-// CAFR v13 or v14 (guarded) bytes are valid only inside read. Return false on decode failure.
+// CAFR v13 or v14 (guarded), or CADF v1 only in document mode. Bytes are valid
+// only inside read. Return false on decode failure.
 // A bad frame faults this session. Read effects once per step, never per read.
 typedef bool (*cairn_frame_reader)(void *context, const uint8_t *bytes, size_t size);
 cairn_status cairn_session_frame(cairn_session *session, cairn_frame_reader read, void *context);
