@@ -12,18 +12,22 @@ private final class CopyCore: AppCore, @unchecked Sendable {
     var effects: [Effect] = []
     var result: String?
     var fail = false
+    var guarded = false
+    var cut: String?
     init(_ result: String?) { self.result = result }
     func start(size: Size, scalePercent: UInt32) {}
     func step(_ batch: [Event]) {
         events += batch
         effects = batch.compactMap { e in
             guard e == .copy || e == .cut, let result else { return nil }
-            return .setClipboard(result)
+            return .setClipboard(e == .cut ? cut ?? result : result)
         }
     }
     func frame() throws -> Frame {
         if fail && !events.isEmpty { throw SessionFailure.frame }
-        return Frame(size: Size(w: 200, h: 90), draws: [], effects: effects)
+        var frame = Frame(size: Size(w: 200, h: 90), draws: [], effects: effects)
+        if guarded { frame.closeDecision = .accept }
+        return frame
     }
 }
 
@@ -153,5 +157,66 @@ extension ClipboardTests {
         v.engine.start()
         try await settle(v)
         #expect(second.string(forType: .string) == "other")
+    }
+}
+
+extension ClipboardTests {
+    @Test func separateNativeBoards() async throws {
+        let first = privateBoard(), second = privateBoard()
+        let core = CopyCore("Q")
+        core.cut = "P"
+        let v = make(core, first)
+        defer { v.shutDown(); first.releaseGlobally(); second.releaseGlobally() }
+        v.cut(nil)
+        v.pasteboard = second
+        v.copy(nil)
+        v.engine.start()
+        #expect(v.engine.wait(through: v.engine.lastSeq) != nil)
+        v.applyLatestFrame()
+        #expect(first.string(forType: .string) == "P")
+        #expect(second.string(forType: .string) == "Q")
+    }
+
+    @Test func restartAdmitsFreshNativeInput() async throws {
+        let board = privateBoard()
+        let core = CopyCore("new")
+        let v = make(core, board)
+        defer { v.shutDown(); board.releaseGlobally() }
+        v.copy(nil)
+        v.paste(nil)
+        _ = v.engine.restart(size: Size(w: 200, h: 90), scalePercent: 100)
+        v.copy(nil)
+        v.paste(nil)
+        v.engine.send([.pointerExit])
+        v.engine.start()
+        try await settle(v)
+        #expect(core.events == [.copy, .copy, .paste("new"), .pointerExit])
+    }
+
+    @Test func committedAndAbandonedProducers() async throws {
+        for guarded in [false, true] {
+            let board = privateBoard()
+            board.setString("old", forType: .string)
+            let a = CopyCore("stale"), b = CopyCore(nil)
+            a.guarded = guarded
+            var x: HostView? = make(a, board)
+            let y = make(b, board)
+            defer { y.shutDown(); board.releaseGlobally() }
+            let engine = x!.engine
+            engine.start()
+            #expect(engine.wait(through: 0) != nil)
+            x?.copy(nil)
+            y.paste(nil)
+            if guarded {
+                #expect(!engine.shouldClose(.window))
+                #expect(engine.waitUntilStopped())
+                x?.shutDown()
+            }
+            x = nil
+            y.engine.start()
+            try await settle(y)
+            #expect(b.events == [.paste("old")])
+            #expect(engine.waitUntilStopped())
+        }
     }
 }

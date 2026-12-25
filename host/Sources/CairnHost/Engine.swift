@@ -37,7 +37,7 @@ public final class Engine: @unchecked Sendable {
     private var latestPublished: Published?
     /// Startup and wake steps can replace the frame without accepting a new sequence.
     private var advancingClock = false
-    private var effects: [Effect] = []
+    private var effects: [(Effect, ClipboardCopy?)] = []
     private var copies: [UInt64: ClipboardCopy] = [:]
     private var blocked: Set<UInt64> = []
     private var unpresented: [(version: Int, time: Double)] = []
@@ -331,10 +331,10 @@ public final class Engine: @unchecked Sendable {
     public func takeEffects() -> [Effect] {
         let (effects, copies) = takeDelivery()
         for copy in copies { DispatchQueue.main.async { copy.finish() } }
-        return effects
+        return effects.map { $0.0 }
     }
 
-    func takeDelivery() -> ([Effect], [ClipboardCopy]) {
+    func takeDelivery() -> ([(Effect, ClipboardCopy?)], [ClipboardCopy]) {
         cond.lock()
         defer { cond.unlock() }
         let e = effects
@@ -528,7 +528,7 @@ public final class Engine: @unchecked Sendable {
             let restart = restarts.first
             if restart != nil { scheduleWake(nil) }
             let batch: [Pending]
-            if let end = queue.firstIndex(where: { blocked.contains($0.seq) }), restarts.isEmpty {
+            if restarts.count <= 1, let end = clipboardBoundary {
                 batch = Array(queue[..<end])
                 queue.removeFirst(end)
             } else if restarts.count > 1 {
@@ -611,17 +611,19 @@ public final class Engine: @unchecked Sendable {
         advancingClock = document == nil && latestPublished == nil && sendsClock && !clockHeld
         vote = document?.vote
         latestPublished = p
+        let copy = copies.first { through < $0.key && $0.key <= throughSeq }?.value
         through = throughSeq
         // A guarded live quit must never land in the cross-frame UI effect pool.
         // Even its own frame doesn't cover the barrier it creates here.
-        if frame.closeDecision != nil && !recordQuit && frame.effects.contains(.quit) {
-            requestClose(.application)
-            effects += frame.effects.filter { $0 != .quit }
-        } else {
-            effects += frame.effects
-        }
-        if !restarts.isEmpty {
-            effects.removeAll { if case .setClipboard = $0 { true } else { false } }
+        let guarded = frame.closeDecision != nil && !recordQuit
+        for effect in frame.effects {
+            if guarded && effect == .quit {
+                requestClose(.application)
+            } else if case .setClipboard = effect, !restarts.isEmpty {
+                continue
+            } else {
+                effects.append((effect, copy))
+            }
         }
         let committed = frame.closeDecision.flatMap(resolveClose)
         if committed == nil { scheduleWake(clockHeld ? nil : frame.wake) }
@@ -682,7 +684,7 @@ extension Engine {
             if remaining.isEmpty { waitForInput() }
             guard phase == .running else { cond.unlock(); return }
             if remaining.isEmpty {
-                let end = queue.firstIndex { blocked.contains($0.seq) } ?? queue.endIndex
+                let end = clipboardBoundary ?? queue.endIndex
                 remaining = queue[..<end]
                 queue.removeFirst(end)
             }
@@ -756,12 +758,24 @@ extension Engine {
 }
 
 extension Engine {
+    // A native writer steps alone. Its zero or more clipboard effects
+    // belong to its captured board, even if the view has since switched.
+    // A pending restart runs before the first post-restart reservation.
+    private var clipboardBoundary: Int? {
+        guard !copies.isEmpty || !blocked.isEmpty else { return nil }
+        for (i, input) in queue.enumerated() {
+            if blocked.contains(input.seq) { return i }
+            if copies[input.seq] != nil { return i == 0 && restarts.isEmpty ? 1 : i }
+        }
+        return nil
+    }
+
     /// A reserved event owns its sequence immediately. No drain (including
     /// a close barrier) can pass its unfilled slot.
     func reserve(_ event: Event, copy: ClipboardCopy?, blocked wait: Bool) -> UInt64? {
         cond.lock()
         defer { cond.unlock() }
-        guard accepting, restarts.isEmpty else { return nil }
+        guard accepting else { return nil }
         let seq = enqueueLocked([event], time: hostNow(), fromWorld: false, entry: false)
         if wait { blocked.insert(seq) }
         copies[seq] = copy
@@ -790,6 +804,6 @@ extension Engine {
         blocked.removeAll()
         for copy in copies.values { DispatchQueue.main.async { copy.finish() } }
         copies.removeAll()
-        effects.removeAll { if case .setClipboard = $0 { true } else { false } }
+        effects.removeAll { if case .setClipboard = $0.0 { true } else { false } }
     }
 }

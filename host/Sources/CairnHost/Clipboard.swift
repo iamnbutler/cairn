@@ -7,18 +7,19 @@ import CairnFrame
 @MainActor
 final class ClipboardCopy {
     private static var tail: [NSPasteboard.Name: ClipboardCopy] = [:]
-    let name: NSPasteboard.Name
+    let board: NSPasteboard
+    private var name: NSPasteboard.Name { board.name }
     private var after: [() -> Void] = []
     private var waiting = false
     private var finished = false
 
-    private init(_ name: NSPasteboard.Name) { self.name = name }
+    private init(_ board: NSPasteboard) { self.board = board }
 
     static func send(_ event: Event, from view: HostView) {
         let board = view.pasteboard
         let previous = tail[board.name]
         let engine = view.engine
-        let ticket = ClipboardCopy(board.name)
+        let ticket = ClipboardCopy(board)
         guard let seq = engine.reserve(event, copy: ticket, blocked: previous != nil) else { return }
         tail[board.name] = ticket
         view.textShadow.taint(seq: seq)

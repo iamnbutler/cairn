@@ -368,18 +368,18 @@ public final class HostView: NSView {
     func applyPendingEffects() {
         guard !isShutDown else { return }
         let (effects, copies) = engine.takeDelivery()
-        for effect in effects { run(effect, copies: copies) }
+        for (effect, copy) in effects { run(effect, copy: copy) }
         for copy in copies { copy.finish() }
     }
 
-    private func run(_ effect: Effect, copies: [ClipboardCopy]) {
+    private func run(_ effect: Effect, copy: ClipboardCopy?) {
         if effectHook?(effect) == true { return }
         switch effect {
         case .setClipboard(let s):
-            // A changed destination must never inherit a delayed copy.
-            guard !isShutDown, copies.allSatisfy({ $0.name == pasteboard.name }) else { return }
-            pasteboard.clearContents()
-            pasteboard.setString(s, forType: .string)
+            guard !isShutDown else { return }
+            let board = copy?.board ?? pasteboard
+            board.clearContents()
+            board.setString(s, forType: .string)
         case .beep:
             NSSound.beep()
         case .focus:
