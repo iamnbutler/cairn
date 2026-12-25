@@ -65,7 +65,7 @@ def shortcutMatches (items : List MenuItem) (sc : Shortcut) : List (ControlRef �
 /-- Optional menu-key interpretation at the batch boundary. Resolve after every
 earlier event, against a uniquely addressed bar. Clicks already name their ref.
 Window keys and all other ordinary input retain their original semantics. -/
-def stepWithMenuKeys (app : App S) (cfg : Config) (s : State S) (e : Event) :
+def withMenuKeys (run : State S → Event → State S × List Effect) (s : State S) (e : Event) :
     State S × List Effect :=
   match e with
   | .surface p (.key k mods) =>
@@ -73,25 +73,29 @@ def stepWithMenuKeys (app : App S) (cfg : Config) (s : State S) (e : Event) :
     | [.bar _ items] =>
       match shortcutMatches items ⟨k, mods⟩ with
       | [(r, true)] =>
-        if (MenuItem.refs items).count r == 1 then step app cfg s (.menuSelect p r) else (s, [])
+        if (MenuItem.refs items).count r == 1 then run s (.menuSelect p r) else (s, [])
       | _ => (s, [])
-    | [.window ..] => step app cfg s e
+    | [.window ..] => run s e
     | _ => (s, [])
-  | _ => step app cfg s e
+  | _ => run s e
+
+def stepWithMenuKeys (app : App S) (cfg : Config) (s : State S) (e : Event) :
+    State S × List Effect :=
+  withMenuKeys (step app cfg) s e
 
 theorem menu_key_selects (app : App S) (cfg : Config) (s : State S)
     (p : ClaimId) (items : List MenuItem) (sc : Shortcut) (r : ControlRef)
     (bar : s.surfaces.filter (·.place == p) = [.bar p items])
     (unique : shortcutMatches items sc = [(r, true)]) (once : (MenuItem.refs items).count r = 1) :
     stepWithMenuKeys app cfg s (.surface p (.key sc.key sc.mods)) = step app cfg s (.menuSelect p r) := by
-  simp only [stepWithMenuKeys, bar, unique, once, BEq.rfl, ↓reduceIte]
+  simp only [stepWithMenuKeys, withMenuKeys, bar, unique, once, BEq.rfl, ↓reduceIte]
 
 theorem menu_key_unavailable (app : App S) (cfg : Config) (s : State S)
     (p : ClaimId) (items : List MenuItem) (sc : Shortcut)
     (bar : s.surfaces.filter (·.place == p) = [.bar p items])
     (missing : shortcutMatches items sc = [] ∨ ∃ r, shortcutMatches items sc = [(r, false)]) :
     stepWithMenuKeys app cfg s (.surface p (.key sc.key sc.mods)) = (s, []) := by
-  rcases missing with h | ⟨_, h⟩ <;> simp only [stepWithMenuKeys, bar, h]
+  rcases missing with h | ⟨_, h⟩ <;> simp only [stepWithMenuKeys, withMenuKeys, bar, h]
 
 /-- Pair with NativeToolbar.queuedShortcuts. The fold, effect collection and
 end-of-batch frame events are the same as for stepBytes. -/

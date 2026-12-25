@@ -755,7 +755,7 @@ theorem step_ctx (app : App S) (cfg : Config) (s : State S) (e : Event) :
     (step app cfg s e).1.app = c.app ∧
       ∃ subs next, (step app cfg s e).1.world = { c.world with subs, nextSub := next } := by
   refine ⟨step_app app cfg s e, ?_⟩
-  unfold step
+  unfold step finishDelivery
   generalize route cfg.metrics s e = r
   obtain ⟨s1, acts⟩ := r
   dsimp only

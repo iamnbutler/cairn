@@ -905,13 +905,9 @@ def act (app : App S) (c : Ctx S) (acts : List Action) : Ctx S :=
   let (w, kept) := c.world.absorb es
   { app := st, world := w, effs := c.effs ++ kept, delivered := true }
 
-/-- One event. -/
-def step (app : App S) (cfg : Config) (s : State S) (e : Event) : State S × List Effect :=
-  let (s1, acts) := route cfg.metrics s e
-  let c0 := admit app s e
-  if acts.isEmpty && !c0.delivered && UI.same s1.ui s.ui then ({ s1 with world := c0.world }, c0.effs)
-  else
-  let c := act app c0 acts
+/-- The slow path after a delivery, shared with opt-in document messages. -/
+def finishDelivery (app : App S) (cfg : Config) (s1 : State S) (c : Ctx S) :
+    State S × List Effect :=
   let (subs, cmds, next) :=
     if c.delivered then diffSubs c.world.subs (app.subscriptions c.app) c.world.nextSub
     else (c.world.subs, [], c.world.nextSub)
@@ -921,6 +917,15 @@ def step (app : App S) (cfg : Config) (s : State S) (e : Event) : State S × Lis
   ({ s1 with app := c.app, ui, laid, capture := s1.capture.repair laid ui.pressed,
              world := { c.world with subs, nextSub := next },
              subCmds := s1.subCmds ++ cmds.toArray, surfaces }, c.effs)
+
+/-- One event. -/
+def step (app : App S) (cfg : Config) (s : State S) (e : Event) : State S × List Effect :=
+  let (s1, acts) := route cfg.metrics s e
+  let c0 := admit app s e
+  if acts.isEmpty && !c0.delivered && UI.same s1.ui s.ui then ({ s1 with world := c0.world }, c0.effs)
+  else
+  let c := act app c0 acts
+  finishDelivery app cfg s1 c
 
 /-- What `steps` runs after a batch's events: two frame events, so that what an appear move's
 own delivery brings into view is heard in the same batch (docs/runtime.md, "Appear"). -/

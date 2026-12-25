@@ -71,7 +71,7 @@ box on screen and lies within `[0, max 0 (content − viewport)]` of it. -/
 theorem step_clamped (app : App S) (cfg : Config) (s : State S) (e : Event)
     (h : Clamped s.laid s.ui) :
     Clamped (step app cfg s e).1.laid (step app cfg s e).1.ui := by
-  unfold step
+  unfold step finishDelivery
   split
   · rename_i heq
     dsimp only
@@ -112,7 +112,7 @@ theorem step_scroll (app : App S) (cfg : Config) (s : State S) (p : Point) (dx d
     (step app cfg s (.scroll p dx dy)).1.world = s.world ∧
     (step app cfg s (.scroll p dx dy)).2 = [] := by
   obtain ⟨ui, hw⟩ := wheel_eq s p dx dy
-  simp only [step, route_scroll, hw, admit, List.isEmpty_nil, Bool.not_false, Bool.true_and,
+  simp only [step, finishDelivery, route_scroll, hw, admit, List.isEmpty_nil, Bool.not_false, Bool.true_and,
     act, ↓reduceIte, Bool.false_eq_true, applyFocus, requestedFocus, List.foldl_nil]
   split <;> simp
 
@@ -474,7 +474,7 @@ theorem route_seen (m : TextMetrics) (s : State S) (e : Event) (h : e ≠ .frame
 /-- A step keeps what routing made of `seen`. -/
 theorem step_seen (app : App S) (cfg : Config) (s : State S) (e : Event) :
     (step app cfg s e).1.seen = (route cfg.metrics s e).1.seen := by
-  unfold step
+  unfold step finishDelivery
   generalize route cfg.metrics s e = r
   obtain ⟨s1, acts⟩ := r
   dsimp only

@@ -221,7 +221,7 @@ theorem start_sound (app : App S) (cfg : Config) (size : Size) (scale : Nat) :
 screen, and hover and press are none or controls of it. -/
 theorem step_sound (app : App S) (cfg : Config) (s : State S) (e : Event) (h : Sound s) :
     Sound (step app cfg s e).1 := by
-  unfold step
+  unfold step finishDelivery
   split
   · rename_i heq
     dsimp only
@@ -525,7 +525,7 @@ theorem step_app (app : App S) (cfg : Config) (s : State S) (e : Event) :
     (step app cfg s e).1.app = (act app (admit app s e) (route cfg.metrics s e).2).app := by
   have hl := (route_laid cfg.metrics s e).2
   have hu := admit_untouched app s e
-  unfold step
+  unfold step finishDelivery
   generalize route cfg.metrics s e = r at hl ⊢
   obtain ⟨s1, acts⟩ := r
   dsimp only at hl ⊢
@@ -721,7 +721,7 @@ theorem step_down_pressed (app : App S) (cfg : Config) (s : State S) (t : Target
       (route cfg.metrics s (.pointerDown p .primary clicks mods)).1.clicks = clicks := by
     simp [route, hhit, hf, hb, withPointer]
   revert hpres
-  unfold step
+  unfold step finishDelivery
   split
   rename_i s1 acts heq
   rw [heq] at hr
@@ -763,7 +763,7 @@ theorem down_stationary (app : App S) (cfg : Config) (s : State S) (p : Point)
     cases r with
     | none => rfl
     | some r => exact rest _
-  unfold step
+  unfold step finishDelivery
   split
   rename_i s1 acts heq
   rw [heq] at hr
@@ -1118,7 +1118,7 @@ theorem step_open_quiet (app : App S) (cfg : Config) (s : State S) (e : Event) {
   have ha : admit app s e = { app := s.app, world := s.world } := by
     cases e <;> simp_all [Event.isWorld, admit]
   have hl := (route_laid cfg.metrics s e).2
-  unfold step
+  unfold step finishDelivery
   rcases hrt : route cfg.metrics s e with ⟨s1, acts⟩
   rw [hrt] at hq hl
   simp only at hq hl
@@ -1205,7 +1205,7 @@ theorem step_surfaces (app : App S) (cfg : Config) (s : State S) (e : Event)
   have hr := route_surfaces cfg.metrics s e
   have ha := (route_laid cfg.metrics s e).2
   have hk := admit_kept app s e
-  unfold step
+  unfold step finishDelivery
   rcases hrt : route cfg.metrics s e with ⟨s1, acts⟩
   rw [hrt] at hr ha
   generalize admit app s e = c0 at hk
