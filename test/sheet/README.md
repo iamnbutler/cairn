@@ -150,11 +150,18 @@ wins. The chart excludes active table headers, including numeric ones,
 from the plot and scale. With a text corner, text headings and numeric body
 data, a first column of consecutive four-digit periods instead labels the
 remaining series. When those periods run across the top of a range
-outside a table, a new chart starts on a measured row instead. Periods require
-at least two unpadded literal values stepping by one in either direction.
+outside a table, a new chart starts on a measured row instead.
+
+The suggestion requires at least two literal years from 1900 through 2100
+in General or Integer format, stepping by one in either direction.
+Currency, Percent or Decimal on the prospective years indicates amounts.
+Formatting the body as Currency leaves the year suggestion intact.
 Gaps, repeats, formulas and zero-padded codes fall back to ordinary data.
-The rule only suggests defaults. Editing cells does not reselect the
-series or reapply a header you switched off. Use the series button to cycle, the direction button to switch rows
+Turn **Header row** on for gapped years across the top of a table, or off
+if two consecutive years are actually amounts to include in the sums.
+Editing cells does not reselect the series or reset the header.
+
+Use the series button to cycle, the direction button to switch rows
 and columns and the type button to switch bars and dots. The first column
 (or first row) supplies text labels when available. Coordinates identify
 other points. When no text categories are available the heading is **Cell**.

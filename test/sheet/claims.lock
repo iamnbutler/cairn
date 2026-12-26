@@ -45,12 +45,12 @@
 43	move	active	893ac2c5d23c71a5	Resize a column
 44	move	active	ec69124bab1bca1e	Freeze or unfreeze the first row
 45	move	active	426b64854ddd3b49	Adjust the focused column
-46	move	active	011d8fdd9c58187f	Insert Table
-47	move	active	eefa6d94a361920e	Insert Chart
+46	move	active	95028a6f0be9d9d0	Insert Table
+47	move	active	d6542e3b6a8cbbc0	Insert Chart
 48	move	active	19dd6c6debb081a1	Format
 49	move	active	203ea72200727363	Browse the inspector
 50	move	active	79e3d707da9a85c5	Style the selected range
-51	move	active	9f63c82bc8531770	Edit or remove an object
+51	move	active	f3bd3d67e4b47f1e	Edit or remove an object
 52	move	active	877ac8ada2a6d5bd	Select object source
 53	move	active	5dcc0c434e47bb5f	Name a table
 54	move	active	beb70ea1e7dad42f	Edit table name

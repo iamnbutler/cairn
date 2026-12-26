@@ -51,13 +51,16 @@ def tableHeading (s : Model) (p : Pos) : Bool :=
 def plotted (s : Model) (p : Pos) : Option Rat :=
   if tableHeading s p then none else numericValue s p
 
-/-- Only a literal, unpadded four-digit number can act as a period.
-A formula that happens to evaluate to one stays an ordinary measurement. -/
+/-- Only an unpadded literal year with neutral number formatting can
+suggest an axis. A formula or an explicit amount format stays a measure. -/
 def period? (s : Model) (p : Pos) : Option Nat := do
   let cell := s.page.get p
   let text := cell.source
   guard (!cell.legacyLabel && text.length == 4 && !text.startsWith "0" && text.toSlice.all Char.isDigit)
-  text.toNat?
+  guard (cell.style.format == .general || cell.style.format == .integer)
+  let year ← text.toNat?
+  guard (1900 ≤ year && year ≤ 2100)
+  return year
 
 def consecutive (s : Model) (cells : List Pos) : Bool :=
   match cells.mapM (period? s) with

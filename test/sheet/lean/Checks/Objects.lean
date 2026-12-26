@@ -436,4 +436,45 @@ def roomyStates (w : Screen) (rows : Nat) : Bool :=
 #guard [0,1,15].all (roomyStates roomyTable)
 #guard [0,1,15].all (roomyStates roomyChart)
 
+-- An apparent period can be a measured amount. Apply real range styles
+-- before insertion and compare both defaults and the explicit header choice.
+def twoRows (a b fmt : Nat) : Screen := Id.run do
+  let source := send Save.fresh #[.paste s!"Rent\t{a}\t{b}\nFood\t300\t310"]
+  let top := send (click source ⟨16,2⟩) #[.key .right {shift := true}]
+  let styledTop := Live.style top fmt
+  let body := send (click styledTop ⟨16,10⟩) #[.key .right {shift := true}]
+  let styledBody := Live.style body 3
+  return send (click styledBody ⟨16,1⟩)
+    #[.key .right {shift := true}, .key .right {shift := true}, .key .down {shift := true}]
+
+def defaultAxis (a b fmt : Nat) (heading : Bool) : Bool := Id.run do
+  let base := twoRows a b fmt
+  let rows := add base 46
+  let changed := pick rows 51 1
+  let direct := add base 47
+  let expected := fun w (hasHeader : Bool) =>
+    if hasHeader then panelSums w "300" "310" else panelSums w (toString (a+300)) (toString (b+310))
+  return (base.app.page.get ⟨1,1⟩).style.format == .currency &&
+    expected rows heading && expected changed (!heading) && expected (pick changed 51 1) heading &&
+    firstPoint direct == some (if heading then ⟨1,0⟩ else ⟨0,1⟩) &&
+    (bars direct).length == 2 && direct.app.page.cells == base.app.page.cells &&
+    changed.app.page.cells == base.app.page.cells
+
+#guard defaultAxis 1200 1201 0 false
+#guard [2,3,4].all fun fmt => defaultAxis 2000 2001 fmt false
+#guard defaultAxis 1899 1900 0 false && defaultAxis 2100 2101 1 false
+#guard defaultAxis 1900 1901 0 true && defaultAxis 2100 2099 1 true &&
+  defaultAxis 2023 2024 0 true && defaultAxis 2023 2025 0 false
+
+def verticalAxis (fmt : Nat) : Option Pos := Id.run do
+  let source := send Save.fresh #[.paste "Year\tValue\n2000\t10\n2001\t20"]
+  let axis := send (click source ⟨16,9⟩) #[.key .down {shift := true}]
+  let styled := Live.style axis fmt
+  let area := send (click styled ⟨16,1⟩)
+    #[.key .right {shift := true}, .key .down {shift := true}, .key .down {shift := true}]
+  return firstPoint (add area 47)
+
+#guard [0,1].all (fun fmt => verticalAxis fmt == some ⟨0,1⟩) &&
+  [2,3,4].all (fun fmt => verticalAxis fmt == some ⟨0,0⟩)
+
 end Sheet.Desktop.Tests.Objects
