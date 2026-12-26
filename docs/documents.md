@@ -81,7 +81,7 @@ CairnDocumentApp.main(.init(
 ```
 
 Omit `toolbar` for an ordinary window and `contentType` for unrestricted
-panels. An optional trailing `savePanelMessage` supplies guidance in
+panels. An optional `savePanelMessage` supplies guidance in
 NSSavePanel only. It defaults to nil and has no effect on Open, destination
 authorization or the presentation adapter. The app owns type registration. Keep using `CairnApp.main` for
 a single window or a tray app. Its codec, flags, capture and debug socket
@@ -98,7 +98,7 @@ menu while a sheet may be key. A retained command from an earlier owner
 is inert, even on returning to that document. Stock Edit actions use
 the responder chain. View keeps the current window's toolbar commands.
 
-The coordinator starts a blank document unless there are launch URLs.
+The coordinator starts a blank document unless there are launch URLs or restored windows.
 The installed menu keeps a single ⌘W command. It belongs to File when present
 and Window otherwise, including a stopped owner. A retained item cannot close
 a later selection, even when switching back to the same window. With no
@@ -141,8 +141,67 @@ New and recovered documents start unbound. Save As stages a separate lease
 and retains the old window identity. Only a successful promotion followed by
 the matching binding changes the represented URL or adds the new recent item.
 All URLs come from the file adapter. Ordinary path-based file requests are
-denied in document mode. Recovery storage and automatic restoration are
-outside this host.
+denied in document mode. Private recovery requires explicit opt-in and
+a user choice for each restored window.
+
+### Private recovery
+
+`CairnDocumentApp.Config.recovery` defaults to nil. See
+[Worksheet](../test/sheet/Sources/Sheet/Recovery.swift) for the opt-in adapter.
+The document wire and C export table stay unchanged. Supply a trusted local
+directory URL, two owned-argument exports, a Main-actor choice and issue
+presentation. Offscreen callers must inject a temporary folder and test
+presenters. Call the launch delegate to run startup review.
+
+1. The [store](../host/Sources/CairnHost/DocumentRecovery.swift) creates
+   or opens a private directory in an existing trusted parent. It requires
+   a local APFS volume, owner-only mode 0700, no extended ACL and an
+   exclusive advisory lock for the process lifetime. A second instance
+   without the lock can still edit and save ordinary documents. It cannot
+   participate in recovery. Do not share the store with another writer.
+2. A registered Lean thread with a 64 MiB stack checks candidates one
+   at a time. `inspect` consumes a bounded byte array and returns a UTF-8
+   summary or empty on rejection. A choice holds the UUID, exact bytes and
+   open inode. Recheck before Restore and Discard. Keep leaves the item
+   alone. Restore supplies a fresh unbound bootstrap with the same slot.
+   An initial recovered frame must be edited, unbound and request-free.
+   A rejected open, start failure, fault or ordinary teardown cannot retire
+   the item.
+3. After each step, the owner calls `project` with a retained state and a
+   strictly increasing UInt64 within that incarnation. It copies the result
+   and releases it there. Empty means skip, one zero byte clears the slot,
+   one nonzero byte reports an error and a longer payload replaces the
+   checkpoint. The app must skip its first restored step. Each slot rejects
+   older serials even after failure or removal. Across launches the pinned
+   file and bytes identify the generation. A serial alone is insufficient.
+4. File work runs outside admission locks and off Main. The owner finishes
+   its attempt before frame publication. There is no timer or separate queue
+   of delayed writes. A blocked disk can stall the window. Input still in
+   AppKit, queued batches and an in-progress step can all be lost. There is
+   no fixed time bound. A failed projection or write sets a window subtitle.
+   The next relevant edit attempts a new projection. Idle frames do not
+   retry. After a committed close, the coordinator waits for owner shutdown
+   and slot retirement before finishing normal termination.
+
+Each slot is one UUID-named `.recovery` file. [LocalDocumentPath](local-document-files.md)
+checks ownership, regular file, link count, pinned parent, byte limit and
+exact prior bytes. Recovery additionally requires mode 0600 and no extended
+ACL. Replacement writes a private sibling, fsyncs the file, renames and
+rechecks. A post-rename failure can leave the new generation installed.
+Retain its pin and reread before another mutation. Cleanup checks the same
+identity and bytes before unlink. No temporary name is eligible for restore.
+An abrupt exit can strand a private scratch directory and its contents.
+There is no purge by age, global quota, directory fsync or guarantee against
+power loss. Writers bypassing the advisory lock can race a final comparison
+and rename or unlink. Checksums detect accidental damage and provide no
+authentication.
+
+A save and checkpoint are separate installations. A lost receipt may leave
+both the saved file and a recovery copy. There is no automatic comparison
+against a remembered path, retry of a missing reply or replay of a write.
+An outstanding operation can block close until its reply. An interrupted
+cleanup can leave extra copies even after a save or explicit discard. The
+safe fallback is another independent review on startup.
 
 ### Offscreen integration
 

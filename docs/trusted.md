@@ -280,6 +280,21 @@ AppKit windows, synthetic focus notifications and input, private file
 fixtures and panel and recent-item doubles. It tests the commit races
 without displaying panels or exercising a live system Quit.
 
+### Private document recovery
+
+The [optional recovery hooks](documents.md#private-recovery) trust the linked
+app's projection and inspection exports, ownership and copying of Lean bytes,
+the registered thread and the order of step, publication, stop and retirement.
+The host must associate an exact item with a native choice and window, enforce
+local file, permission, lock and generation checks and report failures.
+The existing APFS replacement assumptions also apply to unlink after a last
+identity and content check. A cooperative process lock cannot constrain an
+external writer. The [worksheet checks](../test/sheet/recovery.py) exercise
+real child exit and restart, delayed acknowledgements and native offscreen
+frames. They do not establish OS crash consistency, physical persistence,
+confidentiality from the same user or live panel and assistive technology
+behavior.
+
 ## Host (Swift, AppKit): `host/Sources/CairnHost`
 
 See [host.md](host.md) for how each piece works.
