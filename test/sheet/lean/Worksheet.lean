@@ -288,9 +288,11 @@ def canClear (s : Model) : Bool :=
 -- The live no-op guard compares whole books. Check its equality semantics,
 -- including every nested source, style, selection and metadata field.
 deriving instance ReflBEq for Pos, Selection, Workbook.Align, Workbook.Fill, Workbook.NumberFormat,
-  Workbook.Style, Workbook.Cell, Workbook.Page, Workbook.Snapshot, Workbook.Book
+  Workbook.Style, Workbook.Cell, Workbook.Table, Workbook.Chart, Workbook.ObjectKind, Workbook.Artifact,
+  Workbook.Page, Workbook.Snapshot, Workbook.Book
 deriving instance LawfulBEq for Pos, Selection, Workbook.Align, Workbook.Fill, Workbook.NumberFormat,
-  Workbook.Style, Workbook.Cell, Workbook.Page, Workbook.Snapshot, Workbook.Book
+  Workbook.Style, Workbook.Cell, Workbook.Table, Workbook.Chart, Workbook.ObjectKind, Workbook.Artifact,
+  Workbook.Page, Workbook.Snapshot, Workbook.Book
 
 /-- The only allowed write is replacement of this exact page, including
 history eviction, clearing Redo and advancing the document. A failed check
@@ -342,6 +344,12 @@ theorem metadata_exact (s : Model) (a : Workbook.Action) (page : Workbook.Page)
     (updated : (Workbook.update s.book a).error = none → (perform s a).notice = .updated) :
     metadataWrite s (metadata s a) page :=
   ⟨rfl, rfl, rfl, rfl, rfl, change_exact s a page write commit updated⟩
+
+theorem metadata_target (s : Model) (a : Workbook.Action) :
+    (metadata s a).tableName = s.tableName ∧ (metadata s a).nameSession = s.nameSession := by
+  refine ⟨rfl, ?_⟩
+  simp only [metadata, changeBook]
+  split <;> rfl
 
 def widthWrite (s t : Model) (c : Fin colCount) (w : Option Nat) : Prop :=
   metadataWrite s t { s.page with widths := s.page.widths.set c.val w }
@@ -504,10 +512,12 @@ move ^33 manageSheet (s : Model) (k : Nat) "Manage active sheet" in ^9 where
       exact Workbook.undo_write (submit s).book (.remove s.page.id)
         ((submit s).book.current.remove s.page.id) rfl ok
 
-move ^34 nameSheet (s : Model) (k : Nat) "Edit sheet name" in ^1 where
+retire ^34 move "Edit sheet name" because "^56 distinguishes the sheet editor from a table name draft."
+
+move ^56 nameSheet (s : Model) (k : Nat) "Edit sheet name" in ^1 where
   does "Type a name in the entry bar, then press Return or Escape."
   sees "Invalid names stay editable. Typing does not change the workbook."
-  enabled := s.naming && k == (editor s).key
+  enabled := s.naming && s.tableName.isNone && k == (editor s).key
   on edit (op : TextOp)
     emit := editField s op
     post t := sameDocument s t
@@ -547,19 +557,7 @@ move ^35 switchSheet (s : Model) (k : Nat) "Switch sheets" in ^1 where
 
 retire ^36 move "Format selected cells" because "^42 suspends this metadata write while reviewing a formula destination."
 
-move ^42 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
-  does "Choose a number format in the inspector."
-  sees "The format applies across the selection. The draft is untouched."
-  enabled := s.inspector && k / 256 == s.slot && k % 256 < formats.length && s.reuse.isNone
-  on press
-    emit := focusEditor (formatCells s (k % 256))
-    post t := ∀ name fmt, formats[k % 256]? = some (name, fmt) →
-      metadataWrite s t (s.page.mapSelected fun c => { c with style.format := fmt })
-    sound := by
-      intro s k _ name fmt slot
-      simp only [emit, focusEditor, formatCells, slot, Option.getD_some]
-      apply metadata_exact _ _ _ rfl rfl
-      intro h; simp only [perform, h]
+retire ^42 move "Format selected cells" because "^50 binds style patches to the current selection and panel."
 
 def navigated (s t : Model) :=
   t.doc = s.doc ∧ (t.book = s.book ∨ ∃ a b, t.book = (Workbook.update s.book (.select a b)).state)
@@ -626,6 +624,131 @@ move ^41 finishFormula (s : Model) (k : Nat) "Apply or cancel a formula" in ^1 w
       split
       · rfl
       · cases s.reuse <;> exact ⟨rfl,rfl⟩
+
+def objectWrite (s t : Model) (items : List Workbook.Artifact) :=
+  metadataWrite s t { s.page with objects := items }
+
+theorem objects_exact (s : Model) (items : List Workbook.Artifact) :
+    objectWrite s (metadata s (.objects items)) items := by
+  apply metadata_exact _ _ _ rfl rfl
+  intro h; simp only [perform, h]
+
+def insertKey (s : Model) (k : Nat) (chart : Bool) :=
+  currentKey s k && k % 256 == 0 && canInsert s chart
+
+move ^46 insertTable (s : Model) (k : Nat) "Insert Table" in ^9 where
+  does "Choose Table with a committed selection."
+  sees "Keep every cell and add an editable table over the selected rectangle."
+  enabled := insertKey s k false
+  on press
+    emit := focusEditor (insertObject s false)
+    post t := objectWrite s t (inserted s false) ∧ t.inspector = true ∧ t.objectIndex = s.page.objects.length
+    sound := by intro s k _; exact ⟨objects_exact s _,rfl,rfl⟩
+
+move ^47 insertChart (s : Model) (k : Nat) "Insert Chart" in ^9 where
+  does "Choose Chart with a committed selection."
+  sees "Show a live series from the selected cells without writing into them."
+  enabled := insertKey s k true
+  on press
+    emit := focusEditor (insertObject s true)
+    post t := objectWrite s t (inserted s true) ∧ t.inspector = true ∧ t.objectIndex = s.page.objects.length
+    sound := by intro s k _; exact ⟨objects_exact s _,rfl,rfl⟩
+
+move ^48 openFormat (s : Model) "Format" in ^9 where
+  does "Choose Format from the toolbar or menu."
+  sees "Show cell styles for this selection or return to its summary."
+  on press
+    emit := focusEditor (inspect s (if s.inspector && s.visiblePanel == .format then 0 else 1))
+    post t := sameDocument s t ∧ t.field = s.field ∧ t.inspector = true
+    sound := by intro s; exact ⟨⟨rfl,rfl⟩,rfl,rfl⟩
+
+move ^49 panelChoice (s : Model) (k : Nat) "Browse the inspector" in ^1 where
+  does "Choose a panel or browse the objects on this sheet."
+  sees "The selected view changes without changing the workbook or entry."
+  enabled := s.inspector && currentKey s k && (k % 256 < 2 ||
+    (k % 256 == 2 && !s.page.objects.isEmpty) || (k % 256 < 5 && s.visiblePanel == .objects && s.page.objects.length > 1))
+  on press
+    emit := focusEditor (inspect s (k % 256))
+    post t := t = inspect s (k % 256) ∧ sameDocument s t ∧ t.field = s.field
+    sound := by intro s k _; exact ⟨rfl,⟨rfl,rfl⟩,rfl⟩
+
+move ^50 cellStyle (s : Model) (k : Nat) "Style the selected range" in ^1 where
+  does "Choose a number format, alignment, emphasis or fill for the current selection."
+  sees "Apply just the chosen style fields to the range. Undo restores each original style."
+  enabled := currentKey s k && canStyle s (k % 256)
+  on press
+    emit := focusEditor (metadata s (.style (patch s (k % 256))))
+    post t := metadataWrite s t (s.page.mapSelected fun c => { c with style := c.style.apply (patch s (k % 256)) })
+    sound := by
+      intro s k _
+      apply metadata_exact _ _ _ rfl rfl
+      intro h; simp only [perform, h]
+
+move ^51 changeObject (s : Model) (k : Nat) "Edit or remove an object" in ^1 where
+  does "Change table options, choose a chart series or type, or remove the selected object."
+  sees "Only the current descriptor changes. Source cells and independent styles survive."
+  enabled := currentKey s k && canModify s (k % 256)
+  on press
+    emit := focusEditor (metadata s (.objects (modified s (k % 256))))
+    post t := objectWrite s t (modified s (k % 256))
+    sound := by intro s k _; exact objects_exact s _
+
+move ^52 selectSource (s : Model) (k : Nat) "Select object source" in ^1 where
+  does "Press the range in an object's inspector."
+  sees "Select its original rectangle without adding history."
+  enabled := currentKey s k && k % 256 == 0 && objectPanel s
+  on press
+    emit := focusEditor (perform s (.select (objectArea s).anchor (objectArea s).focus))
+    post t := t.book = { s.book with current := s.book.current.replace { s.page with selection := objectArea s } }
+    sound := by intro s k _; rfl
+
+move ^53 startTableName (s : Model) (k : Nat) "Name a table" in ^1 where
+  does "Choose Rename on the selected table."
+  sees "Open its name for editing in a separate draft."
+  enabled := currentKey s k && k % 256 == 0 && canName s
+  on press
+    emit := focusEditor (beginName s)
+    post t := sameDocument s t ∧ t.tableName = some s.index ∧ t.nameSession = s.nameSession + 1
+    sound := by intro s k _; exact ⟨⟨rfl,rfl⟩,rfl,rfl⟩
+
+move ^54 tableEditor (s : Model) (k : Nat) "Edit table name" in ^1 where
+  does "Enter a name, clear the name or cancel."
+  sees "Return submits the targeted table name only. Invalid names stay editable."
+  enabled := s.naming && s.tableName.isSome && k == s.nameSession
+  on edit (op : TextOp)
+    emit := editField s op
+    post t := sameDocument s t ∧ t.tableName = s.tableName
+    sound := by
+      intro s k op _
+      unfold emit editField
+      dsimp only
+      split
+      · exact ⟨⟨rfl,rfl⟩,rfl⟩
+      · split <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
+  on submit
+    emit := focusEditor (submit s)
+    post t := s.editing = true → sameValue s = false → s.naming = true →
+      t.book = (Workbook.update s.book (nameWrite s)).state
+    sound := by
+      intro s k _ he hv hn
+      simp only [emit, focusEditor, submit, he, hv, hn, Bool.false_eq_true, ↓reduceIte, perform]
+  on cancel
+    emit := focusEditor (cancelDraft s)
+    post t := sameDocument s t ∧ t.tableName = none
+    sound := by intro s k _; exact ⟨⟨rfl,rfl⟩,rfl⟩
+
+move ^55 copyAmount (s : Model) (k : Nat) "Select and copy full amount" in ^1 where
+  does "Select an overflowing amount, then choose Copy."
+  sees "The full value goes to the clipboard without changing the document or draft."
+  enabled := currentKey s k && (amountFor s (k % 256)).isSome
+  on press
+    emit := (s, [.focus ⟨55,k⟩])
+    post t := t = s
+    sound := by intro s k _; rfl
+  on edit (op : TextOp)
+    emit := (s, if op == .copy then [.setClipboard ((amountFor s (k % 256)).getD "")] else [])
+    post t := t = s
+    sound := by intro s k op _; rfl
 
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
@@ -756,6 +879,7 @@ theorem width_bound (s : Model) (k : Nat) (w : Option Nat) (h : bounded s) :
   · exact change_bound (.resize _ w) h
   · exact h
 
+set_option maxHeartbeats 500000 in
 invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
   does "Selection, text input, paste, undo and redo keep at most 32 worksheets in both stacks combined."
   holds s := bounded s
@@ -795,11 +919,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       · exact rename_bound s h
       · exact append_bound s true h
       all_goals first | exact sheet_bound _ _ h | (split; exact h; exact sheet_bound _ _ h))
-    (Move.all_cons (nameSheet.preserves _ (fun s k op _ h => by
-      change bounded (editField s op).1
-      unfold editField; dsimp only; split
-      · exact h
-      · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
     (Move.all_cons (switchSheet.preserves _ (fun s k _ => activate_bound s k)
       (fun s k _ h => rename_bound _ (activate_bound s k h)))
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ _ h => h)
@@ -817,7 +936,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       unfold closeBar; split
       · exact submit_bound _ h
       · split <;> exact h)
-    (Move.all_cons (numberStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
     (Move.all_cons (resize.preserves _ (fun s k _ h => width_bound s k none h)
       (fun s k d _ h => by
         change bounded (resizeColumn s k d)
@@ -827,30 +945,52 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
     (Move.all_cons (freeze.preserves _ (fun s _ _ h => change_bound (.freeze _) h)
       (fun s _ _ h => change_bound (.freeze _) h))
     (Move.all_cons (sizeSelected.preserves _ fun s k _ h => width_bound s _ _ h)
-      Move.all_nil))))))))))))))))))))))
+    (Move.all_cons (insertTable.preserves _ fun _ _ _ h => change_bound (.objects _) h)
+    (Move.all_cons (insertChart.preserves _ fun _ _ _ h => change_bound (.objects _) h)
+    (Move.all_cons (openFormat.preserves _ fun _ h => h)
+    (Move.all_cons (panelChoice.preserves _ fun _ _ _ h => h)
+    (Move.all_cons (cellStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
+    (Move.all_cons (changeObject.preserves _ fun _ _ _ h => change_bound (.objects _) h)
+    (Move.all_cons (selectSource.preserves _ fun _ _ _ h => perform_bound (.select _ _) h)
+    (Move.all_cons (startTableName.preserves _ fun _ _ _ h => h)
+    (Move.all_cons (tableEditor.preserves _ (fun s k op _ h => by
+      change bounded (editField s op).1
+      unfold editField; dsimp only; split
+      · exact h
+      · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
+    (Move.all_cons (copyAmount.preserves _ (fun _ _ _ h => h) (fun _ _ _ _ h => h))
+    (Move.all_cons (nameSheet.preserves _ (fun s k op _ h => by
+      change bounded (editField s op).1
+      unfold editField; dsimp only; split
+      · exact h
+      · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
+      Move.all_nil)))))))))))))))))))))))))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
 
 /-- Exactly one command per direction. A delayed press naming the other history
 is absent from the current menu and is rejected by the runtime. -/
-def menuBar (s : Model) : List MenuItem :=
+def commands (s : Model) (readOnly : Bool) : List MenuItem :=
   let cmd := scopedRef s
+  let insert := fun id => if s.generation < 16777216 then contextual s id 0 else ⟨id,0⟩
   [ .submenu "File" none [
       .button (cmd saveRef) (saveLabel s) (canSave s) (some { key := .char 's' }),
       .button (cmd reopenRef) (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
     .submenu "Edit" none [
       .button (if undoProposal s then barRef s 41 0 else cmd (if draftAvailable s 0 then ⟨38, 0⟩ else undoRef)) "Undo"
-        (undoProposal s || draftAvailable s 0 || canUndo s) (some { key := .char 'z' }),
+        (!readOnly && (undoProposal s || draftAvailable s 0 || canUndo s)) (some { key := .char 'z' }),
       .button (cmd (if draftAvailable s 1 then ⟨38, 1⟩ else redoRef)) "Redo"
-        (draftAvailable s 1 || canRedo s)
+        (!readOnly && (draftAvailable s 1 || canRedo s))
         (some { key := .char 'z', mods := { command := true, shift := true } }),
-      .button (cmd clearRef) "Clear Contents" (canClear s) ],
+      .button (cmd clearRef) "Clear Contents" (!readOnly && canClear s) ],
     .submenu "Insert" none [
-      .button (formulaRef s) "Formula…" (canFormula s)
-        (some { key := .char 'f', mods := { command := true, shift := true } }),
       .button (cmd newRef) "Sheet" (roomForSheet s)
-        (some { key := .char 'n', mods := { command := true, shift := true } }) ],
+        (some { key := .char 'n', mods := { command := true, shift := true } }),
+      .button (insert 46) "Table" (canInsert s false),
+      .button (insert 47) "Chart" (canInsert s true),
+      .button (formulaRef s) "Formula…" (canFormula s)
+        (some { key := .char 'f', mods := { command := true, shift := true } }) ],
     .submenu "Sheet" none ([
       .button (cmd ⟨33,0⟩) "Rename Sheet…" (sheetEnabled s 0),
       .button (cmd ⟨33,1⟩) "Duplicate Sheet" (sheetEnabled s 1),
@@ -863,16 +1003,19 @@ def menuBar (s : Model) : List MenuItem :=
         else if s.frozenRows > 1 then "Unfreeze Rows" else "Unfreeze Top Row") s.reuse.isNone,
       .separator, .button (cmd ⟨45, 1⟩) "Narrow Column" s.reuse.isNone, .button (cmd ⟨45, 2⟩) "Widen Column" s.reuse.isNone,
       .button (cmd ⟨45, 0⟩) "Reset Column Width" s.reuse.isNone ],
+    .submenu "Format" none [.button ⟨48,0⟩ "Format"],
     .submenu "View" none [
       .button ⟨21, 0⟩ (if s.largeRows then "Use Regular Rows" else "Use Large Rows"),
       .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
         (some { key := .char 'i', mods := { command := true, option := true } }) ] ]
 
+def menuBar (s : Model) := commands s false
+
 def appFor (metrics : TextMetrics) : App Model :=
   { machine.toApp [.window 1 "Untitled" (fun s ui => view s ui metrics), .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
     retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 44) ||
-      target.any (fun r => [16, 43, 20, 24, 35, 42, 40, 41].contains r.claim)
+      target.any (fun r => [16, 43, 20, 24, 35, 40, 41, 49, 50, 51, 52, 53, 55].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
 
 

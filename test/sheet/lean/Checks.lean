@@ -7,6 +7,7 @@ import Checks.FormulaBar
 import Checks.Save
 import Checks.Workbook
 import Checks.Live
+import Checks.Objects
 
 /-! App-facing examples and a reference calculation, run by `lake build`. -/
 

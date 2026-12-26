@@ -16,7 +16,7 @@ def select (w : Screen) := click w (cellRef a)
 def add (w : Screen) := send w #[shortcut 'n' true]
 def tab (w : Screen) (slot : Nat) := click w ⟨35,slot⟩
 def sheetCmd (w : Screen) (k : Nat) := command w ⟨33,k⟩
-def style (w : Screen) (k : Nat) := click w (scopedRef w.app ⟨42,k⟩)
+def style (w : Screen) (k : Nat) := click w (contextual w.app 50 k)
 
 def amounts := send Save.fresh #[.paste "0.1\t0.2\t=A1+B1\t\t0\tTax\t=A1+\n"]
 #guard summary amounts.app == { count := 6, numbers := 4, errors := 1, texts := 1, sum := mkRat 6 10, low := some 0, high := some (mkRat 3 10) }

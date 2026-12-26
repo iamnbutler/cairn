@@ -153,7 +153,8 @@ def afterDraftUndo := send empty #[.undo]
 def blocked (w : Screen) :=
   let s := w.app
   !canUndo s && !canRedo s && !canSave s && !canReopen s && s.editing &&
-    [saveRef, reopenRef, undoRef, redoRef, ⟨42,3⟩, ⟨44,0⟩, ⟨45,2⟩].all (fun r =>
+    app.update s (.press (contextual s 50 3)) == (s, []) &&
+    [saveRef, reopenRef, undoRef, redoRef, ⟨44,0⟩, ⟨45,2⟩].all (fun r =>
       app.update s (.press (scopedRef s r)) == (s, [])) &&
     (app.update s (.doublePress (grip 0))) == (s, []) &&
     let after := send w #[shortcut 's', shortcut 'r', .menuSelect 9 (scopedRef s undoRef),

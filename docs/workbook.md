@@ -34,7 +34,7 @@ the explicit `invisible` list (spaces, format characters, variation selectors an
 common invisible fillers). The name screen also rejects U+061C, U+200E–200F,
 U+202A–202E and U+2066–206F anywhere, including among visible characters.
 Joined emoji and ordinary RTL names remain valid. This conservative screen cannot
-guarantee a visible glyph in every font. It applies to tab names only. Add,
+guarantee a visible glyph in every font. New table captions use the same strict screen when nonempty. Add,
 duplicate and rename also reject names made solely of U+17B4, U+17B5, U+1D159
 or any mix of these with the previous fillers. Existing files can retain such a
 name. The tab and menu show a fallback containing the page id until renamed.
@@ -44,18 +44,19 @@ name. The tab and menu show a fallback containing the page id until renamed.
 | `.select anchor focus`, `.activate id` | Preserve both stacks. Each page retains its own directed inclusive selection. |
 | `.edit text`, `.paste tsv`, `.pasteMixed tsv` | Write at the top left, preserving styles. Select exactly the written rectangle. |
 | `.style patch`, `.clear` | Change only supplied style fields or clear contents across the selection. Preserve direction. |
+| `.objects items` | Replace the active sheet’s checked list of tables and charts, leaving its cells, styles and selection intact. |
 | `.resize col width`, `.freeze rows` | Set one column's optional width in logical pixels or the number of top rows to freeze. |
-| `.add name`, `.duplicate id name` | Append and activate a fresh page. A duplicate starts with independent contents, selection, widths and freeze count. |
+| `.add name`, `.duplicate id name` | Append and activate a fresh page. A duplicate starts with independent contents, objects, selection, widths and freeze count. |
 | `.rename id name`, `.move id index` | Retain the active id, with zero-based destination index in the final list. |
 | `.remove id` | Reject deletion of the last page. If deleting the active page, activate the first survivor. |
 | `.undo`, `.redo` | Restore a snapshot, including active page and directed selections. The allocator stays at its high-water mark. |
 
 A successful write commits once, clears redo and retains the newest 32 snapshots
 across both stacks. Adding B, undoing and adding C gives C a new id. Redoing B
-instead restores B's original id. Neither stack is saved. A later format can add
-table and chart descriptors to the snapshot keyed by page id and `Sheet.Selection`,
-with explicit rules for copying and removing a page. The format has no opaque extension
-blobs. Give that change a new version and migrate older files explicitly.
+instead restores B's original id. Neither stack is saved. The ordered objects live in each `Page` and
+reference only that page. Removing the page takes its objects with it. Undo
+restores the original page, including its objects. No computed value is stored in
+a descriptor. The desktop uses the same typed calculation cache as the grid.
 
 ## Sources and calculations
 
@@ -168,7 +169,7 @@ Adler-32 of the remaining payload precede these fields in order.
    * Format uses general, integer, decimal, currency, percent.
 4. After that page's cells come eight widths (zero means default) and frozen rows.
 
-**V3** is the only writer. The version byte is 3 and each cell gains one
+**V3** is read only. The version byte is 3 and each cell gains one
 boolean byte after number format. A true `legacyLabel` preserves a non-integer
 source which v2 treated as a label and which the current grammar recognizes
 as an amount. No other source may set the bit. The v2 reader derives it from
@@ -177,12 +178,34 @@ save preserves it. A new edit or mixed paste uses the current grammar. Both
 decoders check every tag, length, checksum and trailing byte. An unknown
 version fails closed.
 
+**V4** is the only writer. The version byte is 4. Each page retains its v3
+fields, including `legacyLabel`, followed immediately by a u32 object count
+(0–8) and that many descriptors in order. Earlier versions open with empty lists.
+An object begins with four bytes for its inclusive directed selection in the
+same order as a page selection. The next byte is the tag.
+
+| Tag | Remaining descriptor fields |
+| --- | --- |
+| 0 · Table | A UTF-8 name with u32 length (0–64 bytes), then three boolean bytes for header, alternating rows and totals. |
+| 1 · Chart | Two bytes for the first point’s row and column, then two boolean bytes for across and dots. |
+
+All booleans are 0 or 1. Reject any other tag. Tables can touch but cannot
+share a cell, even for reversed selections. Empty table names mean no caption.
+Other names follow `validName` and need not be unique. Charts may share any
+cells. Their first point must be in the selection and lie at the left end of
+its row for an across series, or the top of its column otherwise. Numeric
+data is required for insertion in the UI, but an existing chart can remain
+when every source is cleared or becomes an error.
+
 The file cap precedes list conversion. Count and string caps precede reading
 counted pages or copying each string. Other repetitions have fixed geometry.
 Decode requires complete consumption and validates the same book as encode.
 The checksum detects accidental changes and provides no authentication.
 The largest admitted v2 is at most 17 + 16 × 1,264 + 262,144 = 282,385 bytes.
-V3 adds at most 2,048 bytes for a bound of 284,433. Encode still checks the actual size and returns an explicit failure.
+V3 adds at most 2,048 bytes for a bound of 284,433. V4 tables occupy up to
+4 + 1 + 4 + 64 + 3 = 76 bytes each and charts occupy 9 bytes each. Each page
+adds at most 4 + 8 × 76 = 612 bytes, bringing the maximum to 294,225 bytes.
+The saturated round trip checks that exact size. The file cap remains 524,288.
 
 ## Evidence
 

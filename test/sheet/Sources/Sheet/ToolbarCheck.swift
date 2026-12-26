@@ -8,6 +8,7 @@ import CairnRender
 enum ToolbarCheck {
     static func run(app: LeanApp, size: Size) -> Int32 {
         do {
+            try replay(app, size, objectsOnly: true)
             try replay(app, size, formulasOnly: true)
             try replay(app, size)
             print("worksheet toolbar PASS")
@@ -18,7 +19,7 @@ enum ToolbarCheck {
         }
     }
 
-    static func replay(_ app: LeanApp, _ size: Size, formulasOnly: Bool = false) throws {
+    static func replay(_ app: LeanApp, _ size: Size, formulasOnly: Bool = false, objectsOnly: Bool = false) throws {
         let require = SaveCheck.require
         try require(unsupportedOption(["Sheet"]) == nil &&
                     unsupportedOption(["Sheet", "-NSDocumentRevisionsDebugMode", "YES", "-psn_0_1"]) == nil &&
@@ -149,15 +150,15 @@ enum ToolbarCheck {
                         slot.menuFormRepresentation?.title == label && slot.menuFormRepresentation?.isEnabled == expected,
                         "toolbar/menu validation for \(label)")
         }
-        try require(main.items.compactMap { $0.submenu?.title }.dropFirst().prefix(7) ==
-                    ["File", "Edit", "View", "Insert", "Sheet", "Table", "Window"], "menu order \(main.items.map { $0.submenu?.title })")
+        try require(main.items.compactMap { $0.submenu?.title }.dropFirst().prefix(8) ==
+                    ["File", "Edit", "View", "Insert", "Sheet", "Table", "Format", "Window"], "menu order \(main.items.map { $0.submenu?.title })")
         guard let edit = main.items[2].submenu else { throw SaveCheck.Failure("no Edit") }
         print("installed Edit", edit.items.map { $0.title })
         try require(edit.items.prefix(8).map(\.title) == ["Undo", "Redo", "Clear Contents", "", "Cut", "Copy", "Paste", "Select All"],
                     "Edit responder commands")
         try require(edit.items.filter { $0.title == "Undo" || $0.title == "Redo" }.count == 2, "duplicate history")
         let late = edit.addItem(withTitle: "Late command", action: nil, keyEquivalent: "")
-        try require(surfaces.bar?.barCount == 6 && shown("Not saved"), "bootstrap")
+        try require(surfaces.bar?.barCount == 7 && shown("Not saved"), "bootstrap")
         try enabled(31, "Undo", false)
         try enabled(32, "Redo", false)
         try enabled(29, "Save", true)
@@ -262,6 +263,292 @@ enum ToolbarCheck {
             try require(board.setString(text, forType: .string) &&
                         NSApp.sendAction(#selector(NSText.paste(_:)), to: view, from: nil), "private Paste")
             try settle([.pointerExit])
+        }
+        if objectsOnly {
+            try resize(minimum)
+            let sum = "-665666667776.75"
+            try paste("-789123456789\t123456789012\t0.25")
+            let open = shown(sum)
+            try capture(window, frame, "summary")
+            try once { try press(11) }
+            let closed = shown("Sum  " + sum)
+            try capture(window, frame, "summary-closed")
+            print("signed sum", sum, "inspector", open, "footer", closed,
+                  frame.ax.map(\.label).filter { $0.hasPrefix("Sum") })
+            try require(open && closed, "signed summary overflowed prematurely")
+            try once { try press(11) }
+            let implicit = NSRange(location: NSNotFound, length: 0)
+            func control(_ claim: UInt32, _ index: UInt32) throws -> AxNode {
+                guard let n = frame.ax.first(where: {
+                    $0.control?.claim == claim && $0.control!.key % 256 == index
+                }) else { throw SaveCheck.Failure("missing object control ^\(claim)/\(index)") }
+                return n
+            }
+            func choose(_ claim: UInt32, _ index: UInt32 = 0) throws {
+                let n = try control(claim, index)
+                try click(claim, n.control!.key)
+            }
+            func snap(_ name: String) throws {
+                try settle([.pointerExit])
+                try require(!window.isVisible && !window.isKeyWindow, "object capture visible")
+                try capture(window, frame, name)
+            }
+            for height: Int32 in [580, 639, 640, 728] {
+                try resize(Size(w: 864, h: height))
+                for closed in [false, true] {
+                    let text = closed ? "Sum  " + sum : sum
+                    try require(shown(text) && frame.draws.contains { d in
+                        guard case let .text(p, f, _, str) = d, str == text, f.size == 12, f.weight == 600,
+                              f.tabular else { return false }
+                        let w = TextSystem.shared.shape(f, str)
+                        return p.x + w.width <= 848 && p.y + w.descent < height &&
+                            (closed ? p.y > height - 37 : p.x >= 676 && p.y < height - 37)
+                    }, "signed sum missing or clipped \(height), closed \(closed)")
+                    try once { try press(11) }
+                }
+            }
+            try resize(minimum)
+            let huge = "-" + String(repeating: "9", count: 88)
+            try paste(huge + "\t0")
+            for closed in [false, true] {
+                let copy = try control(55, 0)
+                try require(copy.value == huge && shown("###"), "lost unabridged AX value")
+                let element = try GridCheck.element(view, copy.control!.label)
+                try require((element.accessibilityValue() as? String) == huge, "native AX overflow")
+                try snap(closed ? "overflow-closed" : "overflow")
+                try choose(55)
+                try require(try control(55, 0).focused && shown("⌘C") && control(55, 0).value == huge,
+                            "no visible Copy focus")
+                if !closed { try snap("overflow-focused") }
+                try enabled(31, "Undo", false)
+                edit.update()
+                try require(!edit.items[2].isEnabled, "Clear Contents enabled on read-only total")
+                try settle([.cut, .key(.backspace, Mods()), .key(.delete, Mods()), .paste("8"), .insertText("9")])
+                try require(try control(55, 0).focused && control(55, 0).value == huge, "edits reached worksheet")
+                try settle([.key(.escape, Mods())])
+                try enabled(31, "Undo", true)
+                try require(frame.textInput?.text == huge, "overflow changed editor")
+                try once { try press(11) }
+            }
+            print("summary · measured complete signed total and real overflow with full AX")
+            try resize(size)
+            try once { try press(24) }
+            let data = "Trail\tAscent\tChange\nOak\t24\t=B2-30\nFern\t42\t=B3-30\nHill\t30\t=B4-30\nLake\t\t\nElm\t16\t=B6-30\nPine\t\t=1/0\nPark\t\tLater"
+            try paste(data)
+            try snap("objects-before")
+            try enabled(46, "Table", true)
+            try enabled(47, "Chart", true)
+            try enabled(48, "Format", true)
+            guard let insert = main.items[4].submenu else { throw SaveCheck.Failure("no Insert menu") }
+            try require(insert.items.map(\.title) == ["Sheet", "Table", "Chart", "Formula…"], "Insert order")
+            // No frame adoption between the text event and these two real commands.
+            view.insertText("=SU", replacementRange: implicit)
+            try press(46)
+            try menu("^47")
+            try settle()
+            func blocked(_ str: String) throws {
+                try enabled(46, "Table", false)
+                try enabled(47, "Chart", false)
+                try require(frame.textInput?.text == str && !shown("Items"), "stored a draft or inserted an object")
+            }
+            try blocked("=SU")
+            let beforeFormat = frame.textInput
+            let address = try node(25, 257).rect
+            try once { try press(48) }
+            let after = try node(25, 257).rect
+            try require(address.x == after.x && address.y == after.y && address.h == after.h &&
+                        frame.textInput?.text == beforeFormat?.text && frame.textInput?.selection.start == beforeFormat?.selection.start &&
+                        frame.textInput?.selection.end == beforeFormat?.selection.end,
+                        "Format lost proposal or moved the address field")
+            try once { try press(48) }
+            try blocked("=SU")
+            view.setMarkedText("M", selectedRange: NSRange(location: 1, length: 0), replacementRange: implicit)
+            try settle()
+            try blocked("=SUM")
+            try settle([.key(.tab, Mods()), .key(.tab, Mods(shift: true))])
+            try blocked("=SUM")
+            view.unmarkText()
+            try settle()
+            try settle([.key(.escape, Mods())])
+            try once { try press(39) }
+            try blocked("=")
+            try settle([.key(.escape, Mods())])
+            try require(frame.ax.filter { $0.control?.claim == 16 && $0.selected }.count == 24, "proposal source")
+            try once { try press(46) }
+            try enabled(46, "Table", false)
+            try require(shown("Table   1 of 1") && shown("-8") && shown("112"), "linked totals")
+            try choose(53)
+            let session = frame.textInput?.control
+            try require(session?.claim == 54, "table field")
+            view.insertText("   ", replacementRange: implicit)
+            type("\r", code: 36)
+            try settle()
+            try require(frame.textInput?.control == session && frame.textInput?.text == "   ", "invalid table name lost focus")
+            try once { try menu("^44") }
+            try settle([.selectAll])
+            view.insertText("Sheet 2", replacementRange: implicit)
+            try settle()
+            try require(frame.textInput?.control == session && frame.textInput?.text == "Sheet 2", "name after freeze")
+            try once { try press(31) }
+            try require(frame.textInput?.text == "   ", "name draft Undo")
+            try once { try press(32) }
+            type("\r", code: 36)
+            try settle()
+            try require(try control(53, 0).label == "Rename Sheet 2", "equal tab and table name")
+            try choose(53)
+            try require(frame.textInput?.control != session, "reused name session")
+            // Hold the last adopted table editor while opening an identically named sheet.
+            guard let renameSheet = frame.surfaces.first(where: { $0.kind == .menuBar })?.status.menu
+                .compactMap(\.control).first(where: { $0.claim == 33 && $0.key % 256 == 0 })
+            else { throw SaveCheck.Failure("missing sheet rename") }
+            let queued = engine.send([.key(.enter, Mods()), .menuSelect(place: 9, renameSheet)])
+            try require(engine.wait(through: queued) != nil && (view.shown?.throughSeq ?? 0) < queued,
+                        "sheet name unexpectedly adopted")
+            view.insertText("x", replacementRange: NSRange(location: 6, length: 1))
+            try settle()
+            try require(frame.textInput?.control.claim == 56 && frame.textInput?.text == "Sheet 2",
+                        "late table edit migrated to sheet name")
+            type("\u{1b}", code: 53)
+            try settle()
+            try choose(53)
+            view.insertText("Elevation", replacementRange: implicit)
+            type("\r", code: 36)
+            try settle()
+            try require(shown("Elevation") && shown("Sheet 2"), "rename changed sheet")
+            try choose(51, 3)
+            try require(!shown("Numeric sums"), "totals still visible")
+            try choose(51, 3)
+            try choose(51, 1)
+            try choose(51, 1)
+            try choose(51, 2)
+            try choose(51, 2)
+            try snap("table")
+            try once { try menu("^47") }
+            try require(shown("Chart   2 of 2") && shown("Bars"), "menu chart")
+            try choose(51, 5)
+            func bars() -> [Rect] {
+                frame.draws.compactMap { draw in
+                    guard case let .rect(r, c, _, _) = draw, r.h == 10,
+                        c == Color(r: 5, g: 119, b: 133) || c == Color(r: 184, g: 79, b: 45)
+                    else { return nil }
+                    return r
+                }
+            }
+            let original = bars()
+            try require(original.map(\.w) == [24, 48, 56] && original[0].x + 24 == original[1].x &&
+                        original[2].x + 56 == original[1].x, "expected common signed baseline \(original)")
+            try require(["Text", "Blank", "#DIV/0!", "0", "Later"].allSatisfy(shown), "mixed value kinds")
+            try snap("chart")
+            try click(16, 10)
+            try settle([.insertText("37"), .key(.enter, Mods())])
+            let changed = bars()
+            try require(try changed.map(\.w) == [28, 48, 56] && changed[0].x == original[1].x &&
+                        node(16, 11).value == "7", "chart did not cross baseline after dependency edit")
+            try snap("chart-changed")
+            try once { try press(31) }
+            try require(bars() == original, "chart undo")
+            try once { try press(32) }
+            try require(bars() == changed, "chart redo")
+            try choose(51, 4)
+            try require(shown("Dots") && bars().isEmpty, "chart type")
+            try resize(minimum)
+            try snap("chart-small")
+            try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
+                "build/toolbar-check/chart-small-1x.png"))
+            try settle([.windowFocus(false)])
+            try snap("chart-inactive")
+            try settle([.windowFocus(true)])
+            try choose(52)
+            try choose(49, 3)
+            try require(shown("Elevation") && shown("5"), "table total after recalculation")
+            try snap("table-small")
+            try click(16, 10)
+            try settle([.key(.down, Mods(shift: true)), .key(.down, Mods(shift: true))])
+            try once { try press(48) }
+            for index: UInt32 in [3, 5, 6, 9, 15] { try choose(50, index) }
+            try require(try node(16, 10).value == "$37.00" && node(16, 26).value == "$30.00" &&
+                        node(16, 11).value == "7" && node(16, 42).value == "16", "format range")
+            try snap("format-small")
+            try resize(size)
+            try snap("format")
+            try once { try menu("^48") }
+            try choose(49, 2)
+            try choose(49, 4)
+            let stale = try GridCheck.element(view, control(51, 0).control!.label)
+            try choose(51)
+            try require(!stale.accessibilityPerformPress() && shown("Table   1 of 1"), "stale removal")
+            try once { try press(31) }
+            try require(shown("Dots") && !stale.accessibilityPerformPress(), "undo removal")
+            try once { try press(32) }
+            try choose(51)
+            try require(try !shown("Items") && node(16, 10).value == "$37.00" && node(16, 11).value == "7",
+                        "removal changed cells")
+            try snap("objects-removed")
+            try once { try menu("^46") }
+            try once { try press(47) }
+            try require(shown("Chart   2 of 2") && !stale.accessibilityPerformPress(), "reinsertion reused identity")
+            try once { try press(31) }
+            try once { try press(31) }
+            try once { try press(31) }
+            try once { try press(31) }
+            if !shown("Dots") { try choose(49, 4) }
+            try require(shown("Dots") && shown("Chart   2 of 2"), "original descriptors")
+            try once { try menu("^33#1") }
+            try require(shown("Dots"), "duplicate lost chart")
+            try once { try menu("^33#3") }
+            try once { try menu("^33#2") }
+            try require(!shown("Items"), "empty page inherited chart")
+            try once { try press(31) }
+            try require(shown("Dots"), "undo page removal")
+            try once { try press(32) }
+            try click(35, 1)
+            try require(shown("Dots"), "original page lost chart")
+            try once { try press(29) }
+            guard case .writeFile(DemoFile.name, let disk) = try request(1), disk.first == 4
+                else { throw SaveCheck.Failure("missing v4") }
+            try settle([.reply(id: 1, .done)])
+            try click(35, 0)
+            try once { try press(37) }
+            try require(try request(2) == .readFile(path: DemoFile.name), "v4 read")
+            try settle([.reply(id: 2, .bytes(disk))])
+            try require(try shown("Dots") && node(16, 10).value == "$37.00", "reopened object and style")
+            try click(16, 11)
+            try require(frame.textInput?.text == "=B2-30", "formula after reopening")
+            try snap("objects-reopened")
+
+            // Saturate both axes. Test the row in the diagram separately from
+            // A16 in the grid and the last sum separately from the source cells.
+            try once { try press(24) }
+            let headings = (1...8).map { "Set \($0)" }.joined(separator: "\t")
+            let values = (2...16).map { row in
+                (1...8).map { String(row * 100 + $0) }.joined(separator: "\t")
+            }
+            try paste(([headings] + values).joined(separator: "\n"))
+            for claim: UInt32 in [46, 47] {
+                try once { try press(claim) }
+                let isTable = claim == 46
+                for height: Int32 in [580, 619, 620, 621, 639, 640, 641, 728] {
+                    try resize(Size(w: 864, h: height))
+                    let remove = try control(51, 0).rect
+                    let lines = try node(12).rect
+                    let freeze = try control(44, 1)
+                    let last = try node(16, 121).rect
+                    try require(last.y + last.h <= height - 37 && last.h >= 26 &&
+                                remove.h > 0 && remove.y + remove.h < lines.y &&
+                                lines.y + lines.h <= height - 37 && freeze.control!.key > 256,
+                                "panel crowded at \(height)")
+                    try require(isTable || shown("Cell"), "missing coordinate heading")
+                    let bottom = isTable ? "13620" : "1601"
+                    try require(frame.draws.contains { draw in
+                        guard case let .text(p, font, _, text) = draw, text == bottom, p.x >= 750 else { return false }
+                        let ink = TextSystem.shared.shape(font, text)
+                        return p.y + ink.descent < remove.y && p.x + ink.width <= 848
+                    }, "last value missing from ^\(claim) at \(height)")
+                    if height == 580 { try snap(isTable ? "table-full" : "chart-full") }
+                }
+            }
+            print("objects · menu and toolbar, no-gap drafts, table and chart, signed bars \(original) → \(changed), private v4")
+            return
         }
         if formulasOnly {
             let implicit = NSRange(location: NSNotFound, length: 0)
@@ -410,8 +697,8 @@ enum ToolbarCheck {
             try click(16, 3)
             try draft(authored)
             try once { try key("s") }
-            guard case .writeFile(DemoFile.name, let bytes) = try request(1), bytes.first == 3 else {
-                throw SaveCheck.Failure("v3 write")
+            guard case .writeFile(DemoFile.name, let bytes) = try request(1), bytes.first == 4 else {
+                throw SaveCheck.Failure("v4 write")
             }
             try settle([.reply(id: 1, .done)])
             try once { try key("r") }
@@ -432,7 +719,7 @@ enum ToolbarCheck {
             try input("7.50")
             try confirm()
             try require(try node(16, 3).value == "14.5", "cycle did not clear")
-            print("formula · =SU → SUM by pointer and Tab, A1:A3 drag, 9 → 14.5, Undo/Redo, v3 literal \(authored), cycle repaired")
+            print("formula · =SU → SUM by pointer and Tab, A1:A3 drag, 9 → 14.5, Undo/Redo, v4 literal \(authored), cycle repaired")
 
             // Occupied neighbors in both directions. Select the entire first
             // column using only the keyboard and review a safe destination.
@@ -442,7 +729,7 @@ enum ToolbarCheck {
                 try require(cells.count == 16 && cells.allSatisfy { $0.label.hasPrefix("A") }, "lost source selection")
             }
             try column()
-            guard let currency = frame.ax.first(where: { $0.control?.claim == 42 && $0.label == "Currency" }),
+            guard let currency = frame.ax.first(where: { $0.control?.claim == 50 && $0.label == "Currency" }),
                   let table = main.items[6].submenu else { throw SaveCheck.Failure("missing metadata controls") }
             let oldFormat = try GridCheck.element(view, currency.control!.label)
             try once { try key("F") }
@@ -451,7 +738,7 @@ enum ToolbarCheck {
             let writes = table.items.filter { !$0.isSeparatorItem }
             try require(writes.count == 4 && writes.allSatisfy { !$0.isEnabled } &&
                         !oldFormat.accessibilityPerformPress() &&
-                        !frame.ax.contains { [42, 43, 44].contains($0.control?.claim ?? 0) },
+                        !frame.ax.contains { [50, 43, 44].contains($0.control?.claim ?? 0) },
                         "proposal metadata controls")
             for col: UInt32 in 0..<8 {
                 let heading = try center(node(20, col)), cell = try center(node(16, col+1))
@@ -473,8 +760,8 @@ enum ToolbarCheck {
             try once { try press(31) }
             try column()
             table.update()
-            try require(try table.items.filter { !$0.isSeparatorItem && $0.isEnabled }.count == 4 &&
-                        node(42, currency.control!.key).checked == false, "metadata not restored")
+            try require(table.items.filter { !$0.isSeparatorItem && $0.isEnabled }.count == 4 &&
+                        frame.ax.contains { $0.control?.claim == 50 && $0.label == "Currency" && $0.checked == false && $0.control != currency.control }, "metadata not restored")
             try once { try press(39) }
             barMenu.choose(held)
             try settle([.menuSelect(place: 9, oldCancel)])
@@ -1366,9 +1653,9 @@ enum ToolbarCheck {
                 return key
             }
             func selectFormat(_ name: String) throws {
-                guard let key = frame.ax.first(where: { $0.control?.claim == 42 && $0.label == name })?.control?.key
+                guard let key = frame.ax.first(where: { $0.control?.claim == 50 && $0.label == name })?.control?.key
                 else { throw SaveCheck.Failure("missing format \(name)") }
-                try click(42, key)
+                try click(50, key)
             }
             func checkActive(_ name: String) throws {
                 try require(try node(35, tab(name)).checked == true, "inactive tab \(name)")
@@ -1424,8 +1711,8 @@ enum ToolbarCheck {
             try click(35, tab("Materials"))
             try checkActive("Materials")
             try once { try press(29) }
-            guard case .writeFile(DemoFile.name, let bytes) = try request(10), bytes.first == 3
-            else { throw SaveCheck.Failure("missing v3 snapshot") }
+            guard case .writeFile(DemoFile.name, let bytes) = try request(10), bytes.first == 4
+            else { throw SaveCheck.Failure("missing v4 snapshot") }
             try settle([.reply(id: 8, .done)])
             try require(shown("Saving…"), "stale save completion")
             try settle([.reply(id: 10, .done)])
@@ -1476,14 +1763,14 @@ enum ToolbarCheck {
                 try singleKey("z")
                 try singleKey("z")
                 try settle()
-                try require(try node(16, 1).value == cell && frame.textInput?.control.claim == 34 &&
+                try require(try node(16, 1).value == cell && frame.textInput?.control.claim == 56 &&
                             frame.textInput?.text == "Sheet 15", "rename Undo reached cells")
                 try enabled(31, "Undo", false)
                 try once { try menu("^38#1") }
                 try require(frame.textInput?.text == "X", "rename Redo failed")
                 try settle([.key(.escape, Mods())])
             }
-            print("toolbar · active sheet, Rename, exact spelling, format, dependency, Undo, stale slots and v3 Reopen")
+            print("toolbar · active sheet, Rename, exact spelling, format, dependency, Undo, stale slots and v4 Reopen")
         }
         toolbar.displayMode = .iconOnly
         try settle()
@@ -1518,15 +1805,20 @@ enum ToolbarCheck {
                                 throw SaveCheck.Failure("amount runs at \(cell.label)")
                             }
                             let shaped = TextSystem.shared.shape(font, text)
-                            let expected = TextSystem.shared.shape(font, amount).width
-                            let fits = expected <= r.w - 10
-                            try require(cell.value == amount && font.tabular && font.size == 13 &&
+                            var regular = font, compact = font
+                            regular.size = 13
+                            compact.size = 12
+                            let expected = TextSystem.shared.shape(regular, amount).width
+                            let standard = expected <= r.w - 10
+                            let fits = standard || TextSystem.shared.shape(compact, amount).width <= r.w - 8
+                            let inset: Int32 = standard || !fits ? 5 : 4
+                            try require(cell.value == amount && font.tabular && font == (inset == 5 ? regular : compact) &&
                                 (font.weight == 700) == (row == 1 || row == 2) && font.italic == (row == 1 || row == 3) &&
-                                text == (fits ? amount : "###") && point.x >= r.x + 5 &&
-                                point.x + shaped.width <= r.x + r.w - 5 &&
+                                text == (fits ? amount : "###") && point.x >= r.x + inset &&
+                                point.x + shaped.width <= r.x + r.w - inset &&
                                 point.y - shaped.ascent >= r.y && point.y + shaped.descent <= r.y + r.h,
                                 "wrong amount or bounds \(cell.label) \(text) \(r) \(point) width \(expected)")
-                            if row == 0 && (col == 0 || col == 2 || (col == 1 && windowSize == size)) {
+                            if col <= 2 || (row == 0 && col == 3) {
                                 try require(text == amount, "ordinary amount hidden \(amount)")
                             }
                             if !fits { overflow += 1 }
@@ -1538,7 +1830,8 @@ enum ToolbarCheck {
                                         "missing or clipped ink at \(cell.label)")
                         }
                     }
-                    try require(overflow > 0 && frame.textInput?.text == "123.45", "amount overflow or source")
+                    try require((windowSize != minimum || overflow > 0) && frame.textInput?.text == "123.45",
+                                "amount overflow or source")
                     let name = "amounts-\(windowSize.w)-\(scale)x"
                     if scale == 2 { try capture(window, frame, name) }
                     else {
@@ -1569,6 +1862,7 @@ enum ToolbarCheck {
             let initial = try node(16, 1).rect.w
             let amount = "-$12345.67"
             let advance = TextSystem.shared.shape(Font(size: 13, tabular: true), amount).width
+            let tight = TextSystem.shared.shape(Font(size: 12, tabular: true), amount).width
             var readable = false
             var narrow = false
             try settle([.pointerDown(p, .primary, clicks: 1, Mods())])
@@ -1584,8 +1878,8 @@ enum ToolbarCheck {
                 guard runs.count == 1, let (pt, font, str) = runs.first else {
                     throw SaveCheck.Failure("missing amount during width sweep")
                 }
-                let fits = width - 10 >= advance
-                let inset: Int32 = font.size == 13 ? 5 : 7
+                let fits = width - 10 >= advance || width - 8 >= tight
+                let inset: Int32 = font.size == 12 ? 4 : font.size == 13 ? 5 : 7
                 let right = pt.x + TextSystem.shared.shape(font, str).width
                 try require(r.w == width && cell.value == amount && frame.textInput?.text == "-12345.67" &&
                             str == (fits ? amount : "###") && pt.x >= r.x + inset && right <= r.x + width - inset &&
@@ -1607,8 +1901,26 @@ enum ToolbarCheck {
                        Array(repeating: String(repeating: "\t", count: 7), count: 13)
             try paste(rows.joined(separator: "\n") + "\n")
             try once { try press(29) }
-            guard case .writeFile = try request(14) else { throw SaveCheck.Failure("mixed Save") }
-            try settle([.reply(id: 14, .done), .pointerExit])
+            guard case .writeFile(DemoFile.name, let mixedFile) = try request(14) else {
+                throw SaveCheck.Failure("mixed Save")
+            }
+            try settle([.reply(id: 14, .failed(.denied, "held")), .pointerExit])
+            try resize(minimum)
+            try enabled(29, "Retry", true)
+            try once { try press(11) }
+            for text in ["Save failed · Retry", "Unsaved changes", "Blank results  2", "Errors  3",
+                         "Numeric sum  123456789011"] {
+                try require(frame.draws.contains { draw in
+                    guard case let .text(p, font, _, str) = draw, text == str else { return false }
+                    let ink = TextSystem.shared.shape(font, text)
+                    return p.y - ink.ascent >= 580 - 36 && p.y + ink.descent <= 580 && p.x + ink.width <= 864 - 16
+                }, "missing denied-save footer \(text)")
+            }
+            try capture(window, frame, "mixed-denied")
+            try once { try press(11) }
+            try once { try press(29) }
+            try require(try request(15) == .writeFile(path: DemoFile.name, data: mixedFile), "mixed Retry")
+            try settle([.reply(id: 15, .done), .pointerExit])
             for h: Int32 in [580, 639, 640, 728] {
                 try resize(Size(w: 864, h: h))
                 let required = ["Count", "Text", "Numbers", "Errors", "Blank results", "Numeric sum",

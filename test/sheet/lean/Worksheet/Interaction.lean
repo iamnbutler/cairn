@@ -25,7 +25,7 @@ def revealCell (s : Model) (ui : UI) (p : Pos) : UI :=
 inspector keyboard focus. The next Tab returns to the active editor. -/
 def traverseCells (s : Window) (back : Bool) : Window × List Cairn.Action :=
   if s.ui.focus == some gridlinesRef then
-    ({ s with ui.focus := some (if back then scopedRef s.app freezeBox else editor s.app) }, [])
+    ({ s with ui.focus := some (if back && s.app.reuse.isNone then scopedRef s.app freezeBox else editor s.app) }, [])
   else if s.ui.focus == some (scopedRef s.app freezeBox) then
     ({ s with ui.focus := some (if back then editor s.app else gridlinesRef) }, [])
   else
@@ -56,7 +56,7 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
     if !bounds.contains p then (s, []) else
     let ui := (s.ui.setScroll xAxis (s.ui.scrollOf xAxis + dx)).setScroll yAxis (s.ui.scrollOf yAxis + dy)
     ({ s with ui }, [])
-  | .key .tab mods => traverseCells s mods.shift
+  | .key .tab mods => if s.app.field.marked.isSome then (s, []) else traverseCells s mods.shift
   | .key .enter mods =>
     let onField := s.ui.focus == some (editor s.app) || s.ui.focus == some (mirrorBar s.app)
     if s.app.naming || !onField || (s.app.inField && (!s.app.editing || sameValue s.app)) then
@@ -149,6 +149,26 @@ def gridMotion (s : Window) (e : Event) : Bool :=
 A replacement range from the input method always takes the normal field path. -/
 def formulaRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Cairn.Action :=
   let m := s.app
+  -- Only an actual native Copy owns a clipboard reservation. Pressing
+  -- the overflow control transfers focus but must never race a later Paste.
+  if let some r := s.ui.focus.filter (·.claim == 55) then
+    let back := { s with ui.focus := some (editor m) }
+    match e with
+    | .copy => (s, [.edit r .copy])
+    | .key .escape _ | .key .tab _ => (back, [])
+    | .key k _ =>
+      if ![Key.left,.right,.up,.down,.home,.finish,.pageUp,.pageDown].contains k then (s, [])
+      else if m.inField then (back, []) else localRoute cfg back e
+    | .insertText .. | .setMarked .. | .unmark | .paste .. | .selectAll | .cut | .undo | .redo => (s, [])
+    | .menuSelect 9 ref =>
+      -- A document delivery may have rebuilt surfaces from the model alone.
+      -- Revalidate against focus even if that snapshot enabled a stale Edit item.
+      if MenuItem.enabledOf (commands m true) ref != some true then (s, []) else
+      let (_, acts) := localRoute cfg s e
+      if acts.isEmpty then (s, []) else (back, acts)
+    | .pointerDown .. => localRoute cfg back e
+    | _ => localRoute cfg s e
+  else
   let ordinary := fun _ : Unit => localRoute cfg s e
   let items := choices m
   match e with
@@ -307,7 +327,10 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .pointerMove _, some ⟨43, _⟩ => { ui with hover := ui.pressed }
     | _, _ => ui
   -- Reveal once on entry (including from a panned bar), then respect pans.
-  let ui := if barActive t && (!barActive s.app || picker) then
+  let ui := if (barActive t && (!barActive s.app || picker)) ||
+      (t.inspector && (!s.app.inspector || t.visiblePanel != s.app.visiblePanel)) ||
+      (t.page.selection != s.app.page.selection && acts.any (fun a => match a with
+        | .press ⟨52,_⟩ => true | _ => false)) then
       revealCell t ui t.page.selection.origin else ui
   finishDelivery app cfg { r with ui } { c with app := t, effs := effects }
 
@@ -328,7 +351,20 @@ def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × L
   | .reply .. => Runtime.step app cfg s e
   | _ => interaction cfg s e
 
-def desktopStep (cfg : Runtime.Config) := withMenuKeys (windowStep cfg)
+/-- Focus is window state. Publish the matching Edit menu after every event,
+including between events in a single batch. Native validation, shortcuts and
+explicit menu selections then consult the very same command list. -/
+def focusedStep (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
+  let (next, effects) := windowStep cfg s e
+  let copying := next.ui.focus.any (fun r : ControlRef => r.claim == 55)
+  if copying || s.ui.focus.any (fun r : ControlRef => r.claim == 55) then
+    let surfaces := next.surfaces.map fun
+      | Shown.bar 9 _ => Shown.bar 9 (commands next.app copying)
+      | other => other
+    ({ next with surfaces }, effects)
+  else (next, effects)
+
+def desktopStep (cfg : Runtime.Config) := withMenuKeys (focusedStep cfg)
 
 def desktopBytes (cfg : Runtime.Config) (s : Window) (events : ByteArray) :=
   runBytes (desktopStep cfg) Frame.boundary s events

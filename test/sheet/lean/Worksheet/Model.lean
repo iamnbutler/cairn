@@ -79,6 +79,10 @@ structure BarContext where
   selection : Selection
 deriving BEq, Repr
 
+inductive Panel where
+  | info | format | objects
+deriving BEq, Repr
+
 structure Model where
   book : Workbook.State
   cache : List Calculation := calculate [] opening
@@ -86,6 +90,12 @@ structure Model where
   /-- Page identity and the focus at the time the pan was recorded. -/
   offsets : List (Nat × Pos × Int × Int) := []
   naming : Bool := false
+  tableName : Option Nat := none
+  nameSession : Nat := 0
+  panel : Panel := .info
+  objectIndex : Nat := 0
+  /-- Session-only generation for contextual controls. Never restored from history. -/
+  generation : Nat := 0
   preview : Option (Fin colCount × Option Nat) := none
   field : Text.Field
   /-- Divergent text, a pending destination or an active composition. -/
@@ -139,7 +149,12 @@ contain identical bytes. Its concurrent bar has the next key. -/
 def editorAt (slot : Nat) (p : Pos) (mirror : Bool := false) : ControlRef :=
   ⟨25, slot * 256 + 2 * (cellKey p - 1) + (if mirror then 1 else 0)⟩
 
-def editor (s : Model) := if s.naming then scopedRef s ⟨34, 0⟩ else editorAt s.slot s.page.selection.origin
+def contextual (s : Model) (claim key : Nat) : ControlRef :=
+  ⟨claim, s.generation * 256 + key⟩
+
+def editor (s : Model) :=
+  if !s.naming then editorAt s.slot s.page.selection.origin
+  else if s.tableName.isSome then ⟨54, s.nameSession⟩ else scopedRef s ⟨56, 0⟩
 def mirrorBar (s : Model) := editorAt s.slot s.page.selection.origin true
 
 theorem editor_identity (u v : Nat) (p q : Pos) (a b : Bool)
@@ -178,7 +193,7 @@ def readField (w : Workbook.Book) : Text.Field :=
   { field with anchor := 0 }
 
 def cancelDraft (s : Model) : Model :=
-  { s with reuse := none, naming := false, field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
+  { s with reuse := none, naming := false, tableName := none, field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
 
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
@@ -241,7 +256,8 @@ def finishRead (s : Model) (r : Reply) : Model :=
     | .error _ => { t with fileNotice := .invalid }
     | .ok w =>
       if replaceable s then
-        { barSerial := s.barSerial, inspector := s.inspector, gridlines := s.gridlines, largeRows := s.largeRows
+        { nameSession := s.nameSession, generation := s.generation + 1, panel := s.panel, objectIndex := s.objectIndex
+          barSerial := s.barSerial, inspector := s.inspector, gridlines := s.gridlines, largeRows := s.largeRows
           cache := calculate [] w, slots := ⟨s.nextSlot, w.sheets.map (·.id), w.nextId⟩
           book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
           source := .stored bytes, verified := true, nextReq := s.nextReq }
@@ -287,12 +303,14 @@ def committed (s : Model) (a : Workbook.Action) : Bool :=
 
 def refreshed (s : Model) (a : Workbook.Action) (r : Workbook.Result) :=
   match a with
-  | .select .. | .activate .. | .resize .. | .freeze .. | .rename .. | .style .. | .move .. => s.cache
+  | .select .. | .activate .. | .resize .. | .freeze .. | .rename .. | .objects .. | .style .. | .move .. => s.cache
   | _ => if r.error.isSome then s.cache else calculate s.cache r.state.current
 
 def perform (s : Model) (a : Workbook.Action) : Model :=
   let result := Workbook.update s.book a
   { s with
+    generation := if result.error.isSome then s.generation else s.generation + 1
+    tableName := if result.error.isSome then s.tableName else none
     book := result.state, cache := refreshed s a result, preview := none
     doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
@@ -397,13 +415,26 @@ theorem refused_candidate (s : Model) (op : TextOp) (a : Workbook.Action)
     input s op = (s, []) := by
   simp only [input, candidate, blocked, Bool.false_eq_true, ↓reduceIte]
 
+def nameText (s : Model) : String :=
+  match s.tableName with
+  | some i => (s.page.objects[i]?.map Workbook.Artifact.name).getD ""
+  | none => s.page.name
+
+def nameWrite (s : Model) : Workbook.Action :=
+  match s.tableName with
+  | none => .rename s.page.id s.field.textString
+  | some i => .objects (s.page.objects.modify i fun a =>
+    match a.kind with
+    | .table t => { a with kind := .table { t with name := s.field.textString } }
+    | _ => a)
+
 def sameValue (s : Model) : Bool :=
-  s.field.textString == (if s.naming then s.page.name else (s.page.get s.page.selection.origin).source)
+  s.field.textString == (if s.naming then nameText s else (s.page.get s.page.selection.origin).source)
 
 def submit (s : Model) : Model :=
   if s.editing then
     if sameValue s then cancelDraft s else
-    perform s (if s.naming then .rename s.page.id s.field.textString else .edit s.field.textString)
+    perform s (if s.naming then nameWrite s else .edit s.field.textString)
   else if s.inField then cancelDraft s else s
 
 theorem unchanged_return (s : Model) (h : s.editing = false ∨ sameValue s = true) :
@@ -466,7 +497,7 @@ def rangeDrag (s : Model) (k : Nat) (d : Drag) : Model :=
 def metadata (s : Model) (a : Workbook.Action) : Model :=
   let t := changeBook s a
   { t with reuse := s.reuse, field := s.field, inCell := s.inCell, inField := s.inField, editing := s.editing,
-           naming := s.naming }
+           naming := s.naming, tableName := s.tableName }
 
 def setWidth (s : Model) (k : Nat) (width : Option Nat) : Model :=
   if h : k < colCount then metadata s (.resize ⟨k, h⟩ width) else s
@@ -537,7 +568,7 @@ def renameStart (s : Model) : Model :=
   let t := submit s
   if t.editing then t else
     { t with field := { Text.Field.ofString t.page.name "Sheet name" with anchor := 0 },
-             naming := true, inField := true, editing := true, inCell := false, notice := .ready }
+             naming := true, tableName := none, inField := true, editing := true, inCell := false, notice := .ready }
 
 def pageIndex (s : Model) := s.book.current.sheets.findIdx (·.id == s.page.id)
 def sheetCommand (s : Model) (k : Nat) : Model :=
@@ -560,9 +591,5 @@ def sheetEnabled (s : Model) (k : Nat) : Bool :=
 def formats : List (String × Workbook.NumberFormat) :=
   [("General", .general), ("Integer", .integer), ("Decimal", .decimal),
    ("Currency", .currency), ("Percent", .percent)]
-
-def formatCells (s : Model) (k : Nat) :=
-  let f := (formats[k]?).getD ("General", .general)
-  metadata s (.style { format := some f.2 })
 
 end Sheet.Desktop

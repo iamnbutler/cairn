@@ -23,17 +23,21 @@ if CommandLine.arguments.contains("--save-check") {
 func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
     // The worksheet currently uses a light paper palette, including its tabs.
     NSApplication.shared.appearance = NSAppearance(named: .aqua)
-    let toolbar = NativeToolbar(identifier: "Worksheet.WorkbookCommands", items: [
+    let toolbar = NativeToolbar(identifier: "Worksheet.WorkbookCommands.v4", items: [
         .command(.init(claim: 31), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 38), .init(claim: 41)]),
         .command(.init(claim: 32), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 38, key: 1)]),
         .space, .command(.init(claim: 24), symbol: "plus.rectangle.on.rectangle", priority: .high),
+        .command(.init(claim: 46), symbol: "tablecells", priority: .high),
+        .command(.init(claim: 47), symbol: "chart.bar", priority: .high),
         .command(.init(claim: 39), symbol: "function", priority: .high),
         .flexibleSpace, .space,
         .command(.init(claim: 29), symbol: "square.and.arrow.down", priority: .high),
         .command(.init(claim: 37), symbol: "arrow.clockwise", priority: .low),
-        .space, .command(.init(claim: 11), symbol: "sidebar.right", priority: .high)
+        .space, .command(.init(claim: 48), symbol: "paintbrush", priority: .high),
+        .command(.init(claim: 11), symbol: "sidebar.right", priority: .high)
     ], queuedShortcuts: true, initialDisplayMode: .iconOnly,
-       slotKeyMasks: [.init(claim: 39): 0, .init(claim: 31): 7, .init(claim: 32): 255, .init(claim: 24): 255,
+       slotKeyMasks: [.init(claim: 46): 0, .init(claim: 47): 0,
+                      .init(claim: 39): 0, .init(claim: 31): 7, .init(claim: 32): 255, .init(claim: 24): 255,
                       .init(claim: 29): 255, .init(claim: 37): 255])
     return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
                            makeWorld: { _ in world }) { LeanCore(app) }

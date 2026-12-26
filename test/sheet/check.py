@@ -31,7 +31,8 @@ def check_audit():
     for name in ("Sheet.Codec.decode_encode", "Sheet.Workbook.decode_encode", "Sheet.Workbook.decode_checked", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
-                 "Sheet.Desktop.change_exact", "Sheet.Desktop.metadata_exact", "Sheet.Desktop.width_exact",
+                 "Sheet.Desktop.objects_exact", "Sheet.Desktop.context_fits", "Sheet.Desktop.Scale.inside",
+                 "Sheet.Desktop.metadata_target", "Sheet.Desktop.change_exact", "Sheet.Desktop.metadata_exact", "Sheet.Desktop.width_exact",
                  "Sheet.Desktop.choice_safe", "Sheet.Desktop.begin_safe", "Sheet.Desktop.freeze_exact", "Sheet.Desktop.editor_fits", "Sheet.Desktop.add_active", "Sheet.Desktop.picked_range",
                  "Sheet.Workbook.Page.recalc_eq", "Sheet.Desktop.save_roundtrip",
                  "Sheet.Desktop.draft_preserves_document", "Sheet.Desktop.grid_paste",
@@ -63,7 +64,7 @@ def check_capture():
                                                if c["ref"] == "^16#1"), "A1 editor missed the cell")
         first = 2 if i == 1 else 1
         require([c["key"] for c in cells] == list(range(first, 129)), "missing or reordered cells")
-        require({c["claim"] for c in controls} == {12, 16, 20, 24, 25, 35, 42, 43, 44}, "duplicate commands or missing inspector")
+        require({c["claim"] for c in controls} == {12, 16, 20, 24, 25, 35, 43, 44, 49, 50}, "duplicate commands or missing inspector")
         keys = [c["key"] for c in controls if c["claim"] == 25]
         require(sorted(keys) == [[0], [0, 1], [16], [86], [86], [86], [86], [86]][i],
                 "editor identity did not follow the selected cell")
@@ -79,6 +80,8 @@ def check_capture():
 def check_clipboard_order():
     lines = Path("build/clipboard-order.log").read_text().splitlines()
     require("worksheet grid PASS" in lines, "missing no-gap clipboard replay")
+    amount = "-" + "8" * 59 + "7"
+    require(f"no-gap summary destination {amount} board {amount}" in lines, "lost full summary during ordered Paste")
     for cut in ("false", "true"):
         require(any(line.startswith(f"no-gap cut={cut} destination=67 ") for line in lines),
                 f"missing private clipboard destination for cut={cut}")
@@ -110,7 +113,7 @@ def check_fuzz():
 def check_walk(result):
     require(result["mode"] == "runtime" and result["sequences"] == 10 and result["stepsRun"] == 400
             and result["failingSequences"] == 0, "incomplete runtime fuzz run")
-    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^43", "^44", "^20", "^21", "^45", "^37", "^38", "^24", "^29", "^33", "^34", "^35", "^42", "^39", "^40", "^41"):
+    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^43", "^44", "^20", "^21", "^45", "^37", "^38", "^24", "^29", "^33", "^56", "^35", "^46", "^47", "^48", "^49", "^50", "^51", "^52", "^53", "^54", "^55", "^39", "^40", "^41"):
         checks = result["claims"][ref]["checks"]
         require(checks["presence"] == 410, f"{ref} missing initial or step presence checks")
         if ref in ("^31", "^32"):

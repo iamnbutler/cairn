@@ -36,8 +36,15 @@ make -C test/sheet check
   the arrow keys. The top-left corner is the write origin and appears in the bar.
   Arrows move from the focus end. Drag headings to select rows or columns.
   Tab moves in reading order. With the inspector open, Tab at H16 or Shift-Tab
-  at A1 moves to Gridlines. Space toggles the focused checkbox. Tab returns
-  from Gridlines to the grid. With the inspector hidden Tab wraps.
+  at A1 transfers focus to Gridlines without submitting, in every panel.
+  Space toggles Gridlines while keeping focus there. Tab returns to the grid.
+  With the inspector hidden Tab wraps.
+- **Tab submits when moving to a neighbor.** Start at C1 containing `99`.
+  Type `=SUM(` or `=A17` with no completion open. Tab writes exactly that
+  source, including the error, and moves to D1. Shift-Tab writes it and moves
+  to B1. One Undo restores C1 to `99`. The same rules apply inside a table.
+  Plain Tab chooses a visible completion instead. During marked composition
+  neither key commits. Insert Formula proposals have their own review step.
 - Type to replace the origin cell. Double-click the cell or click the entry bar
   to edit its source. Both views share a draft, caret, marked text and field
   history. In text mode arrows move the caret. Return commits a change and
@@ -49,7 +56,7 @@ make -C test/sheet check
   computed values or errors. Select an error to correct its original text.
   The source spelling is significant. Changing `007` to `7`, `1.0` to `1.00` or
   `=1+1` to `=2` creates a write. Moving a caret or selecting a substring leaves
-  the document untouched. The [v3 policy](../../docs/workbook.md#bounds-and-file-format)
+  the document untouched. The [legacy label policy](../../docs/workbook.md#bounds-and-file-format)
   preserves v2 labels even if their text looks like a new number. To convert a
   legacy `1.5` label to an amount, enter a different spelling such as `1.50`
   or use mixed grid paste. Re-entering the exact same text in the bar keeps
@@ -122,18 +129,55 @@ make -C test/sheet check
   can still propagate errors.
   Values keep their full precision when displayed with rounding.
 
+## Tables and charts
+
+Select a rectangle and use the toolbar or **Insert → Table**. The selected
+cells remain ordinary editable cells. A leading row of labels and blanks
+starts as a header if it contains a label. Use **Header row** to
+include or exclude that row from the sums. Edit header cells directly.
+**Rename** opens the optional table name in the bar. Return accepts it,
+clearing it removes the name, and Escape cancels the draft. Toggle alternating
+rows and column totals independently. Explicit cell fills take precedence over
+bands. The Items panel shows exact numeric sums under the column labels or
+letters. An em dash means no numeric results. Errors, blanks and text contribute
+nothing. No formulas or labels are written into neighboring cells.
+
+**Insert → Chart** requires at least one numeric result. A horizontal range
+starts as a row series. Otherwise the first column with the most numbers
+wins. Use the series button to cycle, the direction button to switch rows
+and columns and the type button to switch bars and dots. The first column
+(or first row) supplies text labels when available. Coordinates identify
+other points. Every mark uses the committed rational result and a common
+scale spanning the series and zero. A hollow mark means zero. A label,
+a blank result or an error has no numeric mark. Changes to referenced
+cells update the chart even when the formula text stays the same.
+
+Both commands open **Items** beside the grid. Apply or cancel active
+drafts and formula proposals before inserting or changing objects. Use the
+arrows to browse objects on this page and the range button to select the
+source. A page can contain up to eight objects. Tables cannot overlap one
+another. Charts can share sources with tables or other charts. Remove an
+object to free a slot. Removing a table also removes its caption, bands,
+header role and computed totals. Every cell, formula and independently
+applied style remains. Undo and Redo include all object changes.
+
 ## Layout and format
 
 The inspector (⌥⌘I) applies General, Integer, Decimal, Currency or Percent to
 the selection. General shows a terminating decimal with up to twelve places or
 the exact fraction. Decimal, dollar currency and percent show two places.
-An existing format, unchanged rename or unchanged width preserves Redo. Stored
-alignment, weight, italic and fill also render. Only number formats have editing
-controls in this version. Negative amounts display the ASCII minus before the dollar sign, as in
+An existing format, unchanged rename or unchanged width preserves Redo. Use the paintbrush, Format menu or Format panel to
+set alignment, bold, italic and fill. Each choice changes just that attribute
+in the selection. The first swatch clears fill. Use Inspector or Info to
+return to the selection summary. Negative amounts display the ASCII minus before the dollar sign, as in
 `-$0.20`. The grid uses the same Core Text advances and font settings as
 layout. It keeps compact type and insets until the amount fits at the larger
 size. Hash marks indicate numeric overflow. Select the cell to see its
-source or inspect the full value through accessibility.
+source or inspect the full value through accessibility. The inspector and
+footer measure complete signed numbers in their display font. When a number
+really overflows, select the hash button and use ⌘C to copy its full accessible
+value. This focus is read-only. Escape or Tab returns to the editor with
+your draft and selection intact. Click a cell to paste there.
 
 Drag a letter divider to preview a 40–640 point width. Release commits once,
 even after hundreds of moves. A return to the original point retains the original
@@ -152,7 +196,7 @@ over the grid. Gridlines, inspector visibility and row spacing survive Reopen.
 
 The native titlebar shows **Untitled**. Use View → Customize Toolbar… to
 rearrange or remove items and ⌥⌘T to toggle the toolbar. The app now uses
-`Worksheet.WorkbookCommands` because the new commands have different claim ids.
+`Worksheet.WorkbookCommands.v4` because the new commands have different claim ids.
 AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 
 | Command | Key | Claim |
@@ -165,10 +209,15 @@ AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 | Choose function | ↑, ↓, Tab or Return | ^40 |
 | Cancel or apply formula | Escape or Return | ^41 |
 | Insert → Sheet | ⇧⌘N | ^24 |
-| Sheet actions, name editor and tabs | | ^33, ^34, ^35 |
+| Sheet actions, name editor and tabs | | ^33, ^56, ^35 |
 | Cells, headers, shared editor | | ^16, ^20, ^25 |
 | Resize, freeze and width commands | | ^43, ^44, ^45 |
-| Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^42 |
+| Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^50 |
+| Insert → Table, Chart | | ^46, ^47 |
+| Format and inspector navigation | | ^48, ^49 |
+| Edit or remove object, select its source | | ^51, ^52 |
+| Name a table, edit its name | | ^53, ^54 |
+| Copy an overflowing value | | ^55 |
 
 Draft Undo takes precedence. In a cell, Undo back to the unmarked original and
 Undo once more to reach committed history. During a rename both directions stay
@@ -193,6 +242,11 @@ slots. Sheet commands use claim and low byte. The Undo slot matches
 the low three bits to distinguish draft directions and the keyed Cancel
 command from Apply. Redo checks the low byte. Formula uses the
 claim alone to find its toolbar slot, then dispatches the full editor key.
+Table and Chart use the same slot matching with a session generation
+in the dispatched key. Successful page transitions, history, imports and
+panel navigation invalidate old contextual controls. At 2²⁴ generations
+those controls stop accepting actions. Table name sessions use a separate
+32-bit counter, unchanged on a refused name or metadata edit.
 Dispatch and validation require full refs. Each set of completion buttons
 has a fresh serial tied to the editor role, slot, origin, source, directed cell
 selection, mark and caret. Moving away and returning to identical text
@@ -242,9 +296,9 @@ and compares the file again before every write, including Retry. If it changed
 without a Reopen, restore the original before retrying. This assumes a trusted
 checkout and no external writer racing the comparison and atomic replacement.
 There is no continuous file monitoring, crash recovery or file picker.
-The [checked codec](../../docs/workbook.md) imports bounded v1 and v2 files
-and writes v3. The host rejects files above 512 KiB before reading them. The
-codec checks lengths, tags and the Adler-32 payload checksum on v2 and v3.
+The [checked codec](../../docs/workbook.md) imports bounded v1, v2 and v3 files
+and writes v4. The host rejects files above 512 KiB before reading them. The
+codec checks lengths, tags and the Adler-32 payload checksum on v2 through v4.
 An encode failure never dispatches a write. A failed import leaves the current
 document, draft and both stacks intact. Replacing the book clears the old
 calculation cache, capture, scroll offsets and command identity context.
@@ -263,6 +317,15 @@ after Undo and protection after a failed read.
 [Checks.Live](lean/Checks/Live.lean) exercises spelling, v2 interpretation,
 cache reuse, contextual refs, rejected drafts, high ids and captured gestures
 through the production event adapter.
+
+[Checks.Objects](lean/Checks/Objects.lean) compares signed bar rectangles
+before and after changing a dependency. It also exercises stale targets,
+range formats, object limits and keyboard traversal. It replays marked
+names that equal the active cell, and verifies read-only Copy stays isolated
+when a document delivery rebuilds the Edit menu. The full-size source test
+checks row 16, the eighth column total and the removal action around both
+the 620- and 640-point height changes. The native save replay
+opens the v4 bytes in a restarted core with a private file service.
 
 The native replays link the same Lean archive as the app. See
 `build/save.log`, `build/toolbar.log`, `build/grid.log`, `build/clipboard-order.log`

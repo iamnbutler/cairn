@@ -1,5 +1,5 @@
 module
-public import Worksheet.FormulaBar
+public import Worksheet.Objects
 
 @[expose] public section
 namespace Sheet.Desktop
@@ -23,7 +23,7 @@ def Geometry.left (g : Geometry) (c : Fin colCount) := (g.columns.toList.take c.
 
 def geometry (s : Model) (size : Size) : Geometry :=
   let width := size.w.toNat
-  let side := min 252 (max 204 (width * 22 / 100))
+  let side := if s.visiblePanel == .objects then 288 else min 252 (max 204 (width * 22 / 100))
   let available := if s.inspector then width - side - 1 else width
   let margin := if available < 800 then 12 else if available < 1100 then 16 else 22
   let index := if available < 800 then 36 else 42

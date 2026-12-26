@@ -200,6 +200,23 @@ enum GridCheck {
                 print("no-gap mixed Sheet 2 cut=\(cut) source and trailing blank row preserved")
                 try settle([.key(.escape, Mods())])
             }
+            try click(cell(1))
+            try settle()
+            let amount = "-" + String(repeating: "8", count: 60)
+            try settle([.paste(amount + "\t1")])
+            let expected = "-" + String(repeating: "8", count: 59) + "7"
+            guard let total = frame.ax.first(where: { $0.control?.claim == 55 && $0.value == expected })
+            else { throw SaveCheck.Failure("missing overflow total") }
+            board.clearContents()
+            try require(board.setString("9988", forType: .string), "clipboard seed")
+            try click(total)
+            try send(#selector(NSText.copy(_:)))
+            try click(cell(6))
+            try send(#selector(NSText.paste(_:)))
+            try drainPaste()
+            print("no-gap summary destination", try cell(6).value, "board", board.string(forType: .string) ?? "")
+            try require(try cell(6).value == expected && board.string(forType: .string) == expected,
+                        "overflow clipboard ordering")
             return
         }
         try settle([.undo])

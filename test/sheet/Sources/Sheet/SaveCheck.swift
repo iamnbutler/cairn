@@ -371,7 +371,7 @@ enum SaveCheck {
         try choose(29)
         try step(execute(1))
         try start()
-        try require(try cells() == migrated, "v3 reload after migration")
+        try require(try cells() == migrated, "v4 reload after migration")
         try click(16, 7)
         try require(frame.textInput?.text == "-0.20", "lost signed source after migration")
         try click(16, 8)
@@ -392,6 +392,51 @@ enum SaveCheck {
         try shown("Read failed")
         try require(command(29)?.enabled == false, "overwrite after oversized read")
         print("worksheet · v1 signed, zero and blank migrated with decimals and formula, oversized read blocked")
+        // A new core opens the bytes from the real confined file service.
+        // This also checks the table and chart have no dependency on editor state.
+        try v1.write(to: file.url, options: .atomic)
+        try start()
+        try click(16, 1)
+        try step(.paste("Site\tValue\nWest\t=-A5\nEast\t=2*A5\nNorth\t0\n5\t"))
+        try choose(46)
+        try choose(47)
+        func inspector(_ claim: UInt32, _ index: UInt32) throws {
+            guard let ref = frame.ax.compactMap(\.control).first(where: {
+                $0.claim == claim && $0.key % 256 == index
+            }) else { throw Failure("missing inspector control ^\(claim)/\(index)") }
+            try click(claim, ref.key)
+        }
+        try inspector(51, 4)
+        try choose(48)
+        try click(16, 10)
+        try inspector(50, 3)
+        try inspector(50, 5)
+        try inspector(50, 15)
+        try choose(29)
+        try step(execute(1))
+        let v4 = try Data(contentsOf: file.url)
+        try require(v4.first == 4, "object file version")
+        try start()
+        try require(try cells()[9] == "-$5.00" && frame.textInput?.text == "=-A5", "source or style lost")
+        try inspector(49, 2)
+        try shown("Table   1 of 2")
+        try inspector(49, 4)
+        try shown("Dots")
+        try shown("-5")
+        try click(16, 33)
+        try step(.paste("7"))
+        try require(try cells()[9] == "-$7.00", "disk formula did not recalculate")
+        try shown("-7")
+        try shown("14")
+        try choose(31)
+        try shown("-5")
+        try click(16, 10)
+        try inspector(49, 1)
+        for i: UInt32 in [3, 5, 15] {
+            try require(frame.ax.contains { $0.control?.claim == 50 && ($0.control!.key % 256) == i &&
+                $0.checked == true }, "lost style \(i) on disk")
+        }
+        print("worksheet · private v4 disk restart kept table, chart, style, formula and live dependency")
         // Lose a successful disk callback entirely. Neither an old completion
         // nor a future id can retire the missing ticket or start a competing save.
         try v1.write(to: file.url, options: .atomic)

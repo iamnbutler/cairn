@@ -10,38 +10,49 @@
 8	move	retired	30c3da06369f4a2f	Reopen the worksheet
 9	place	active	-	Worksheet commands
 10	move	retired	c648549783c44213	Undo or redo in the entry field
-11	move	active	2f799ba479ed39fb	Show or hide the inspector
-12	move	active	e4464c9e0fd0b476	Show or hide gridlines
+11	move	active	127db7367f847df6	Show or hide the inspector
+12	move	active	ab5aa979ee201916	Show or hide gridlines
 13	move	retired	b1a9dfe942ffc68b	Clear contents
 14	move	retired	f5702d0acf93d178	Undo a write
 15	move	retired	419352ff3500d86b	Redo a write
-16	move	active	ab5aa9f479e84621	Select or edit cells
+16	move	active	30e7a0f959f4541c	Select or edit cells
 17	move	retired	320089f22dcbb14b	Edit in place or paste cells
 18	move	retired	1bd673bc519777e6	Resize a column
 19	move	retired	d41d24578987aae7	Freeze or unfreeze the first row
-20	move	active	0a3bb22ec66eaba9	Select rows or columns
-21	move	active	f372115c23d16a21	Toggle large rows
+20	move	active	e4a19b02d29831cf	Select rows or columns
+21	move	active	135c8d77db5c631a	Toggle large rows
 22	move	retired	b5737f8ed1334dca	Adjust the focused column
 23	move	retired	f8f859bfae2b83a9	Undo or redo the shared draft
-24	move	active	b4b771faced91677	New Sheet
-25	move	active	f204e4090344e710	Edit in place or paste cells
+24	move	active	d4ac932c9828ace7	New Sheet
+25	move	active	3071bb4c9c431258	Edit in place or paste cells
 26	move	retired	b99729326fa2e398	Resize a column
 27	move	retired	8b667597a78f9337	Freeze or unfreeze the first row
 28	move	retired	a3ea5695438ffd53	Adjust the focused column
-29	move	active	406308ea60b9c0eb	Save the worksheet
-30	move	active	7c28c96ce4be4db3	Clear contents
-31	move	active	32c1625abdbb61bc	Undo a write
-32	move	active	c30aadb9d7ef8ba2	Redo a write
-33	move	active	32461bea8a5bab2e	Manage active sheet
-34	move	active	c5ee5a0e9809df48	Edit sheet name
-35	move	active	3b2bc9bae97ca4f6	Switch sheets
+29	move	active	be0912573c277f26	Save the worksheet
+30	move	active	c50a6cf2d3752d35	Clear contents
+31	move	active	536cb7661b9cc92e	Undo a write
+32	move	active	55a8df5740eb7148	Redo a write
+33	move	active	cf4264ac0fcb67c2	Manage active sheet
+34	move	retired	c5ee5a0e9809df48	Edit sheet name
+35	move	active	531bf6e64ea551c5	Switch sheets
 36	move	retired	2fbf7bedc4af3fdf	Format selected cells
-37	move	active	145b73f9d79aa583	Reopen the worksheet
-38	move	active	e04656abef39f8ba	Undo or redo the shared draft
-39	move	active	7b464518ad72d603	Insert Formula
-40	move	active	c41e3826a59410ab	Complete a function
-41	move	active	90c28ef639152fc5	Apply or cancel a formula
-42	move	active	76fc16d62e68960f	Format selected cells
-43	move	active	6769c5a61db078b4	Resize a column
-44	move	active	60dd9d5a2f88fd9a	Freeze or unfreeze the first row
-45	move	active	c783b89f4522cee3	Adjust the focused column
+37	move	active	1708e5e228cff14b	Reopen the worksheet
+38	move	active	18b7471a3b090d60	Undo or redo the shared draft
+39	move	active	d8eb4606a6346eed	Insert Formula
+40	move	active	5eaeb03d0360ff45	Complete a function
+41	move	active	4f165645096745c1	Apply or cancel a formula
+42	move	retired	76fc16d62e68960f	Format selected cells
+43	move	active	893ac2c5d23c71a5	Resize a column
+44	move	active	ec69124bab1bca1e	Freeze or unfreeze the first row
+45	move	active	426b64854ddd3b49	Adjust the focused column
+46	move	active	f578c651583cab0c	Insert Table
+47	move	active	7fc510e3409fbfca	Insert Chart
+48	move	active	19dd6c6debb081a1	Format
+49	move	active	203ea72200727363	Browse the inspector
+50	move	active	79e3d707da9a85c5	Style the selected range
+51	move	active	2dd6ebe66e58c2da	Edit or remove an object
+52	move	active	877ac8ada2a6d5bd	Select object source
+53	move	active	bfa85b592ef13212	Name a table
+54	move	active	beb70ea1e7dad42f	Edit table name
+55	move	active	bcb9aaecf128be8b	Select and copy full amount
+56	move	active	89b3d631407df948	Edit sheet name
