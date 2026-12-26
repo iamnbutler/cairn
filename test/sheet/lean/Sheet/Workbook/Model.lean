@@ -30,12 +30,12 @@ deriving BEq, Repr, DecidableEq
 def Error.message : Error → String
   | .invalidInteger => "Whole numbers only. Use mixed paste for text, formulas or empty cells."
   | .emptyPaste => "No text to paste."
-  | .invalidQuote => "Check the quotes. Each field must fit on one line without tabs."
+  | .invalidQuote => "Quote the whole field and double any internal quotes."
   | .jagged => "Every row needs the same number of cells."
   | .overflow => "The selection would extend beyond the sheet."
   | .control => "Use single-line text without control characters."
   | .tooLarge => "This exceeds a workbook size limit."
-  | .invalidName => "Use a visible, single-line sheet name without direction controls."
+  | .invalidName => "Enter a visible name without direction controls."
   | .duplicateName => "A sheet already has this name."
   | .invalidId => "Missing or duplicate sheet identifier."
   | .lastPage => "A workbook needs at least one sheet."
@@ -81,13 +81,15 @@ def Style.apply (s : Style) (p : StylePatch) : Style :=
 structure Cell where
   source : String := ""
   style : Style := {}
+  /-- V2 treated bare amounts other than integers as opaque text. -/
+  legacyLabel : Bool := false
 deriving BEq, Repr, DecidableEq
 
 /-- Same grammar as Sheet.parseInteger, without constructing a big integer. -/
 def isInteger (s : String) := !s.contains '_' && s.isInt
 
 def Cell.isLabel (c : Cell) : Bool :=
-  !c.source.isEmpty && !c.source.startsWith "=" && !isInteger c.source
+  !c.source.isEmpty && !c.source.startsWith "=" && (c.legacyLabel || !Formula.isAmount c.source)
 
 structure Page where
   id : Nat := 1
@@ -124,7 +126,8 @@ def Page.inputsFit (p : Page) : Bool :=
 
 /-- Compare the inputs to a cached calculation after a document transition. -/
 def Page.sameSources (p q : Page) : Bool :=
-  Formula.positions.all fun pos => (p.get pos).source == (q.get pos).source
+  Formula.positions.all fun pos =>
+    (p.get pos).source == (q.get pos).source && (p.get pos).legacyLabel == (q.get pos).legacyLabel
 
 /-- Cache once per source grid. Labels are blank to references and aggregates.
 Even an unchecked page cannot feed oversized integers to the parser. -/
@@ -142,8 +145,8 @@ theorem Page.recalc_eq (p q : Page) (hp : p.inputsFit) (hq : q.inputsFit)
   have mem : pos ∈ Formula.positions :=
     List.mem_flatMap.mpr ⟨pos.row, List.mem_finRange _,
       List.mem_map.mpr ⟨pos.col, List.mem_finRange _, rfl⟩⟩
-  have sources := eq_of_beq (List.all_eq_true.mp same pos mem)
-  simp only [Cell.isLabel, sources]
+  obtain ⟨src, kind⟩ := Bool.and_eq_true _ _ |>.mp (List.all_eq_true.mp same pos mem)
+  simp only [Cell.isLabel, eq_of_beq src, eq_of_beq kind]
   rfl
 
 def singleLine (s : String) : Bool :=
@@ -153,6 +156,7 @@ def singleLine (s : String) : Bool :=
 
 def Cell.check (c : Cell) : Except Error Unit := do
   if c.source.utf8ByteSize > maxSourceBytes then throw .tooLarge
+  if c.legacyLabel && (isInteger c.source || !Formula.isAmount c.source) then throw .corrupt
   if !singleLine c.source then throw .control
   if c.source.utf8ByteSize > maxLabelBytes && c.isLabel then throw .tooLarge
 
@@ -183,7 +187,7 @@ def bidiControl (c : Char) : Bool :=
 
 /-- Conservative tab-name screen. Allow joiners inside ordinary text and emoji,
 but separators, format characters and common invisible fillers alone do not name a tab. -/
-def invisible (c : Char) : Bool :=
+def oldInvisible (c : Char) : Bool :=
   let n := c.toNat
   let between := fun lo hi => decide (lo ≤ n ∧ n ≤ hi)
   n == 32 || n == 0xa0 || n == 0xad || n == 0x34f || between 0x600 0x605 ||
@@ -195,6 +199,9 @@ def invisible (c : Char) : Bool :=
   between 0x13430 0x1343f || between 0x1bca0 0x1bca3 || between 0x1d173 0x1d17a ||
   between 0xe0000 0xe01ef
 
+def invisible (c : Char) : Bool :=
+  oldInvisible c || [0x17b4, 0x17b5, 0x1d159].contains c.toNat
+
 def validName (name : String) : Bool :=
   singleLine name && !name.toList.any bidiControl && !name.toList.all invisible
 
@@ -205,7 +212,8 @@ def Book.checkContents (b : Book) : Except Error Unit := do
   let ids := b.sheets.map (·.id)
   if !ids.contains b.activeId || ids.any (fun i => i == 0 || i ≥ b.nextId) ||
       ids.eraseDups.length != ids.length then throw .invalidId
-  if b.sheets.any (fun p => !validName p.name) then throw .invalidName
+  -- Allow an existing v2 name to survive export. Creation and rename are stricter.
+  if b.sheets.any (fun p => !singleLine p.name || p.name.toList.any bidiControl || p.name.toList.all oldInvisible) then throw .invalidName
   if (b.sheets.map Page.nameKey).eraseDups.length != b.sheets.length then throw .duplicateName
   for p in b.sheets do
     for row in p.cells do

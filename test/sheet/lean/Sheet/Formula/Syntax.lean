@@ -136,11 +136,26 @@ private def readRef (t : Token) : Except Diagnostic Pos := do
   let some p := Pos.ofNat? (row-1) (col-1) | throw fail
   return p
 
-private def decimal? (text : String) : Option Rat := do
+def decimal? (text : String) : Option Rat := do
   match text.splitOn "." with
   | [digits] => return Rat.ofInt (← digits.toNat?)
   | [whole, frac] => return mkRat (← (whole ++ frac).toNat?) (10 ^ frac.length)
   | _ => none
+
+/-- Bare amounts use exactly the formula literal conversion, with an optional
+sign and no whitespace, digit separators or expressions. -/
+def isAmount (text : String) : Bool :=
+  let body := if text.startsWith "-" || text.startsWith "+" then (text.drop 1).toString else text
+  match body.splitOn "." with
+  | [a] => !a.isEmpty && a.toSlice.all Char.isDigit
+  | [a,b] => !(a.isEmpty && b.isEmpty) && a.toSlice.all Char.isDigit && b.toSlice.all Char.isDigit
+  | _ => false
+
+def amount? (text : String) : Option Rat := do
+  guard (isAmount text)
+  let neg := text.startsWith "-"
+  let q ← decimal? (if neg || text.startsWith "+" then (text.drop 1).toString else text)
+  return if neg then -q else q
 
 private def problem (endPos : Nat) (ts : List Token) (err := Error.parse) : Diagnostic :=
   match ts with

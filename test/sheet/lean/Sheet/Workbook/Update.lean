@@ -84,7 +84,7 @@ def Page.write (p : Page) (rows : List (List String)) (strict : Bool) : Except E
       if strict && !isInteger text then throw .invalidInteger
       let some dest := Pos.ofNat? (o.row.val + i) (o.col.val + j) | throw .overflow
       let line := cells[dest.row.val]
-      let cell := { p.get dest with source := text }
+      let cell := { p.get dest with source := text, legacyLabel := false }
       cells := cells.set dest.row.val (line.set dest.col.val cell)
   return { p with cells, selection := ⟨o, last⟩ }
 
@@ -150,16 +150,17 @@ def State.apply (s : State) (a : Action) : Except Error State :=
   | .edit text => s.commit ((p.write [[text]] false).map b.replace)
   | .paste tsv => s.commit ((p.paste tsv true).map b.replace)
   | .pasteMixed tsv => s.commit ((p.paste tsv false).map b.replace)
-  | .clear => s.commit (.ok (b.replace (p.mapSelected fun c => { c with source := "" })))
+  | .clear => s.commit (.ok (b.replace (p.mapSelected fun c => { c with source := "", legacyLabel := false })))
   | .style patch =>
     s.commit (.ok (b.replace (p.mapSelected fun c => { c with style := c.style.apply patch })))
   | .resize col width => s.commit (.ok (b.replace { p with widths := p.widths.set col.val width }))
   | .freeze rows => s.commit (.ok (b.replace { p with frozenRows := rows }))
-  | .add name => s.commit (.ok (b.append { name }))
-  | .duplicate id name => s.commit do
+  | .add name =>
+    if !validName name then .error .invalidName else s.commit (.ok (b.append { name }))
+  | .duplicate id name => if !validName name then .error .invalidName else s.commit do
     let some src := b.find? id | throw .invalidId
     return b.append { src with name }
-  | .rename id name => s.commit do
+  | .rename id name => if !validName name then .error .invalidName else s.commit do
     let some src := b.find? id | throw .invalidId
     return b.replace { src with name }
   | .remove id => s.commit (b.remove id)
@@ -227,6 +228,10 @@ theorem history_bounded (s : State) (a : Action)
       (undo_commit s next candidate h).2.1
     cases a <;> simp only [State.apply] at ok
     all_goals try exact write _ ok
+    all_goals try
+      split at ok
+      · contradiction
+      · exact write _ ok
     · cases ok; exact bounded
     · split at ok
       · cases ok; exact bounded

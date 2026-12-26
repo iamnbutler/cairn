@@ -179,7 +179,7 @@ def header (n active next : Nat) := u32 n ++ u32 active ++ u32 next
 def single := header 1 1 2
 def first := onePage 1 "Sheet 1" ""
 def blank := single ++ first
-#guard (encode {}).toOption == some (frame blank) && (decode (frame blank)).toOption == some {}
+#guard roundTrips {} && (decode (frame blank)).toOption == some {}
 #guard failed (decode (frame (header 4294967295 1 2))) .corrupt &&
   failed (decode (frame (header 0 1 2))) .corrupt
 #guard failed (decode (frame (header 2 1 3 ++ first ++ onePage 1 "Other" ""))) .invalidId &&
@@ -197,7 +197,7 @@ def blank := single ++ first
   failed (decode (frame (blank.set i 255))) .corrupt
 #guard failed (decode (frame (blank.set (blank.length - 36) 39))) .invalidWidth &&
   failed (decode (frame (blank.set (blank.length - 4) 16))) .invalidFreeze
-#guard failed (decode ((frame blank).set! 0 3)) .version &&
+#guard failed (decode ((frame blank).set! 0 4)) .version &&
   failed (decode ((frame blank).set! 25 65)) .corrupt
 
 -- The total limits also apply to plausible wire input with legal individual lengths.
@@ -257,5 +257,25 @@ def quotedGrid := quotes.copyTSV.replace "\n" "\r\n"
 
 #guard failed (decode (frame (single ++ onePage 1 "\u200b" ""))) .invalidName &&
   failed (encode { sheets := [{ name := "\u202eAB" }] }) .invalidName
+
+def oldDecimal := frame (single ++ onePage 1 "Sheet 1" "1.5")
+#guard match decode oldDecimal with
+  | .error _ => false
+  | .ok b =>
+    let fresh := (step {current := b} (.edit "1.5")).current
+    b.active.recalc.get a1 == .blank && (b.active.get a1).isLabel &&
+    !b.active.sameSources fresh.active && fresh.active.recalc.get a1 == .number (mkRat 3 2) &&
+    roundTrips b && roundTrips fresh
+def amounts := run [.pasteMixed "0.1\t0.2\t=A1+B1\t-0.20\t+12.50\t1_0.4"]
+#guard (values amounts).take 6 == [.number (mkRat 1 10), .number (mkRat 1 5),
+  .number (mkRat 3 10), .number (mkRat (-1) 5), .number (mkRat 25 2), .blank]
+#guard roundTrips amounts.current && amounts.undo.redo == amounts
+#guard [0x17b4, 0x17b5, 0x1d159].all fun n =>
+  let name := String.singleton (Char.ofNat n)
+  refused pending (.add name) .invalidName && refused pending (.rename 1 name) .invalidName &&
+  refused pending (.duplicate 1 name) .invalidName &&
+  ((decode (frame (single ++ onePage 1 name ""))).toOption.any roundTrips)
+#guard (update pending (.rename 1 "क्‍ष")).error == none
+#guard refused pending (.pasteMixed "5\" pipe") .invalidQuote
 
 end Sheet.Workbook.Tests

@@ -39,7 +39,10 @@ private def prepare (s : String) : Slot :=
     | .ok e => .pending e
   else
     match parseInteger s with
-    | .error _ => .done (.error .parse) defaultBits
+    | .error _ =>
+      match amount? s with
+      | none => .done (.error .parse) defaultBits
+      | some q => .done (.number q) (max defaultBits (4 * (max q.num.natAbs q.den).log2 + 4))
     | .ok n => .done (.number n) (max defaultBits (4 * (n.natAbs.log2 + 1)))
 
 private abbrev Table := Vector (Vector Slot colCount) rowCount

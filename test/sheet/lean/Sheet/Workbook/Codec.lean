@@ -4,10 +4,10 @@ public import Sheet.Workbook.Model
 public import Sheet.Codec
 import Cairn.Frame.Bytes
 
-/-! Workbook v2 payload. Fixed geometry, bounded counts and length-prefixed UTF-8.
+/-! Workbook v2/v3 payload. Fixed geometry, bounded counts and length-prefixed UTF-8.
 The byte format and the decoder's exact consumption are proved together. -/
 
-namespace Sheet.Workbook.V2
+namespace Sheet.Workbook.Payload
 open Cairn.Wire
 
 private abbrev Bytes := List UInt8
@@ -91,15 +91,17 @@ private theorem format_enc (v : NumberFormat) (r : Bytes) :
 
 private def putCell (c : Cell) : Bytes :=
   Enc.str c.source ++ putTag aligns c.style.align ++ Enc.bool c.style.bold ++
-  Enc.bool c.style.italic ++ putTag fills c.style.fill ++ putTag formats c.style.format
+  Enc.bool c.style.italic ++ putTag fills c.style.fill ++ putTag formats c.style.format ++ Enc.bool c.legacyLabel
 
-private def cell : Dec Cell := do
-  return ⟨← text maxSourceBytes,
-    ⟨← tag aligns, ← Dec.bool, ← Dec.bool, ← tag fills, ← tag formats⟩⟩
+private def cell (old : Bool) : Dec Cell := do
+  let source ← text maxSourceBytes
+  let style : Style := ⟨← tag aligns, ← Dec.bool, ← Dec.bool, ← tag fills, ← tag formats⟩
+  if old then return { source, style, legacyLabel := !isInteger source && Formula.isAmount source }
+  return { source, style, legacyLabel := ← Dec.bool }
 
 private theorem cell_enc (c : Cell) (h : c.source.utf8ByteSize ≤ maxSourceBytes) (r : Bytes) :
-    cell (putCell c ++ r) = some (c, r) := by
-  simp only [cell, putCell, List.append_assoc, Dec.bind_apply, text_enc h (by decide),
+    cell false (putCell c ++ r) = some (c, r) := by
+  simp only [cell, Bool.false_eq_true, ↓reduceIte, putCell, List.append_assoc, Dec.bind_apply, text_enc h (by decide),
     align_enc, Dec.bool_enc, fill_enc, format_enc, Dec.pure_apply]
 
 private def putWidth (w : Option Nat) : Bytes := Enc.u32 (w.getD 0)
@@ -123,12 +125,12 @@ private def putPage (p : Page) : Bytes :=
   Enc.u32 p.id ++ Enc.str p.name ++ putPos p.selection.anchor ++ putPos p.selection.focus ++
   putVec (putVec putCell) p.cells ++ putVec putWidth p.widths ++ Enc.u32 p.frozenRows
 
-private def page : Dec Page := do
-  return ⟨← Dec.u32, ← text maxNameBytes, ⟨← pos, ← pos⟩, ← vec rowCount (vec colCount cell),
+private def page (old : Bool) : Dec Page := do
+  return ⟨← Dec.u32, ← text maxNameBytes, ⟨← pos, ← pos⟩, ← vec rowCount (vec colCount (cell old)),
     ← vec colCount width, ← Dec.u32⟩
 
 private theorem page_enc (p : Page) (h : p.Fits) (r : Bytes) :
-    page (putPage p ++ r) = some (p, r) := by
+    page false (putPage p ++ r) = some (p, r) := by
   have cells := vec_enc p.cells fun row hr =>
     vec_enc row (fun c hc => cell_enc c (h.2.2.2.2 row hr c hc))
   have widths := vec_enc p.widths fun w hw => width_enc w (h.2.2.2.1 w hw)
@@ -140,18 +142,18 @@ private theorem page_enc (p : Page) (h : p.Fits) (r : Bytes) :
 private def pack (b : Book) : List UInt8 :=
   Enc.u32 b.sheets.length ++ Enc.u32 b.activeId ++ Enc.u32 b.nextId ++ b.sheets.flatMap putPage
 
-private def book : Dec Book := do
+private def book (old : Bool) : Dec Book := do
   let n ← Dec.u32
   if n = 0 ∨ n > maxPages then Dec.fail
   else
     let activeId ← Dec.u32
     let nextId ← Dec.u32
-    return { sheets := ← Dec.count page n, activeId, nextId }
+    return { sheets := ← Dec.count (page old) n, activeId, nextId }
 
-private def parse (bs : List UInt8) : Option Book := Dec.run book bs
+private def parse (old : Bool) (bs : List UInt8) : Option Book := Dec.run (book old) bs
 
 private theorem parse_pack (b : Book) (h : b.Fits) (ne : b.sheets ≠ []) :
-    parse (pack b) = some b := by
+    parse false (pack b) = some b := by
   have count : FitsU32 b.sheets.length := Nat.lt_of_le_of_lt h.1 (by decide)
   have nonzero := List.length_pos_iff.mpr ne
   have pages := Dec.count_enc b.sheets (fun p hp => page_enc p (h.2.2.2 p hp)) []
@@ -161,12 +163,12 @@ private theorem parse_pack (b : Book) (h : b.Fits) (ne : b.sheets ≠ []) :
     Dec.u32_enc (show FitsU32 b.activeId from h.2.1), Dec.u32_enc (show FitsU32 b.nextId from h.2.2.1),
     pages, Dec.pure_apply]
 
-end Sheet.Workbook.V2
+end Sheet.Workbook.Payload
 
 namespace Sheet.Workbook
 open Cairn.Wire
 
-/-- Adler-32 over the v2 payload. Detect accidental changes even to a valid digit. -/
+/-- Adler-32 over the payload. Detect accidental changes even to a valid digit. -/
 public def checksum (payload : List UInt8) : Nat :=
   let (a, b) := payload.foldl (fun (a, b) byte =>
     let a := (a + byte.toNat) % 65521
@@ -174,8 +176,8 @@ public def checksum (payload : List UInt8) : Nat :=
   (a + 65536 * b) % 4294967296
 
 private def packet (b : Book) : ByteArray :=
-  let data := V2.pack b
-  ⟨(2 :: (Enc.u32 (checksum data) ++ data)).toArray⟩
+  let data := Payload.pack b
+  ⟨(3 :: (Enc.u32 (checksum data) ++ data)).toArray⟩
 
 /-- The only save path. Reject unrepresentable books before emitting any bytes. -/
 public def encode (b : Book) : Except Error ByteArray :=
@@ -215,12 +217,12 @@ private def legacy (bytes : ByteArray) : Except Error Book :=
     | none => .error .corrupt
   else .error .tooLarge
 
-private def unpack (data : List UInt8) : Except Error Book :=
+private def unpack (old : Bool) (data : List UInt8) : Except Error Book :=
   match Dec.u32 data with
   | none => .error .corrupt
   | some (sum, payload) =>
     if sum = checksum payload then
-      match V2.parse payload with
+      match Payload.parse old payload with
       | some b => .ok b
       | none => .error .corrupt
     else .error .corrupt
@@ -231,7 +233,8 @@ private def candidate (bytes : ByteArray) : Except Error Book :=
     match bytes.data.toList with
     | [] => .error .corrupt
     | 1 :: _ => legacy bytes
-    | 2 :: data => unpack data
+    | 2 :: data => unpack true data
+    | 3 :: data => unpack false data
     | _ => .error .version
 
 /-- Pass maxFileBytes to the host too. Never treat an unsupported file as a new book. -/
@@ -240,7 +243,7 @@ public def decode (bytes : ByteArray) : Except Error Book :=
   | .error e => .error e
   | .ok b => checkedBook b
 
-/-- Both the v1 migration and the v2 decoder pass through the same admission gate. -/
+/-- All versions pass through the same admission gate. -/
 public theorem decode_checked (bytes : ByteArray) (b : Book) (ok : decode bytes = .ok b) :
     b.check = .ok () := by
   unfold decode at ok
@@ -261,10 +264,10 @@ private theorem nonempty (b : Book) (ok : b.check = .ok ()) : b.sheets ≠ [] :=
 
 private theorem unpack_packet (b : Book) (ok : b.check = .ok ())
     (size : ¬ (packet b).size > maxFileBytes) : decode (packet b) = .ok b := by
-  have sum : FitsU32 (checksum (V2.pack b)) := Nat.mod_lt _ (by decide)
+  have sum : FitsU32 (checksum (Payload.pack b)) := Nat.mod_lt _ (by decide)
   rw [decode, candidate, ite_eq_right size]
   simp only [packet, List.toList_toArray, unpack, Dec.u32_enc sum, ↓reduceIte,
-    V2.parse_pack b (b.fits_of_check ok) (nonempty b ok), checkedBook, ok]
+    Payload.parse_pack b (b.fits_of_check ok) (nonempty b ok), checkedBook, ok]
 
 /-- Every successful save reopens as the identical book, including the allocator,
 page order, selections, raw source strings, styles, widths and freeze counts. -/
