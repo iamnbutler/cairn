@@ -40,7 +40,11 @@ def altered := send (click chart (cellRef ⟨1,1⟩)) #[.paste "1"]
 def signed (w : Screen) := match bars w with
   | [(x,35,col),(y,69,c)] => x+35 == y && col == lossInk && c == chartInk
   | _ => false
-#guard signed chart && ["Text","Blank","#DIV/0!","0","4","-2"].all (shows chart)
+#guard signed chart && ["Text","Blank","#DIV/0!","$0.00","$4.00","-$2.00"].all (shows chart) &&
+  ["A, B2, -$2.00, exact -2", "B, B3, $4.00, exact 4", "C, B4, $0.00, exact 0",
+   "D, B5, Blank", "E, B6, #DIV/0!", "F, B7, Text"].all fun pair =>
+    (Frame.ofLaid chart.ui chart.laid).ax.any fun n =>
+      n.control.isNone && n.role == .text && n.value == pair && n.rect.nonempty
 #guard !signed altered && Live.value altered ⟨2,1⟩ == .number 10 &&
   (bars altered).map (·.2.1) == [10,104] &&
   signed (command altered undoRef) && bars (send altered #[.undo,.redo]) == bars altered

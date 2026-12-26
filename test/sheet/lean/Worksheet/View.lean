@@ -171,7 +171,7 @@ def guidance (s : Model) : String :=
   else if !decide (Wire.FitsU32 s.nextReq) then "Save unavailable"
   else if !s.verified then
     if replaceable s then "Reopen to check" else "Recheck to save"
-  else if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) then "Save to disk"
+  else if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) then ""
   else if s.canClose then
     if fileWarning s then "Current file unchanged" else "All changes saved"
   else "Save your edits"
@@ -331,12 +331,16 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
       .box { width := .fixed 56, height := .fill, justify := .center, align := .center }
         none [label name 13 600 (if focus then accent else ink)],
       .box { height := .fixed 18 } none [separator],
+      -- The field clips scrolled glyphs at its edge, outside its caret
+      -- padding. Keep that edge clear of the address divider too.
+      .box { width := .fixed 6 } none [],
       .field { width := .fill, height := .fill, padding := ⟨0, 10, 0, 10⟩ }
         { font := { size := 15, tabular := true }, color := ink }
         { ref := bar, role := .textField, label := if s.tableName.isSome then "Table name" else if s.naming then "Sheet name" else "Value at " ++ name }
         { s.field.view focus with
           colors := syntaxColors s
           preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
+          placeholderColor := some muted
           placeholder := if s.tableName.isSome then "Table name" else if s.naming then "Sheet name" else "Value or formula",
           paintSelection := s.inField && (!s.inCell || ui.focus == some (mirrorBar s)) } ],
     .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
@@ -373,6 +377,10 @@ def cellText (metrics : TextMetrics) (text : String) (style : Workbook.Style)
   else if fits 12 4 then (4, .text { font := font 12, color } text)
   else (5, .text { font := font 13, color } (if width ≥ 46 then "###" else "##"))
 
+def selectedPaper (base c : Color) : Color :=
+    let blend := fun (x y : UInt8) => UInt8.ofNat ((6*x.toNat + y.toNat) / 7)
+    ⟨blend base.r c.r, blend base.g c.g, blend base.b c.b, 255⟩
+
 def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color :=
   let active := s.page.selection.origin == p
   let selected := s.page.selection.contains p && !active
@@ -385,9 +393,7 @@ def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color 
       else if t.stripes && i % 2 == (if t.header then 0 else 1) then ⟨235,244,247,255⟩
       else paper
   if !selected then base else if base == paper then gridTint ui else
-    let blend := fun (x y : UInt8) => UInt8.ofNat ((6*x.toNat + y.toNat) / 7)
-    let c := gridStroke ui
-    ⟨blend base.r c.r, blend base.g c.g, blend base.b c.b, 255⟩
+    selectedPaper base (gridStroke ui)
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
@@ -406,6 +412,7 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
       { ref := editor s, label := address p, selected := true, role := .textField }
       { s.field.view (ui.focus == some (editor s)) with
         colors := syntaxColors s
+        clipToPadding := true
         preferredScroll := if ui.focus == some (editor s) then s.fieldScroll else 0
         placeholder := "", paintSelection := ui.focus != some (mirrorBar s) }
   else
@@ -711,14 +718,18 @@ def chartBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (c : Wo
   let scale := scaleFor (data.filterMap (plotted s))
   let rowHeight := min 34 ((ui.size.h.toNat - 318) / max 1 data.length)
   let periods := periodAxis s area c.across
-  let header := if c.across then
-      periods && c.first.row != area.origin.row && (s.page.get c.first).isLabel &&
-        (tableAt s area.origin).all (·.2.header)
-    else if (tableAt s c.first).isSome then tableHeading s c.first
-    else periods && (s.page.get c.first).isLabel
-  let named := header && (s.page.get area.origin).isLabel && (c.across ||
-    (c.first.col != area.origin.col && (periods ||
-      data.tail.any (fun p => (s.page.get { p with col := area.origin.col }).isLabel))))
+  -- A live category axis may cease to be consecutive years. Never
+  -- reselect the series, plot its title as “Text” or infer a table header.
+  let other := if c.across then c.first.row != area.origin.row else c.first.col != area.origin.col
+  let inferred := other && (s.page.get c.first).isLabel &&
+    (if c.across then (tableAt s area.origin).all (·.2.header) else (tableAt s c.first).isNone)
+  let header := tableHeading s c.first || inferred
+  let named := header && other && (s.page.get area.origin).isLabel && (periods ||
+    data.tail.any (fun p => category s area c p false != address p))
+  let space := (geometry s ui.size).side - 32 - 112 - 8
+  let desired := data.foldl (fun n p => max n (textWidth m (display s p) 12 600)) 108
+  let values := min (space - 68) (min 136 desired)
+  let names := space - values
   let baseline := scale.x 0
   let axis (inset : Nat) : Node :=
     .box { width := if inset == 0 then .fixed 112 else .fill, height := .fixed 16,
@@ -727,20 +738,31 @@ def chartBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (c : Wo
     let name := if header && p == c.first && !named then "Cell"
                 else category s area c p periods
     let weight := if header && p == c.first then 650 else 500
-    let result := if header && p == c.first then
-        label (fitLabel m (display s p) 73 12 650) 12 650 ink
-      else if tableHeading s p then label "Header" 11 500 muted
+    let heading := header && p == c.first
+    let amount := if heading then display s p else if tableHeading s p then "Header"
       else match s.value p with
-      | .number n =>
-        let str := number n
-        if textWidth m str 12 600 ≤ 73 then label str 12 600 ink
-        else overflow s ui (32 + cellKey p) (address p) str
-      | .blank => label (if (s.page.get p).isLabel then "Text" else "Blank") 11 500 muted
-      | .error e => label e.display 11 550 red
+      | .blank => if (s.page.get p).isLabel then "Text" else "Blank"
+      | _ => display s p
+    let result := if heading then label (fitLabel m amount values 12 650) 12 650 ink
+      else if tableHeading s p then label amount 11 500 muted
+      else match s.value p with
+      | .number _ =>
+        if textWidth m amount 12 600 ≤ values then label amount 12 600 ink
+        else overflow s ui (32 + cellKey p) (address p) amount
+      | .blank => label amount 11 500 muted
+      | .error _ => label amount 11 550 red
+    let coordinate := if name == address p then "" else ", " ++ address p
+    let exact := match plotted s p with
+      | some q => if number q == amount then "" else ", exact " ++ exactAmount q
+      | none => ""
+    let categoryLabel := Node.text {
+        font := { size := 12, weight, tabular := true },
+        color := if heading then ink else muted,
+        accessibilityValue := name ++ coordinate ++ ", " ++ amount ++ exact }
+      (fitLabel m name names 12 weight)
     rowOf rowHeight 4 [
-      .box { width := .fixed 63, height := .fill, justify := .center } none [
-        label (fitLabel m name 63 12 weight) 12 weight (if weight == 650 then ink else muted) ],
-      (if header && p == c.first then axis 0 else mark scale c.dots (plotted s p)),
+      .box { width := .fixed names, height := .fill, justify := .center } none [categoryLabel],
+      (if heading then axis 0 else mark scale c.dots (plotted s p)),
       .box { width := .fill, height := .fill, justify := .center, align := .finish } none [result]]
   let title := if c.across then "Row " ++ toString (c.first.row.val + 1) else "Column " ++ letter c.first.col
   let option := fun k name ax =>
@@ -751,7 +773,7 @@ def chartBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (c : Wo
   let controls := rowOf 27 5 [series,
     option 6 (if c.across then "By row" else if textWidth m "By column" 12 500 > 80 then "By col" else "By column") "Switch series direction",
     option 4 (if c.dots then "Dots" else "Bars") "Switch chart type"]
-  [controls, .box { width := .fill } none (if header then rows else axis 67 :: rows)]
+  [controls, .box { width := .fill } none (if header then rows else axis (names + 4) :: rows)]
 
 def tableBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (t : Workbook.Table) : List Node :=
   let height := if ui.size.h < 640 then 24 else 30
@@ -851,10 +873,11 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
         else displayToggle ui (scopedRef s freezeBox)
           (freezeTitle s) (s.frozenRows > 0),
         displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
-      .box { height := .fill } none [], line,
-      .box { width := .fill, gap := 7 } none [
-        label "Document" 13 650 ink,
-        label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
+      .box { height := .fill } none [],
+      if (guidance s).isEmpty then .box {} none [] else
+        .box { width := .fill, gap := 7 } none [
+          line, label "Document" 13 650 ink,
+          label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
   -- The tab strip and footer reserve 36 and 37 points. Measure the actual
   -- stack, including multi-line statistics, before distributing its eight gaps.
   let room := ui.size.h - 36 - 37
@@ -889,14 +912,17 @@ def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let total (long : Bool) := label ((if long then "Numeric sum  " else "Sum  ") ++ number a.sum) 12 600 ink
   let full := bar selection 10 ([count] ++ nums ++ texts ++ blanks ++ errors ++ [total mixed])
   let fits := fun node => (Layout.measure metrics ui.size.w node).size.w ≤ ui.size.w
-  if fits full then full else
+  -- Keep the counts and error summary when a very long sum would
+  -- consume the footer. The same exact-copy route serves either panel.
+  let compactSum := textWidth metrics (number a.sum) 12 600 > ui.size.w.toNat / 3
+  if !compactSum && fits full then full else
     let address := rangeName s.page.selection
     let compact := bar address 8 (nums ++ blanks ++ errors ++ [total mixed])
-    if fits compact then compact else
+    if !compactSum && fits compact then compact else
     let brief := bar address 6 (blanks ++ errors ++ [total false])
-    if fits brief then brief else
+    if !compactSum && fits brief then brief else
     let shortest := bar address 6 (errors ++ [total false])
-    if fits shortest then shortest else
+    if !compactSum && fits shortest then shortest else
       let small := [label "Sum" 12 500 muted, overflow s ui 0 "sum" (number a.sum)]
       let counts := bar address 6 ([count] ++ nums ++ texts ++ blanks ++ errors ++ small)
       if fits counts then counts else bar address 6 (errors ++ small)
@@ -911,7 +937,7 @@ def tabTitle (name : String) (width : Nat) : String :=
 def tabName (page : Workbook.Page) :=
   if Workbook.validName page.name then page.name else "Sheet " ++ toString page.id
 
-def tabs (s : Model) (ui : UI) : Node :=
+def tabs (m : TextMetrics) (s : Model) (ui : UI) : Node :=
   let pages := s.book.current.sheets
   let width := min 150 ((ui.size.w.toNat - 56) / pages.length)
   let add := scopedRef s newRef
@@ -925,12 +951,15 @@ def tabs (s : Model) (ui : UI) : Node :=
     let ref := tabRef s page
     let active := page.id == s.page.id
     let name := tabName page
-    let title := tabTitle name width
-    Node.box { width := .fixed (min (width-3) (max 90 (title.length * 10 + 22))), height := .fixed 25,
+    let weight := if active then 600 else 450
+    let slot := min (width - 3) (max 90 (textWidth m name 13 600 + 26))
+    let title := fitLabel m (if textWidth m name 13 600 + 12 ≤ slot then name else tabTitle name width)
+      (slot - 12) 13 weight
+    Node.box { width := .fixed slot, height := .fixed 25,
                  align := .center, justify := .center, clip := true, radius := 7,
                  background := if active then some (gridStroke ui) else if ui.hover == some ref then some band else none }
       (some { ref, label := name, checked := some active })
-      [label title 13 (if active then 600 else 450) (if active then paper else muted)])
+      [label title 13 weight (if active then paper else muted)])
 
 def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let g := geometry s ui.size
@@ -942,9 +971,42 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
     .box { width := .fill, height := .fill, padding := ⟨0, margin, 4, margin⟩ } none
       [grid metrics g s ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
-    tabs s ui, line,
+    tabs metrics s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none
       (if s.inspector then [sheet, separator, inspector metrics s ui side a] else [sheet]),
     line, status metrics ui s a ]
+
+/-- Explicit dark counterparts, including selected table and cell fills.
+The mapping applies to final draws, leaving the measured line, AX mirror,
+editor geometry, document effects and pointer targets unchanged. -/
+def darkPalette : List (Color × Color) :=
+  let surfaces : List (Color × Color) := [
+    (band, ⟨55,60,66,255⟩), (cellFill .blue, ⟨36,62,94,255⟩),
+    (cellFill .green, ⟨32,70,50,255⟩), (cellFill .yellow, ⟨78,68,32,255⟩),
+    (cellFill .orange, ⟨85,54,32,255⟩), (cellFill .red, ⟨85,42,49,255⟩),
+    (cellFill .purple, ⟨69,48,93,255⟩), (⟨194,222,231,255⟩, ⟨42,73,85,255⟩),
+    (⟨235,244,247,255⟩, ⟨35,48,55,255⟩)]
+  let active : Color := ⟨97,224,208,255⟩
+  let quiet : Color := ⟨184,192,202,255⟩
+  [(paper, ⟨30,32,35,255⟩), (wash, ⟨39,42,46,255⟩), (ink, ⟨240,243,245,255⟩),
+   (muted, quiet), (rule, ⟨62,66,72,255⟩), (divider, ⟨78,84,91,255⟩),
+   (accent, active), (tint, ⟨25,72,74,255⟩), (red, ⟨255,146,142,255⟩),
+   (⟨232,234,237,255⟩, ⟨53,58,65,255⟩), (⟨190,196,201,255⟩, ⟨96,102,108,255⟩),
+   (⟨227,240,255,255⟩, ⟨36,62,98,255⟩), (⟨18,57,73,255⟩, ⟨225,249,255,255⟩),
+   (blue, ⟨145,199,255,255⟩), (violet, ⟨212,176,255,255⟩),
+   (amber, ⟨255,200,124,255⟩), (issueInk, ⟨255,157,159,255⟩),
+   (chartInk, ⟨67,203,188,255⟩), (lossInk, ⟨251,157,108,255⟩),
+   (Frame.selectionColor, ⟨54,119,192,115⟩)] ++ surfaces.flatMap fun (a,b) =>
+    [(a,b), (selectedPaper a accent, selectedPaper b active),
+            (selectedPaper a muted, selectedPaper b quiet)]
+
+def darkDraw (d : Draw) : Draw :=
+  let shade := fun c => (darkPalette.lookup c).getD c
+  match d with
+  | .rect r fill radius border =>
+    .rect r (fill.map shade) radius (border.map fun b => { b with color := shade b.color })
+  | .text origin font color text => .text origin font (shade color) text
+  | .textColor a b color => .textColor a b (shade color)
+  | _ => d
 
 end Sheet.Desktop

@@ -23,12 +23,13 @@ def Geometry.left (g : Geometry) (c : Fin colCount) := (g.columns.toList.take c.
 
 def geometry (s : Model) (size : Size) : Geometry :=
   let width := size.w.toNat
-  let side := if s.visiblePanel == .objects then 288 else min 252 (max 204 (width * 22 / 100))
+  let side := if s.visiblePanel == .objects then min 416 (max 332 (width * 28 / 100))
+              else min 252 (max 204 (width * 22 / 100))
   let available := if s.inspector then width - side - 1 else width
   let margin := if available < 800 then 12 else if available < 1100 then 16 else 22
   let index := if available < 800 then 36 else 42
   let body := available - margin * 2 - index
-  let auto := min 116 (max 74 ((body - 5) / colCount))
+  let auto := min 154 (max 74 ((body - 5) / colCount))
   let columns := s.widths.map (·.getD auto)
   let requested := if s.largeRows then 36 else if size.h < 620 then 26 else 28
   -- End-stop scrolling must leave the first movable line below the frozen

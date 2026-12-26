@@ -50,6 +50,13 @@ press or document replacement must never inherit capture from another layout. -/
 def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Cairn.Action :=
   match e with
   | .paste "" => (s, [])
+  | .selectAll =>
+    -- The permanent bar has field focus during navigation too. Resolve
+    -- against this event’s mode, including batched text and IME events.
+    if s.ui.focus == some (editor s.app) && !s.app.inField && !s.app.editing then
+      (cancelPress s, [.drag (cellRef ⟨0,0⟩)
+        ⟨⟨0,0⟩, ⟨0,0⟩, some (cellRef ⟨15,7⟩), true, true⟩])
+    else route cfg.metrics s e
   | .scroll p dx dy =>
     let g := geometry s.app s.ui.size
     let bounds : Rect := ⟨g.margin, g.viewport.y - 24, g.viewport.w + g.index, g.viewport.h + 24⟩

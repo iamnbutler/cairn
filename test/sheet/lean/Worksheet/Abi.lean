@@ -53,4 +53,39 @@ def checkpoint (s : Tracked) (generation : UInt64) : ByteArray :=
 @[export cairn_app_frame]
 def appFrame (s : Tracked) : ByteArray := Runtime.documentFrameBytes Client.profile s.session
 
+def darkOutput (s : Document.Session Model) : ByteArray :=
+  if s.valid && s.id != 0 then
+    let o := Runtime.documentOutput Client.profile s
+    let surfaces := o.frame.surfaces.map fun surface =>
+      { surface with canvas.draws := surface.canvas.draws.map darkDraw }
+    Document.encodeOutput { o with frame.surfaces := surfaces }
+  else .empty
+
+@[export worksheet_dark_frame]
+def darkFrame (s : Tracked) : ByteArray := darkOutput s.session
+
+/-- Encode the optional template at packaging time with the same v4
+writer as Save. The template has no file lease or special cell behavior. -/
+def sampleWorkbook : Except Workbook.Error ByteArray := do
+  let page ← Workbook.Page.write {} [
+    ["Walk", "Plan km", "Actual km", "Change"],
+    ["Lakeside", "8", "9.5", "=C2-B2"],
+    ["Meadow", "6", "5", "=C3-B3"],
+    ["Lookout", "12", "12", "=C4-B4"],
+    ["Ridge", "10", "12.25", "=C5-B5"],
+    ["Total", "=SUM(B2:B5)", "=SUM(C2:C5)", "=SUM(D2:D5)"]] false
+  let cells := Vector.ofFn fun r => Vector.ofFn fun c =>
+    let cell := page.get ⟨r,c⟩
+    if cell.source.isEmpty then cell else
+    { cell with style := {
+        bold := r == 0 || r == 5, fill := if r == 0 then .blue else if r == 5 then .gray else .none,
+        format := if r > 0 && c > 0 then .decimal else .general } }
+  let sample := { page with
+                  cells,
+                  selection := ⟨⟨1,2⟩,⟨1,2⟩⟩ }
+  Workbook.encode { sheets := [sample] }
+
+@[export worksheet_sample]
+def sampleBytes (_ : UInt32) : ByteArray := sampleWorkbook.toOption.getD .empty
+
 end Sheet.Desktop
