@@ -50,6 +50,11 @@ including `.function fn`, `.reference`, incomplete names and invalid characters.
 `suggest field.textString field.caret` matches the prefix case-insensitively where
 an operand can start. Each suggestion supplies the uppercase `name` and the whole
 name's replacement span. Existing parentheses are left alone.
+Only the initial equals sign starts an operand. A second equals sign offers no names.
+At an expression head, an alphanumeric word followed by an opening parenthesis
+(with optional whitespace) is a call. Unsupported calls such as `LOG10(5)` and
+`ABS(1)` yield `#PARSE!` at the name. The lexer still preserves the whole word
+and its original span. An out-of-bounds coordinate such as `=A17` yields `#REF!`.
 
 Token, diagnostic and suggestion spans are **zero-based, half-open Unicode scalar
 offsets** `[start, stop)` in the full `Cairn.Text.Field.text`, counting the equals sign,

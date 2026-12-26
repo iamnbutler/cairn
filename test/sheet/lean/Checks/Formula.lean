@@ -104,6 +104,13 @@ def diagnostic? (text : String) : Option Diagnostic :=
   match parseDetailed text with
   | .error d => some d
   | .ok _ => none
+#guard suggest "==S" 3 == []
+#guard suggest "=_1=ma" 6 == []
+#guard diagnostic? "=LOG10(5)" == some ⟨.parse, 1, 6⟩
+#guard diagnostic? "=ABS(1)" == some ⟨.parse, 1, 4⟩
+#guard diagnostic? "=A17" == some ⟨.ref, 1, 4⟩
+#guard diagnostic? "= lOg10 (5)" == some ⟨.parse, 2, 7⟩
+#guard (tokens "=😀+lOg10 (5)")[3]? == some ⟨.reference, "lOg10", 3, 8⟩
 #guard diagnostic? "=SUM(A1:I1)" == some ⟨.ref, 8, 10⟩
 #guard diagnostic? "=SUM(1" == some ⟨.parse, 6, 6⟩
 #guard diagnostic? "=1+😀" == some ⟨.parse, 3, 4⟩

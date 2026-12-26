@@ -103,7 +103,7 @@ def suggest (source : String) (caret : Nat) : List Suggestion := Id.run do
   let stop := (word.map (·.stop)).getD caret
   let previous := ts.takeWhile (·.start < start)
   let some prev := previous.getLast? | return []
-  if !(["=", "(", ",", "+", "-", "*", "/"].contains prev.text) then return []
+  if !(prev.start == 0 && prev.text == "=" || ["(", ",", "+", "-", "*", "/"].contains prev.text) then return []
   let typed := (String.ofList ((source.toList.drop start).take (caret - start))).toUpper
   return (Function.all.filter (fun f => f.name.startsWith typed)).map
     fun f => ⟨f.name, start, stop⟩
@@ -183,7 +183,11 @@ mutual
         | .number, _ => do
           let some n := decimal? t.text | throw fail
           pure (.literal n, rest)
-        | .reference, _ => do pure (.ref (← readRef t), rest)
+        | .reference, _ => do
+          -- An alphanumeric word followed by "(" is a call, even when
+          -- the word alone looks like a coordinate (e.g. LOG10).
+          if rest.head?.any (·.text == "(") then throw fail
+          pure (.ref (← readRef t), rest)
         | .function fn, _ => do
           let op :: args := rest | throw (problem endPos rest)
           if op.text != "(" then throw (problem endPos rest)
