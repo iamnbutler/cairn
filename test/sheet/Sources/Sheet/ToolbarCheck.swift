@@ -615,6 +615,73 @@ enum ToolbarCheck {
             try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
                 "build/toolbar-check/formula-small-1x.png"))
             try esc()
+            // Inspect the actual draw and clip, independently of its AX value.
+            func applyValue(_ expected: String?) throws {
+                let button = try finishButton("Apply formula")
+                let element = try GridCheck.element(view, button.control!.label)
+                try require(element.accessibilityLabel() == "Apply formula" &&
+                            button.value == (expected ?? "") &&
+                            (element.accessibilityValue() as? String) == expected, "preview AX value")
+            }
+            func checkPreview(_ number: String, fits: Bool) throws -> Int32 {
+                let full = "Result   " + number
+                var edges: [Int32] = []
+                for draw in frame.draws {
+                    switch draw {
+                    case let .pushClip(r): edges.append(r.x + r.w)
+                    case .popClip: _ = edges.popLast()
+                    case let .text(p, font, _, text) where text.hasPrefix("Result"):
+                        guard let edge = edges.min() else { throw SaveCheck.Failure("missing preview clip") }
+                        let available = edge - p.x - 4
+                        let width = TextSystem.shared.shape(font, full).width
+                        try require((width <= available) == fits &&
+                                    text == (fits ? full : "Result too wide") && shown(text) &&
+                                    TextSystem.shared.shape(font, text).width <= available,
+                                    "preview overflow \(text.prefix(25)) width \(width) into \(available)")
+                        try applyValue(fits ? nil : full)
+                        return available
+                    default: break
+                    }
+                }
+                throw SaveCheck.Failure("no result draw")
+            }
+            func previewWidths(_ borrowed: Bool) throws -> Int32 {
+                try once { try press(39) }
+                try draft("=")
+                try require(frame.ax.contains { $0.label.hasPrefix("A1:A16 → ") } == borrowed, "range label during width test")
+                try input("22")
+                let room = try checkPreview("22", fits: true)
+                let font = Font(size: 12, weight: 600, tabular: true)
+                func digits(_ n: Int) -> String { String(repeating: "9", count: n) }
+                guard let last = (1...95).last(where: {
+                    TextSystem.shared.shape(font, "Result   " + digits($0)).width <= room
+                }), last > 20, last < 95 else { throw SaveCheck.Failure("missing width boundary") }
+                for (value, fits) in [(digits(last), true), (digits(last+1), false), (digits(95), false),
+                                      ("1/" + String(repeating: "3", count: 90), false), ("7", true)] {
+                    try settle([.selectAll])
+                    try input("=" + value)
+                    try require(try checkPreview(value, fits: fits) == room, "unstable preview width")
+                    if borrowed && value == digits(95) { try snap("wide") }
+                }
+                for text in ["=" + digits(95), "=1+"] {
+                    try settle([.selectAll])
+                    try input(text)
+                    if text == "=1+" { try applyValue(nil) }
+                    else { _ = try checkPreview(digits(95), fits: false) }
+                }
+                try esc()
+                print("formula · \(room)pt preview fits \(last) digits, overflow announced in AX")
+                return room
+            }
+            let openWidth = try previewWidths(false)
+            try once { try press(11) }
+            let closedWidth = try previewWidths(false)
+            try once { try press(11) }
+            try settle([.key(.home, Mods(command: true)), .key(.pageDown, Mods(shift: true))])
+            try column()
+            let proposalWidth = try previewWidths(true)
+            try column()
+            try require(proposalWidth < openWidth && openWidth < closedWidth, "preview allocation")
             try click(16, 1)
             try paste(Array(repeating: "1\t2\t3\t4\t5\t6\t7\t8", count: 16).joined(separator: "\n"))
             try once { try key("F") }

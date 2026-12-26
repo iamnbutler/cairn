@@ -66,7 +66,9 @@ make -C test/sheet check
   inserts a reference through **^25**. Ordinary grid selection uses **^16**.
   The bar previews valid expressions on a temporary copy of the page and
   shows syntax errors at the parser’s original scalar offsets. Applying a
-  formula with an error keeps its source editable.
+  formula with an error keeps its source editable. If the complete formatted
+  number cannot fit, the preview reads **Result too wide**. The Apply formula
+  button exposes the full result to accessibility in that case.
 - To total a selection, choose **Insert → Formula…**, press ⇧⌘F or click
   the function icon. For an occupied cell or a range, review the highlighted
   source and proposed destination. The first choice is below, then to the

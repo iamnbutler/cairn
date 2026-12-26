@@ -171,13 +171,14 @@ def problemText (s : Model) (d : Formula.Diagnostic) : String :=
       else "Incomplete formula · Check parentheses"
     else "Check “" ++ token ++ "” at position " ++ toString (d.start + 1)
 
-def barButton (ui : UI) (ref : ControlRef) (title ax : String) (on : Bool) (width : Nat) : Node :=
+def barButton (ui : UI) (ref : ControlRef) (title ax : String) (on : Bool) (width : Nat)
+    (value : String := "") : Node :=
   let hot := ui.hover == some ref || ui.focus == some ref
   let bg := if on then (if ui.windowFocused then accent else muted)
     else if hot then tint else wash
   .box { width := .fixed width, height := .fixed 20, radius := 6, background := some bg,
          justify := .center, align := .center, border := if hot then some ⟨1, accent⟩ else none }
-    (some { ref, label := ax, selected := on && ref.claim == 40 })
+    (some { ref, label := ax, value, selected := on && ref.claim == 40 })
     [label title 12 600 (if on then paper else if hot then accent else ink)]
 
 def previewDetail (s : Model) : List Node :=
@@ -195,7 +196,7 @@ def previewDetail (s : Model) : List Node :=
     [label (e.display ++ "   " ++ issue) 12 500 red]
   | none => []
 
-def formulaTools (s : Model) (ui : UI) (margin : Nat) : Node :=
+def formulaTools (metrics : TextMetrics) (s : Model) (ui : UI) (margin : Nat) (width : Int) : Node :=
   if !toolsVisible s then .box { height := .fixed 0 } none [] else
   let items := choices s
   let buttons := items.zipIdx.map fun (item, i) =>
@@ -220,14 +221,24 @@ def formulaTools (s : Model) (ui : UI) (margin : Nat) : Node :=
   let reuse := match s.reuse with
     | none => []
     | some sel => [label (rangeName sel ++ " → " ++ address s.page.selection.origin) 12 600 blue]
-  let actions := if !liveBar s then [] else
-    [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70,
-     barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60]
-  .box { axis := .row, width := .fill, height := .fixed toolsHeight, gap := 6, align := .center,
-         padding := ⟨0,margin,6,margin⟩ } none <|
-    (if color == red then [] else buttons) ++
-    [.box { width := .fill, height := .fill, justify := .center, clip := true,
-            padding := ⟨0,4,0,4⟩ } none detail] ++ reuse ++ actions
+  let row (content : List Node) (value : String) : Node :=
+    let actions := if !liveBar s then [] else
+      [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70,
+       barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60 value]
+    .box { axis := .row, width := .fill, height := .fixed toolsHeight, gap := 6, align := .center,
+           padding := ⟨0,margin,6,margin⟩ } none <|
+      (if color == red then [] else buttons) ++
+      [.box { width := .fill, height := .fill, justify := .center, clip := true,
+              padding := ⟨0,4,0,4⟩ } none content] ++ reuse ++ actions
+  -- Measure the actual row, including both insets, gaps and a possible
+  -- proposal. A clipped prefix can look like a completely different amount.
+  let normal := row detail ""
+  if color == red || !items.isEmpty then normal else
+  match s.projected, detail with
+  | some (.number _), [.text _ full] =>
+    if (Layout.measure metrics width normal).size.w ≤ width then normal else
+      row [label "Result too wide" 12 600 muted] full
+  | _, _ => normal
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
 def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
@@ -561,7 +572,7 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let margin := g.margin
   let a := summary s
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
-    entry s ui margin, formulaTools s ui margin,
+    entry s ui margin, formulaTools metrics s ui margin (if s.inspector then ui.size.w - side - 1 else ui.size.w),
     .box { width := .fill, height := .fill, padding := ⟨0, margin, 4, margin⟩ } none
       [grid metrics g s ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [

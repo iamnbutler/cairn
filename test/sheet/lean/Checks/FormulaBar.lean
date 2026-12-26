@@ -110,4 +110,10 @@ def overRef := send atRef (Array.replicate 5 (.key .right {shift := true}))
 #guard !picking atRef.app && picking overRef.app &&
   source (click overRef ⟨16,3⟩) == "=SUM(C1)" && source (send (click overRef ⟨16,3⟩) #[.undo]) == source overRef
 
+def nines := String.ofList (List.replicate 95 '9')
+def huge := send launch #[.insertText ("=" ++ nines)]
+#guard shows huge "Result too wide" && !shows huge ("Result   " ++ nines) &&
+  (Frame.ofLaid huge.ui huge.laid).ax.any fun a =>
+    a.label == "Apply formula" && a.value == ("Result   " ++ nines)
+
 end Sheet.Desktop.Tests.FormulaBar
