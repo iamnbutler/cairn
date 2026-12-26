@@ -687,13 +687,13 @@ enum GridCheck {
         }
         // Measure the pre-press text. Both points of a one-point move
         // must hit exactly the same character boundary.
+        func index(_ p: Point) -> Int {
+            let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
+            return view.characterIndex(for: window.convertPoint(toScreen: view.convert(local, to: nil)))
+        }
         var misses = 0
         func pressText(_ text: String, bar: Bool = false, pan: Int32 = 0,
                        refusal: (message: String, paste: String?)? = nil) throws {
-            func index(_ p: Point) -> Int {
-                let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
-                return view.characterIndex(for: window.convertPoint(toScreen: view.convert(local, to: nil)))
-            }
             if bar { try click(entry(1)) }
             for framed in [false, true] {
                 let pairs = refusal == nil ? [(0,0), (1,1), (2,2), (0,2), (2,0)] : [(1,1), (0,0), (1,0), (2,2)]
@@ -866,6 +866,72 @@ enum GridCheck {
             }
         }
         try require(misses == 0, "bar refusal press misses \(misses)")
+        // AppKit may let an IME consume a click. Exercise the pointer records
+        // that reach Lean after a native explicit mark of the same digit.
+        func documentCommands(_ enabled: Bool) throws {
+            for id in ["^7", "^13"] {
+                guard let (m, i) = surfaces.bar?.find(id) else { throw SaveCheck.Failure("missing \(id)") }
+                m.update()
+                try require(m.items[i].isEnabled == enabled, "\(id) during composition")
+            }
+        }
+        try paste(number)
+        for role in [UInt32(0), 1] {
+            for framed in [false, true] {
+                try click(cell(1), role == 0 ? 1 : 2)
+                try settle()
+                try click(entry(role))
+                view.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
+                try settle()
+                let idle = try entry(role)
+                try documentCommands(true)
+                view.setMarkedText("1", selectedRange: NSRange(location: 1, length: 0),
+                                   replacementRange: NSRange(location: 99, length: 1))
+                try settle()
+                let field = try entry(role)
+                let origin = frame.textInput?.textOrigin
+                try require(field.focused && frame.textInput?.text == number &&
+                            view.markedRange() == NSRange(location: 99, length: 1), "same digit mark")
+                try documentCommands(false)
+                let mid = center(field)
+                let p = index(mid) == index(at(mid, 1)) ? mid : at(mid, -1)
+                let q = at(p, 1), i = index(p)
+                try require(i > 0 && i < number.count && index(q) == i, "unaligned marked click")
+                let caret = NSRange(location: i, length: 0)
+                let down: [Event] = [.pointerHover(p), .pointerDown(p, .primary, clicks: 1, Mods())]
+                let release: [Event] = [.pointerMove(q), .pointerUp(q, .primary, Mods())]
+                var stable = field.rect == idle.rect
+                if framed {
+                    try settle(down)
+                    stable = stable && frame.textInput?.rect == field.rect && frame.textInput?.textOrigin == origin &&
+                        view.selectedRange() == caret
+                    try settle(release)
+                } else {
+                    try settle(down + release)
+                }
+                let actual = view.selectedRange()
+                let after = try entry(role)
+                try require(!view.hasMarkedText() && after.focused && after.control == idle.control, "mark survived click")
+                try documentCommands(true)
+                type("0", 29)
+                try settle()
+                let inserted = frame.textInput?.text == String(number.prefix(i)) + "0" + number.dropFirst(i)
+                try require(has("Return to apply · Esc to cancel"), "missing hint after correction")
+                try documentCommands(false)
+                try menu("^23")
+                try settle()
+                print("same digit mark", role, "framed", framed, "widths", idle.rect.w, field.rect.w, after.rect.w,
+                      "prepress", i, "selection", actual, "insert", inserted)
+                if !stable || after.rect != field.rect || actual != caret || !inserted ||
+                    frame.textInput?.text != number || view.selectedRange() != caret { misses += 1 }
+                type("\u{1b}", 53)
+                try settle()
+                try require(try cell(1).value == number, "composition changed committed value")
+            }
+        }
+        try menu("^14")
+        try settle()
+        try require(try cell(1).value.isEmpty && misses == 0, "same digit press misses \(misses)")
         for last in [false,true] {
             view.doCommand(by: NSSelectorFromString(last ? "moveToEndOfDocument:" : "moveToBeginningOfDocument:"))
             try settle()

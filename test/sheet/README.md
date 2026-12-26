@@ -26,8 +26,11 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
   Shift-Return moves up. With unchanged text, Return exits editing without a
   write. Invalid numbers stay editable and block that navigation. A validation
   message stays in place while moving the caret, selecting text or copying.
-  Correct the entry or cancel to dismiss it. If macOS maps Control-Return
-  to `insertLineBreak:`, it has the same effect as Shift-Return.
+  Correct the entry or cancel to dismiss it. The Return hint appears when
+  the text differs from the committed value. Marking the same text still
+  blocks Save and Clear Contents, with the bar at its ordinary width.
+  If macOS maps Control-Return to `insertLineBreak:`, it has the same effect
+  as Shift-Return.
 - Tab and Shift-Tab move in reading order. With the inspector open, Tab at H16
   or Shift-Tab at A1 reaches Gridlines. Space toggles the focused checkbox.
   From Gridlines, Shift-Tab reaches Freeze row 1 and Tab returns to the grid.
@@ -321,8 +324,13 @@ composition. The native shadow predicts this one replacement optimistically.
 The test requires precisely one divergence for that event, recovery of the
 prior mark, cell and selection on publication, and a smaller retry with field
 history intact. The original toolbar checks still require zero divergences.
-These are synthetic input-client calls. A live third-party input method may
-respond to AppKit's `discardMarkedText` by ending its own composition.
+
+For a mark over the same digit in a 100-digit value, the replay asks AppKit
+for the character index before the press. It sends pointer records to the
+linked engine both together and with an intervening frame, then checks
+typing and Undo in both bar roles. These are synthetic input-client calls.
+A live input method can consume a click before it reaches the engine or
+end its own composition in response to AppKit's `discardMarkedText`.
 
 The native gate also runs two separate linked checks. Each uses fresh
 state and a private clipboard. `check.py` requires positive evidence for

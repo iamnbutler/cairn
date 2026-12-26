@@ -152,6 +152,24 @@ def toDivider (header : Bool) (dy : Int) : Bool := Id.run do
 #guard [true,false].all fun h => [-1,0,1].all (toDivider h)
 
 def populated := send launch #[.paste "1234"]
+
+-- A correction can start with exactly the digit already in the cell.
+-- Only a different draft needs the hint. Both marks block Clear Contents.
+#guard [true, false].all fun inspector =>
+  let s := if inspector then populated else send populated #[toggle]
+  let ref := editor s.app
+  let idle := click s ref
+  let mark := fun digit => send idle #[.setMarked digit 1 0 (some (3,4))]
+  let same := mark "4"
+  let changed := mark "8"
+  let hint := "Return to apply · Esc to cancel"
+  let endMark := click same ref
+  same.app.editing && same.app.field.marked == some (3,4) && !canClear same.app &&
+    rect same ref == rect idle ref && !shows same hint && rect endMark ref == rect idle ref &&
+    canClear endMark.app && endMark.app.book == idle.app.book &&
+    changed.app.editing && !canClear changed.app && shows changed hint &&
+    (rect changed ref).w < (rect idle ref).w
+
 def replaceAtEnd := send populated #[.insertText "1234", .key .finish {}]
 def largeMark := Event.setMarked (String.ofList (List.replicate 342 '界')) 0 0 (some (1,2))
 def invalidTargets := [Event.insertText "7" (some (1,343)), .setMarked "7" 0 1 (some (1,343)),

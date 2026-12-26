@@ -115,7 +115,10 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
   let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
   let (message, color) := feedback s
-  let detail := if color == red then message else if s.editing then guidance s else ""
+  -- A mark over unchanged text still blocks document commands. Ending it
+  -- on mouse-down must not widen the bar and move digits under the press.
+  let changed := s.editing && (s.field.marked.isNone || s.field.text != (readField s.book.current).text)
+  let detail := if color == red then message else if changed then guidance s else ""
   .box { axis := .row, width := .fill, height := .fixed 48, align := .center, gap := if detail.isEmpty then 0 else 14,
          padding := ⟨8, margin, 8, margin⟩, background := some paper } none [
     .box { axis := .row, width := .fill, height := .fill, align := .center, radius := 7,
