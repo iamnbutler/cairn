@@ -18,8 +18,8 @@ def position (k : Nat) : Option Pos :=
   if k = 0 then none else Pos.ofNat? ((k - 1) / colCount) ((k - 1) % colCount)
 
 def cellRef (p : Pos) : ControlRef := ⟨16, cellKey p⟩
-def grip (c : Fin colCount) : ControlRef := ⟨26, c.val⟩
-def freezeRef : ControlRef := ⟨27, 0⟩
+def grip (c : Fin colCount) : ControlRef := ⟨43, c.val⟩
+def freezeRef : ControlRef := ⟨44, 0⟩
 def clearRef : ControlRef := ⟨30, 0⟩
 def undoRef : ControlRef := ⟨31, 0⟩
 def redoRef : ControlRef := ⟨32, 0⟩
@@ -88,7 +88,7 @@ structure Model where
   naming : Bool := false
   preview : Option (Fin colCount × Option Nat) := none
   field : Text.Field
-  /-- Divergent field text or an active input method composition. -/
+  /-- Divergent text, a pending destination or an active composition. -/
   editing : Bool := false
   notice : Notice := .ready
   doc : DocumentSave Workbook.Book
@@ -348,7 +348,7 @@ def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
   let inField := s.inField || match op with
     | .selectAll | .copy | .undo | .redo | .unmark => false
     | _ => true
-  let editing := s.naming || field.marked.isSome || field.text != (readField s.book.current).text
+  let editing := s.naming || s.reuse.isSome || field.marked.isSome || field.text != (readField s.book.current).text
   -- Feedback shares the bar's width. Clearing it on a caret action moves the
   -- text beneath a held pointer. A successful replacement, even of the same
   -- text, must clear the earlier refusal before the IME rollback check.

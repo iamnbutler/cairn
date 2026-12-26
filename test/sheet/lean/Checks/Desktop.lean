@@ -14,10 +14,11 @@ def historySlot (items : List MenuItem) (s : Model) (redo : Bool) : Bool :=
   let draft : ControlRef := scopedRef s ⟨38, if redo then 1 else 0⟩
   let typing := !(if redo then s.field.redoStack else s.field.undoStack).isEmpty
   let available := if redo then canRedo s else canUndo s
-  let ref := if typing then draft else sheet
+  let cancel := !redo && s.reuse.isSome && s.field.undoStack.isEmpty
+  let ref := if cancel then barRef s 41 0 else if typing then draft else sheet
   let refs := MenuItem.refs items
   refs.count ref == 1 && !refs.contains (if typing then sheet else draft) &&
-    MenuItem.enabledOf items ref == some (typing || available)
+    (!cancel || !refs.contains sheet) && MenuItem.enabledOf items ref == some (cancel || typing || available)
 
 /-- Exercise the entry field regularly even with 128 cell controls on screen. -/
 def fuzz : Fuzz.Custom Model where

@@ -120,7 +120,10 @@ def feedback (s : Model) : String × Color :=
   | .pasted => ("Pasted " ++ range, muted)
   | .undone => ("Undone · " ++ range, muted)
   | .redone => ("Redone · " ++ range, muted)
-  | .noRoom => ("Select a smaller range or clear a destination.", red)
+  | .noRoom =>
+    if Formula.positions.any (fun p => (s.page.get p).source.isEmpty) then
+      ("Select a smaller range or clear a destination.", red)
+    else ("Clear a destination and leave it outside the selection.", red)
   | .staleRange => ("Entry changed. Try again.", red)
   | .tooLong => (if s.naming then "Use a single line up to 64 bytes." else "Use one line · 128 label or 1,024 source bytes.", red)
   | .singleLine => ("Paste one line in the editor.", red)
@@ -222,7 +225,7 @@ def formulaTools (metrics : TextMetrics) (s : Model) (ui : UI) (margin : Nat) (w
     | none => []
     | some sel => [label (rangeName sel ++ " → " ++ address s.page.selection.origin) 12 600 blue]
   let row (content : List Node) (value : String) : Node :=
-    let actions := if !currentBar s then [] else
+    let actions := if !mayCancel s then [] else
       [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70] ++
       if mayApply s then [barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60 value] else []
     .box { axis := .row, width := .fill, height := .fixed toolsHeight, gap := 6, align := .center,
@@ -374,17 +377,17 @@ def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
     .box { width := .fill, height := .fill, align := .center, justify := .center, background := some bg }
       none [label text 12 (if selected then 650 else 450) (if selected then gridStroke ui else muted)] ]
 
-def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
+def handle (ui : UI) (c : Fin colCount) (left right : Color) (enabled : Bool) : Node :=
   let ref := grip c
-  let hot := ui.hover == some ref || ui.pressed == some ref
+  let hot := enabled && (ui.hover == some ref || ui.pressed == some ref)
   let side := fun (w : Nat) (bg : Color) => Node.box
     { width := .fixed w, height := .fill, background := some (if hot then tint else bg) } none []
   -- The hit area continues five points past H. Its underline ends at H.
   .box { width := .fixed 10, height := .fill }
-    (some { ref, drag := true, label := "Resize column " ++ letter c }) [
+    (if enabled then some { ref, drag := true, label := "Resize column " ++ letter c } else none) [
       .box { axis := .row, width := .fill, height := .fill } none [
         side (if hot then 3 else 4) left,
-        .box { width := .fill, height := .fill, background := some (if hot then accent else ⟨190, 196, 201, 255⟩) } none [],
+        .box { width := .fill, height := .fill, background := some (if hot then accent else if enabled then ⟨190, 196, 201, 255⟩ else divider) } none [],
         side (if hot then 4 else 5) right ],
       .box { width := .fixed (if c.val + 1 == colCount then 5 else 10), height := .fixed 1,
              background := some divider } none [] ]
@@ -402,11 +405,11 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
   let s := { s with pointing := drag.orElse fun _ => s.pointing }
   let sel := s.page.selection
   let cols := List.finRange colCount
-  let selected := fun c => sel.contains ⟨sel.origin.row, c⟩
+  let selected := fun (c : Fin colCount) => sel.contains ⟨sel.origin.row, c⟩
   let bg := fun c => if selected c then gridTint ui else wash
   let headings := cols.flatMap fun c =>
     let next := if h : c.val + 1 < colCount then bg ⟨c.val + 1, h⟩ else paper
-    [guide ui c.val (g.width c - 10) (letter c) (selected c), handle ui c (bg c) next]
+    [guide ui c.val (g.width c - 10) (letter c) (selected c), handle ui c (bg c) next s.reuse.isNone]
   let head := Node.box { axis := .row, width := .fill, height := .fixed 24 } none [
     .box { width := .fixed g.index, height := .fill, background := some wash } none [],
     .box (ui.scrolling xAxis { axis := .row, width := .fill, height := .fill }) none
@@ -450,7 +453,7 @@ def displayToggle (ui : UI) (ref : ControlRef) (name : String) (on : Bool) : Nod
       label name 13 500 ink ]
 
 def formatControl (s : Model) (ui : UI) (k : Nat) (name : String) (fmt : Workbook.NumberFormat) : Node :=
-  let ref := scopedRef s ⟨36, k⟩
+  let ref := scopedRef s ⟨42, k⟩
   let on := Formula.positions.all fun p =>
     !s.page.selection.contains p || (s.page.get p).style.format == fmt
   .box { width := .fill, height := .fixed 26, axis := .row, align := .center, radius := 5,
@@ -498,10 +501,13 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
             else [label (rangeName sel) addressSize 600 (if ui.windowFocused then accent else muted)])
         :: (stats ++ more)),
       line, .box { width := .fill, gap := 1 } none (label "Number Format" 13 650 ink ::
-        formats.zipIdx.map fun ((name, fmt), i) => formatControl s ui i name fmt),
+        if s.reuse.isSome then
+          [label ((formats.find? (fun (_, fmt) => fmt == (w.get p).style.format)).map Prod.fst |>.getD "") 13 500 muted]
+        else formats.zipIdx.map fun ((name, fmt), i) => formatControl s ui i name fmt),
       line, .box { width := .fill, gap := 4 } none [
         label "Display" 13 650 ink,
-        displayToggle ui (scopedRef s freezeBox)
+        if s.reuse.isSome then label ("Frozen rows   " ++ toString s.frozenRows) 13 500 muted
+        else displayToggle ui (scopedRef s freezeBox)
           (if s.frozenRows > 1 then s!"Freeze rows 1–{s.frozenRows}" else "Freeze row 1") (s.frozenRows > 0),
         displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
       .box { height := .fill } none [], line,

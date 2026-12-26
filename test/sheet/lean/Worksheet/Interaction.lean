@@ -152,16 +152,17 @@ def formulaRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × Lis
   let ordinary := fun _ : Unit => localRoute cfg s e
   let items := choices m
   match e with
+  | .undo => if undoProposal m then (s, [.press (barRef m 41 0)]) else ordinary ()
   | .key k mods =>
     if !(s.ui.focus == some (editor m) || s.ui.focus == some (mirrorBar m)) || !barActive m then ordinary ()
     else if m.field.marked.isSome && [Key.enter, .tab, .up, .down].contains k then (s, [])
-    else if k == .escape && currentBar m then (s, [.press (barRef m 41 0)])
+    else if k == .escape && mayCancel m then (s, [.press (barRef m 41 0)])
     else if !items.isEmpty && mods == {} && [Key.up, .down, .tab, .enter].contains k then
       if k == .up || k == .down then
         let delta := if k == .up then items.length - 1 else 1
         ({ s with app.highlighted := (m.highlighted + delta) % items.length }, [])
       else (s, [.press (barRef m 40 m.highlighted)])
-    else if m.reuse.isSome && (k == .enter || k == .tab) then (s, [.press (barRef m 41 1)])
+    else if m.reuse.isSome && (k == .enter || k == .tab) then (s, [.press (barRef m 41 (if m.field.text.isEmpty then 0 else 1))])
     else ordinary ()
   | _ => ordinary ()
 
@@ -217,9 +218,9 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   if actions.isEmpty && s.app.highlighted == r.app.highlighted && UI.same r.ui s.ui && !gridMotion s e then (r, [])
   else
   let basis := match e, r.ui.pressed with
-    | .pointerDown .., some ⟨26, k⟩ =>
+    | .pointerDown .., some ⟨43, k⟩ =>
       if h : k < colCount then resolveWidth s ⟨k, h⟩ else s.app.basis
-    | .menuSelect _ ⟨28, _⟩, _ => resolveWidth s s.app.page.selection.focus.col
+    | .menuSelect _ ⟨45, _⟩, _ => resolveWidth s s.app.page.selection.focus.col
     | _, _ => s.app.basis
   let routed := actions.map (endpoint s)
   -- Return and Tab also emit cell presses to confirm and advance.
@@ -238,7 +239,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   let t := if replacement && c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
   let switched := t.slot != s.app.slot
   let r := if switched then cancelPress r else r
-  let t := if r.ui.pressed.any (·.claim == 26) then t else { t with basis := (0, none), preview := none }
+  let t := if r.ui.pressed.any (·.claim == 43) then t else { t with basis := (0, none), preview := none }
   let t := if !switched then t else
     let retained := fun id =>
       (t.book.current.toSnapshot :: (t.book.past ++ t.book.future)).any fun snap =>
@@ -298,7 +299,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   -- A resize normally leaves the pointer over the moving divider. Seed
   -- hover there to avoid laying out twice. fixUI still tests the final rect.
   let ui := match e, ui.pressed with
-    | .pointerMove _, some ⟨26, _⟩ => { ui with hover := ui.pressed }
+    | .pointerMove _, some ⟨43, _⟩ => { ui with hover := ui.pressed }
     | _, _ => ui
   -- Reveal once on entry (including from a panned bar), then respect pans.
   let ui := if barActive t && (!barActive s.app || picker) then

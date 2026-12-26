@@ -16,7 +16,7 @@ def select (w : Screen) := click w (cellRef a)
 def add (w : Screen) := send w #[shortcut 'n' true]
 def tab (w : Screen) (slot : Nat) := click w ⟨35,slot⟩
 def sheetCmd (w : Screen) (k : Nat) := command w ⟨33,k⟩
-def style (w : Screen) (k : Nat) := click w (scopedRef w.app ⟨36,k⟩)
+def style (w : Screen) (k : Nat) := click w (scopedRef w.app ⟨42,k⟩)
 
 def amounts := send Save.fresh #[.paste "0.1\t0.2\t=A1+B1\t\t0\tTax\t=A1+\n"]
 #guard summary amounts.app == { count := 6, numbers := 4, errors := 1, texts := 1, sum := mkRat 6 10, low := some 0, high := some (mkRat 3 10) }
@@ -76,7 +76,7 @@ def other := tab loaded (loaded.app.slot+1)
 #guard loaded.app.book.current == oldTab.app.book.current && loaded.app.slot > numeric.app.slot &&
   value loaded == .blank && display loaded.app a == "1.5" && display other.app a == "1.50" &&
   value other == .number (mkRat 3 2) && source other == "1.5"
-#guard (command back ⟨28,0⟩).app.book == back.app.book && (style back 2).app.book == back.app.book &&
+#guard (command back ⟨45,0⟩).app.book == back.app.book && (style back 2).app.book == back.app.book &&
   (send (sheetCmd back 0) #[.key .enter {}]).app.book == back.app.book
 def badName := enter (sheetCmd back 0) "\u17b5"
 #guard badName.app.naming && badName.app.book == back.app.book && badName.app.notice == .invalidEdit .invalidName &&
@@ -96,8 +96,8 @@ def stale (w : Screen) (ref : ControlRef) :=
   stale attempted ⟨31,0⟩ && stale loaded (scopedRef old.app ⟨33,2⟩) &&
   (send attempted #[shortcut 'z']).app.field.textString.isEmpty
 #guard (send Save.fresh #[shortcut 'n' true, .insertText "test", shortcut 'z', shortcut 'z']).app.book.current.sheets.length == 1
-def wide := command (send second #[.paste "7"]) ⟨28,2⟩
-#guard wide.app.widths[0].isSome && (command wide ⟨28,0⟩).app.widths[0].isNone &&
+def wide := command (send second #[.paste "7"]) ⟨45,2⟩
+#guard wide.app.widths[0].isSome && (command wide ⟨45,0⟩).app.widths[0].isNone &&
   (source (send wide #[.key .delete {}])).isEmpty
 
 def highBook : Workbook.Book :=

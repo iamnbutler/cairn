@@ -5,7 +5,7 @@ public import Worksheet.FormulaBar
 namespace Sheet.Desktop
 open Cairn
 
-def freezeBox : ControlRef := ⟨27, 1⟩
+def freezeBox : ControlRef := ⟨44, 1⟩
 def xAxis : ControlRef := ⟨1, 1⟩
 def yAxis : ControlRef := ⟨1, 2⟩
 def headerRef (k : Nat) : ControlRef := ⟨20, k⟩

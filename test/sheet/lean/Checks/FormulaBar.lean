@@ -145,4 +145,31 @@ def pickMark := send (pickA "=SUM(") #[.setMarked "ひ" 1 0 none]
 def pickNext := send (click (cancel (pickA "=")) ⟨16,5⟩) #[.insertText "=A1"]
 #guard ((click pickNext ⟨16,9⟩).app.page.get ⟨0,4⟩).source == "=A1"
 
+def historySource := send Save.fresh #[.paste "1\t2", .paste "3\t4", .undo]
+def started := insertFunction historySource
+def empty := send started #[.key .backspace {}]
+def afterDraftUndo := send empty #[.undo]
+
+def blocked (w : Screen) :=
+  let s := w.app
+  !canUndo s && !canRedo s && !canSave s && !canReopen s && s.editing &&
+    [saveRef, reopenRef, undoRef, redoRef, ⟨42,3⟩, ⟨44,0⟩, ⟨45,2⟩].all (fun r =>
+      app.update s (.press (scopedRef s r)) == (s, [])) &&
+    (app.update s (.doublePress (grip 0))) == (s, []) &&
+    let after := send w #[shortcut 's', shortcut 'r', .menuSelect 9 (scopedRef s undoRef),
+      .menuSelect 9 (scopedRef s redoRef)]
+    after.app.book == s.book && after.app.doc == s.doc && after.app.reading.isNone
+#guard canSave historySource.app && canUndo historySource.app && canRedo historySource.app &&
+  [started, empty, afterDraftUndo].all blocked && source empty == "" &&
+  source afterDraftUndo == "=" && !afterDraftUndo.app.field.redoStack.isEmpty &&
+  (send afterDraftUndo #[.redo]).app.book == started.app.book
+#guard [send started #[.undo], send started #[shortcut 'z'], cancel empty,
+    send afterDraftUndo #[shortcut 'z'], send started #[.menuSelect 9 (barRef started.app 41 0)]].all
+  fun w => w.app.book == historySource.app.book && w.app.doc == historySource.app.doc && !w.app.inField
+#guard (send (send started #[.insertText "S"]) #[.undo]).app.field.textString == "=" &&
+  (send (send started #[.insertText "S"]) #[.undo, .undo]).app.book == historySource.app.book
+#guard (app.update started.app (.press (barRef started.app 41 0))).1.book == historySource.app.book &&
+  (app.update afterDraftUndo.app (.press (barRef started.app 41 0))) == (afterDraftUndo.app, [])
+#guard shows (insertFunction full) "Clear a destination and leave it outside the selection."
+
 end Sheet.Desktop.Tests.FormulaBar

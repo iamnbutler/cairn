@@ -78,10 +78,13 @@ make -C test/sheet check
   source and proposed destination. The first choice is below, then to the
   right, then the first free cell in row order outside the selection. Only an
   empty source is free, even if a formula evaluates to blank. With no space,
-  reduce the selection or clear a destination. Choose **SUM** to fill in
+  clear a destination and exclude it from the selection. Choose **SUM** to fill in
   the range. **Apply** or Return confirms the write. **Cancel**, Escape or
   navigation away from a pending proposal uses **^41** to restore the original
-  directed selection without writing. Direct typing always edits the selection’s
+  directed selection without writing. Undo at the initial `=` also cancels.
+  Subsequent edits have ordinary field history, including deleting `=`.
+  Until you apply or cancel, Save, Reopen, workbook history, number formatting,
+  resizing and freezing are unavailable. Direct typing always edits the selection’s
   top-left cell. Grid paste keeps its rectangular behavior.
 - In a draft the same command opens the picker at an operand or a selected
   argument. It stays unavailable during a rename or at an unsuitable caret.
@@ -152,7 +155,7 @@ AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 | --- | --- | --- |
 | File → Save or Retry | ⌘S | ^29 |
 | File → Reopen or Recheck | ⌘R | ^37 |
-| Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32 or draft ^38 |
+| Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32, draft ^38 or proposal cancel ^41 |
 | Edit → Clear Contents | Delete in grid mode | ^30 |
 | Insert → Formula… | ⇧⌘F | ^39 |
 | Choose function | ↑, ↓, Tab or Return | ^40 |
@@ -160,8 +163,8 @@ AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 | Insert → Sheet | ⇧⌘N | ^24 |
 | Sheet actions, name editor and tabs | | ^33, ^34, ^35 |
 | Cells, headers, shared editor | | ^16, ^20, ^25 |
-| Resize, freeze and width commands | | ^26, ^27, ^28 |
-| Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^36 |
+| Resize, freeze and width commands | | ^43, ^44, ^45 |
+| Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^42 |
 
 Draft Undo takes precedence. In a cell, Undo back to the unmarked original and
 Undo once more to reach committed history. During a rename both directions stay
@@ -182,7 +185,9 @@ explicit AppKit replacement cannot migrate to another cell or page with identica
 text. Implicit typing follows the newly selected cell immediately.
 
 [NativeToolbar](../../docs/host.md#native-command-toolbar) matches only opted-in
-slots. Sheet and history commands use claim and low byte. Formula uses the
+slots. Sheet commands use claim and low byte. The Undo slot matches
+the low three bits to distinguish draft directions and the keyed Cancel
+command from Apply. Redo checks the low byte. Formula uses the
 claim alone to find its toolbar slot, then dispatches the full editor key.
 Dispatch and validation require full refs. Each set of completion buttons
 has a fresh serial tied to the editor role, slot, origin, source, directed cell

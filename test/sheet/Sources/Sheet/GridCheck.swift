@@ -417,7 +417,7 @@ enum GridCheck {
             try click(cell(1))
             try settle()
             let w = try cell(1).rect.w
-            let divider = try center(node(26))
+            let divider = try center(node(43))
             let moves = (0..<400).map { i in Event.pointerMove(at(divider, Int32(4 + i * 7 % 63))) }
             try settle([.pointerDown(divider, .primary, clicks: 1, Mods())] + moves +
                 [.pointerUp(at(divider, 52), .primary, Mods())])
@@ -693,7 +693,7 @@ enum GridCheck {
                     try require(row.label == String(j + 1) && row.rect.y == a.y + Int32(j) * a.h, "numeric row header")
                 }
                 for j in UInt32(0)..<8 {
-                    let grip = try node(26, j).rect
+                    let grip = try node(43, j).rect
                     let x = a.x + (Int32(j) + 1) * a.w
                     try require(grip.x == x - 5 && grip.w == 10 && grip.y + grip.h == a.y &&
                                 center(node(20, j)).x == x - (a.w + 1) / 2, "grip \(j) \(grip)")
@@ -999,7 +999,7 @@ enum GridCheck {
         for last in [false,true] {
             view.doCommand(by: NSSelectorFromString(last ? "moveToEndOfDocument:" : "moveToBeginningOfDocument:"))
             try settle()
-            let grab = try center(node(26, last ? 7 : 0))
+            let grab = try center(node(43, last ? 7 : 0))
             drag(grab, at(grab, 950))
             try settle()
             view.insertText(digits, replacementRange: nr)
@@ -1007,7 +1007,7 @@ enum GridCheck {
             try inspectCaret("insert", wide: true)
             try verifyEditor(wide: true)
         }
-        try menu("^28") // H, leaving A at 640.
+        try menu("^45") // H, leaving A at 640.
         try settle()
         func partialEditor(_ key: UInt32, _ dx: Int32) throws {
             view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
@@ -1060,7 +1060,7 @@ enum GridCheck {
         try require(misses == 0, "text press misses \(misses)")
         view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
         try settle()
-        try menu("^28")
+        try menu("^45")
         try settle()
         try click(cell(19))
         try settle([.pointerExit])
@@ -1086,7 +1086,7 @@ enum GridCheck {
             }
         }
         try checkRules(frozen: false)
-        let grip = try center(node(26))
+        let grip = try center(node(43))
         let initialWidth = try cell(1).rect.w
         mouse(.mouseMoved, grip)
         try settle()
@@ -1138,17 +1138,17 @@ enum GridCheck {
         try menu("^31")
         try settle()
         try require(try cell(19).value.isEmpty && cell(1).rect.w == initialWidth + 53, "phantom resize history")
-        try click(node(26), 2)
+        try click(node(43), 2)
         try settle()
         try require(try cell(1).rect.w == initialWidth, "reset width")
         // The press is three points right of the divider. A one-sample release
         // must use the true displacement, even for H.
-        let last = try at(center(node(26, 7)), 3)
+        let last = try at(center(node(43, 7)), 3)
         mouse(.leftMouseDown, last)
         mouse(.leftMouseUp, at(last, -14))
         try settle()
         try require(try cell(8).rect.w == initialWidth - 14 && cell(7).rect.w == initialWidth, "last divider up-only")
-        try click(node(26, 7), 2)
+        try click(node(43, 7), 2)
         try settle()
         let a1 = try center(cell(1)), c3 = try center(cell(19))
         let e5 = try center(cell(37))
@@ -1191,7 +1191,7 @@ enum GridCheck {
             mouse(.leftMouseUp, at(grip, 100))
             try settle()
             try require(try cell(1).rect.w == initialWidth, "cancel failed to restore predrag width")
-            try click(node(26), 2)
+            try click(node(43), 2)
             try settle()
         }
         try beginHold()
@@ -1309,10 +1309,10 @@ enum GridCheck {
         try require(try cell(1).rect.w == 40 && cell(1).value == "-987654" && has("##") &&
                     frame.textInput?.text == "-987654", "narrow number or sign clipped")
         try snapshot("grid-overflow")
-        try menu("^28#2")
+        try menu("^45#2")
         try settle()
         try require(try cell(1).rect.w == 52, "keyboard width")
-        try menu("^28")
+        try menu("^45")
         try settle()
         print("grid · AX interruption, re-entry, lost up, grid clipboard, Delete, overflow")
 
@@ -1324,9 +1324,9 @@ enum GridCheck {
         try settle()
         try menu("^21")
         try settle()
-        try click(node(27, 1))
+        try click(node(44, 1))
         try settle()
-        try require(try node(27, 1).checked == true && entry().focused, "freeze checkbox")
+        try require(try node(44, 1).checked == true && entry().focused, "freeze checkbox")
         let first = try cell(1).rect
         try checkRules(frozen: true)
         let scroll = try center(cell(33))
@@ -1365,12 +1365,12 @@ enum GridCheck {
                 try settle([.scroll(scroll, dx: 0, dy: -5000), .scroll(scroll, dx: 0, dy: 108)])
             }
         }
-        try menu("^27")
+        try menu("^44")
         try settle()
         try require(try cell(1).rect.h == 0, "unfreeze did nothing")
-        try menu("^27")
+        try menu("^44")
         try settle()
-        let b = try center(node(26, 1))
+        let b = try center(node(43, 1))
         drag(b, at(b, 88))
         try settle()
         try checkRules(frozen: true)
@@ -1417,7 +1417,7 @@ enum GridCheck {
     /// Precompute every input. Exclude setup, release, drawing and presentation.
     private static func benchmark(_ engine: Engine, _ frame: Frame, _ trace: GridTrace?) throws {
         let cells = frame.ax.filter { $0.control?.claim == 16 }
-        guard cells.count == 128, let grip = frame.ax.first(where: { $0.control == .init(claim: 26) }) else {
+        guard cells.count == 128, let grip = frame.ax.first(where: { $0.control == .init(claim: 43) }) else {
             throw SaveCheck.Failure("benchmark geometry")
         }
         func center(_ rect: Rect) -> Point { Point(x: rect.x + rect.w / 2, y: rect.y + rect.h / 2) }

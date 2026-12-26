@@ -373,10 +373,12 @@ move ^30 clearContents (s : Model) (k : Nat) "Clear contents" in ^9 where
 
 retire ^18 move "Resize a column" because "^26 uses durable workbook snapshots and preserves the page allocator."
 
-move ^26 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
+retire ^26 move "Resize a column" because "^43 suspends this metadata write while reviewing a formula destination."
+
+move ^43 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
   does "Drag a column divider or double-click to restore automatic width."
   sees "The same column follows the total displacement within the width limits."
-  enabled := k < colCount
+  enabled := k < colCount && s.reuse.isNone
   on doublePress
     apply := setWidth s k none
     post t := ∀ h : k < colCount, widthWrite s t ⟨k, h⟩ none
@@ -399,10 +401,12 @@ move ^26 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
 
 retire ^19 move "Freeze or unfreeze the first row" because "^27 uses durable workbook snapshots and preserves the page allocator."
 
-move ^27 freeze (s : Model) (k : Nat) "Freeze or unfreeze the first row" in ^9 where
+retire ^27 move "Freeze or unfreeze the first row" because "^44 suspends this metadata write while reviewing a formula destination."
+
+move ^44 freeze (s : Model) (k : Nat) "Freeze or unfreeze the first row" in ^9 where
   does "Toggle the first row in Table or in the inspector."
   sees "Row 1 stays above the scrolling body while frozen. Edits and selection survive."
-  enabled := k / 256 == s.slot && (k % 256 == 0 || (k % 256 == 1 && s.inspector))
+  enabled := k / 256 == s.slot && (k % 256 == 0 || (k % 256 == 1 && s.inspector)) && s.reuse.isNone
   on press
     apply := metadata s (.freeze (if s.frozenRows == 0 then 1 else 0))
     post t := metadataWrite s t { s.page with frozenRows := if s.page.frozenRows == 0 then 1 else 0 }
@@ -446,10 +450,12 @@ def sizeCommand (s : Model) (k : Nat) : Model :=
 
 retire ^22 move "Adjust the focused column" because "^28 uses durable workbook snapshots and preserves the page allocator."
 
-move ^28 sizeSelected (s : Model) (k : Nat) "Adjust the focused column" in ^9 where
+retire ^28 move "Adjust the focused column" because "^45 suspends this metadata write while reviewing a formula destination."
+
+move ^45 sizeSelected (s : Model) (k : Nat) "Adjust the focused column" in ^9 where
   does "Choose a width command in Table."
   sees "Only the focused column can change width. Undo restores the previous width."
-  enabled := k / 256 == s.slot && k % 256 < 3
+  enabled := k / 256 == s.slot && k % 256 < 3 && s.reuse.isNone
   on press
     apply := sizeCommand s (k % 256)
     post t := widthWrite s t s.page.selection.focus.col
@@ -539,10 +545,12 @@ move ^35 switchSheet (s : Model) (k : Nat) "Switch sheets" in ^1 where
     post t := t = renameStart (activate s k)
     sound := by intro s k _; rfl
 
-move ^36 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
+retire ^36 move "Format selected cells" because "^42 suspends this metadata write while reviewing a formula destination."
+
+move ^42 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
   does "Choose a number format in the inspector."
   sees "The format applies across the selection. The draft is untouched."
-  enabled := s.inspector && k / 256 == s.slot && k % 256 < formats.length
+  enabled := s.inspector && k / 256 == s.slot && k % 256 < formats.length && s.reuse.isNone
   on press
     emit := focusEditor (formatCells s (k % 256))
     post t := ∀ name fmt, formats[k % 256]? = some (name, fmt) →
@@ -564,10 +572,7 @@ theorem begin_safe (s : Model) : navigated s (beginFormula s) := by
     · split
       · exact ⟨rfl,.inl rfl⟩
       · rename_i p _
-        unfold editField; dsimp only
-        split
-        · exact ⟨rfl,.inr ⟨p,p,rfl⟩⟩
-        · split <;> exact ⟨rfl,.inr ⟨p,p,rfl⟩⟩
+        exact ⟨rfl,.inr ⟨p,p,rfl⟩⟩
     · unfold editField; dsimp only
       split
       · exact ⟨rfl,.inl rfl⟩
@@ -608,7 +613,7 @@ move ^40 completeFunction (s : Model) (k : Nat) "Complete a function" in ^1 wher
 move ^41 finishFormula (s : Model) (k : Nat) "Apply or cancel a formula" in ^1 where
   does "Finish the current formula entry."
   sees "Apply submits the shared draft. Cancel restores the original input selection."
-  enabled := currentBar s && k / 8 == s.barSerial && (k % 8 == 0 || (k % 8 == 1 && mayApply s))
+  enabled := k / 8 == s.barSerial && ((k % 8 == 0 && mayCancel s) || (k % 8 == 1 && mayApply s))
   on press
     emit := focusEditor (closeBar s (k % 8 == 1))
     post t := if k % 8 == 1 then t = submit s else
@@ -778,15 +783,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
           · exact perform_bound _ h
         · exact field_bound _ _ h)
       (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
-    (Move.all_cons (resize.preserves _ (fun s k _ h => width_bound s k none h)
-      (fun s k d _ h => by
-        change bounded (resizeColumn s k d)
-        unfold resizeColumn; dsimp only; split
-        · exact width_bound { s with preview := none } k _ h
-        · split <;> exact h))
-    (Move.all_cons (freeze.preserves _ (fun s _ _ h => change_bound (.freeze _) h)
-      (fun s _ _ h => change_bound (.freeze _) h))
-    (Move.all_cons (sizeSelected.preserves _ fun s k _ h => width_bound s _ _ h)
     (Move.all_cons (saveWorksheet.preserves _ fun s _ _ h => by
       change bounded (saveFile s).1
       unfold saveFile; split <;> exact h)
@@ -806,7 +802,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
     (Move.all_cons (switchSheet.preserves _ (fun s k _ => activate_bound s k)
       (fun s k _ h => rename_bound _ (activate_bound s k h)))
-    (Move.all_cons (numberStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp (k % 256)) h)
     (Move.all_cons (insertFormula.preserves _ fun s _ _ h => by
@@ -822,6 +817,16 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       unfold closeBar; split
       · exact submit_bound _ h
       · split <;> exact h)
+    (Move.all_cons (numberStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
+    (Move.all_cons (resize.preserves _ (fun s k _ h => width_bound s k none h)
+      (fun s k d _ h => by
+        change bounded (resizeColumn s k d)
+        unfold resizeColumn; dsimp only; split
+        · exact width_bound { s with preview := none } k _ h
+        · split <;> exact h))
+    (Move.all_cons (freeze.preserves _ (fun s _ _ h => change_bound (.freeze _) h)
+      (fun s _ _ h => change_bound (.freeze _) h))
+    (Move.all_cons (sizeSelected.preserves _ fun s k _ h => width_bound s _ _ h)
       Move.all_nil))))))))))))))))))))))
   receive := receive_bound
 
@@ -835,8 +840,8 @@ def menuBar (s : Model) : List MenuItem :=
       .button (cmd saveRef) (saveLabel s) (canSave s) (some { key := .char 's' }),
       .button (cmd reopenRef) (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
     .submenu "Edit" none [
-      .button (cmd (if draftAvailable s 0 then ⟨38, 0⟩ else undoRef)) "Undo"
-        (draftAvailable s 0 || canUndo s) (some { key := .char 'z' }),
+      .button (if undoProposal s then barRef s 41 0 else cmd (if draftAvailable s 0 then ⟨38, 0⟩ else undoRef)) "Undo"
+        (undoProposal s || draftAvailable s 0 || canUndo s) (some { key := .char 'z' }),
       .button (cmd (if draftAvailable s 1 then ⟨38, 1⟩ else redoRef)) "Redo"
         (draftAvailable s 1 || canRedo s)
         (some { key := .char 'z', mods := { command := true, shift := true } }),
@@ -855,9 +860,9 @@ def menuBar (s : Model) : List MenuItem :=
       s.book.current.sheets.map fun p => .button (tabRef s p) (tabName p) (p.id != s.page.id)),
     .submenu "Table" none [
       .button (cmd freezeRef) (if s.frozenRows == 0 then "Freeze Top Row"
-        else if s.frozenRows > 1 then "Unfreeze Rows" else "Unfreeze Top Row"),
-      .separator, .button (cmd ⟨28, 1⟩) "Narrow Column", .button (cmd ⟨28, 2⟩) "Widen Column",
-      .button (cmd ⟨28, 0⟩) "Reset Column Width" ],
+        else if s.frozenRows > 1 then "Unfreeze Rows" else "Unfreeze Top Row") s.reuse.isNone,
+      .separator, .button (cmd ⟨45, 1⟩) "Narrow Column" s.reuse.isNone, .button (cmd ⟨45, 2⟩) "Widen Column" s.reuse.isNone,
+      .button (cmd ⟨45, 0⟩) "Reset Column Width" s.reuse.isNone ],
     .submenu "View" none [
       .button ⟨21, 0⟩ (if s.largeRows then "Use Regular Rows" else "Use Large Rows"),
       .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
@@ -866,8 +871,8 @@ def menuBar (s : Model) : List MenuItem :=
 def appFor (metrics : TextMetrics) : App Model :=
   { machine.toApp [.window 1 "Untitled" (fun s ui => view s ui metrics), .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
-    retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 27) ||
-      target.any (fun r => [16, 26, 20, 24, 35, 36, 40, 41].contains r.claim)
+    retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 44) ||
+      target.any (fun r => [16, 43, 20, 24, 35, 42, 40, 41].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
 
 

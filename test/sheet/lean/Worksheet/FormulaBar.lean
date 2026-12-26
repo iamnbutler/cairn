@@ -83,7 +83,13 @@ def beginFormula (s : Model) : Model :=
     if needsTarget s then
       match destination s with
       | none => { s with notice := .noRoom }
-      | some p => start { perform s (.select p p) with reuse := some s.page.selection }
+      | some p =>
+        -- A proposal starts outside field history. Undo at this boundary
+        -- belongs to Cancel, including after Undo of a deletion back to "=".
+        { perform s (.select p p) with
+          reuse := some s.page.selection
+          inField := true, editing := true, field := Text.Field.ofString "=" "Value or formula"
+          barSerial := s.barSerial + 1 }
     else start s
 
 /-- One undo entry restores the actual pre-completion caret and anchor.
@@ -140,7 +146,9 @@ def syncBar (s : Model) (focus : Option ControlRef) (openPicker discover dismiss
            barSerial := if context.isSome then s.barSerial + 1 else s.barSerial
            offerNames := context.isSome && showNames }
 
-def mayApply (s : Model) := liveBar s && (choices s).isEmpty
+def mayCancel (s : Model) := currentBar s || s.reuse.isSome
+def mayApply (s : Model) := liveBar s && !s.field.text.isEmpty && (choices s).isEmpty
+def undoProposal (s : Model) := s.reuse.isSome && s.field.undoStack.isEmpty
 
 /-- A picked range ends at the caret of this exact editor session. Even when
 two cells have identical text, only the live control can retain the span. -/

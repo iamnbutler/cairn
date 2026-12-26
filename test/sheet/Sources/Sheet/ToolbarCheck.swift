@@ -442,10 +442,66 @@ enum ToolbarCheck {
                 try require(cells.count == 16 && cells.allSatisfy { $0.label.hasPrefix("A") }, "lost source selection")
             }
             try column()
+            guard let currency = frame.ax.first(where: { $0.control?.claim == 42 && $0.label == "Currency" }),
+                  let table = main.items[6].submenu else { throw SaveCheck.Failure("missing metadata controls") }
+            let oldFormat = try GridCheck.element(view, currency.control!.label)
             try once { try key("F") }
             try draft("=")
+            table.update()
+            let writes = table.items.filter { !$0.isSeparatorItem }
+            try require(writes.count == 4 && writes.allSatisfy { !$0.isEnabled } &&
+                        !oldFormat.accessibilityPerformPress() &&
+                        !frame.ax.contains { [42, 43, 44].contains($0.control?.claim ?? 0) },
+                        "proposal metadata controls")
+            for col: UInt32 in 0..<8 {
+                let heading = try center(node(20, col)), cell = try center(node(16, col+1))
+                try require(heading.x == cell.x, "heading moved during proposal")
+            }
             try require(shown("A1:A16 → D1") && shown("Value at D1"), "destination preview")
             try snap("reuse")
+            if try finishButton("Cancel formula").control!.key % 256 == 0 {
+                try esc()
+                try once { try press(39) }
+            }
+            let oldCancel = try finishButton("Cancel formula").control!
+            guard let held = try item(31).menuFormRepresentation, let barMenu = surfaces.bar else {
+                throw SaveCheck.Failure("proposal overflow item")
+            }
+            try require(try oldCancel.key % 256 != 0 && frame.textInput!.control.key >= 256 &&
+                        button(31).accessibilityIdentifier() == oldCancel.label, "unscoped proposal Undo")
+            try enabled(31, "Undo", true)
+            try once { try press(31) }
+            try column()
+            table.update()
+            try require(try table.items.filter { !$0.isSeparatorItem && $0.isEnabled }.count == 4 &&
+                        node(42, currency.control!.key).checked == false, "metadata not restored")
+            try once { try press(39) }
+            barMenu.choose(held)
+            try settle([.menuSelect(place: 9, oldCancel)])
+            try draft("=")
+            try once { try key("z") }
+            try column()
+            try once { try key("F") }
+            try input("S")
+            try once { try key("z") }
+            try draft("=")
+            try settle([.key(.backspace, Mods())])
+            try draft("")
+            try enabled(29, "Save", false)
+            try enabled(37, "Reopen", false)
+            try enabled(32, "Redo", false)
+            try settle([.undo])
+            try draft("=")
+            try enabled(32, "Redo", true)
+            try once { try key("Z") }
+            try draft("")
+            try settle([.undo, .undo])
+            try column()
+            try once { try key("F") }
+            let cancelControl = try finishButton("Cancel formula").control!
+            try once { try menu(cancelControl.label) }
+            try column()
+            try once { try key("F") }
             try confirm()
             try draft("=SUM(A1:A16)")
             try require(try node(16, 4).value.isEmpty && node(16, 2).value == "Notes", "premature write")
@@ -719,7 +775,7 @@ enum ToolbarCheck {
             try click(16, 1)
             try paste(Array(repeating: "1\t2\t3\t4\t5\t6\t7\t8", count: 16).joined(separator: "\n"))
             try once { try key("F") }
-            try require(try shown("Select a smaller range or clear a destination.") &&
+            try require(try shown("Clear a destination and leave it outside the selection.") &&
                         node(16, 1).value == "1" && node(16, 128).value == "8" &&
                         frame.ax.filter { $0.control?.claim == 16 && $0.selected }.count == 128, "full refusal")
             try require(!window.isVisible && !window.isKeyWindow, "formula replay showed window")
@@ -1261,9 +1317,9 @@ enum ToolbarCheck {
                 return key
             }
             func selectFormat(_ name: String) throws {
-                guard let key = frame.ax.first(where: { $0.control?.claim == 36 && $0.label == name })?.control?.key
+                guard let key = frame.ax.first(where: { $0.control?.claim == 42 && $0.label == name })?.control?.key
                 else { throw SaveCheck.Failure("missing format \(name)") }
-                try click(36, key)
+                try click(42, key)
             }
             func checkActive(_ name: String) throws {
                 try require(try node(35, tab(name)).checked == true, "inactive tab \(name)")
@@ -1346,13 +1402,13 @@ enum ToolbarCheck {
             try checkActive("Sheet 3")
             try require(try node(16, 36).value == "$59.80", "copy lost sheet styles")
             // Hold both kinds of capture through a real Sheet menu action.
-            for claim: UInt32 in [26, 16] {
-                let r = try node(claim, claim == 26 ? 0 : 1).rect
+            for claim: UInt32 in [43, 16] {
+                let r = try node(claim, claim == 43 ? 0 : 1).rect
                 let down = Point(x: r.x + r.w / 2, y: r.y + r.h / 2)
                 let end = Point(x: down.x + 120, y: down.y + 90)
                 try settle([.pointerDown(down, .primary, clicks: 1, Mods()), .pointerMove(end)])
-                try once { try menu(claim == 26 ? "^33#1" : "^33#2") }
-                try checkActive(claim == 26 ? "Sheet 4" : "Sheet 1")
+                try once { try menu(claim == 43 ? "^33#1" : "^33#2") }
+                try checkActive(claim == 43 ? "Sheet 4" : "Sheet 1")
                 let w = try node(16, 1).rect.w
                 let selected = frame.ax.filter(\.selected).map(\.label)
                 try settle([.pointerMove(end), .pointerUp(end, .primary, Mods())])
@@ -1459,7 +1515,7 @@ enum ToolbarCheck {
         func widening() throws {
             try click(16, 1)
             try paste("-12345.67")
-            let grip = try node(26).rect
+            let grip = try node(43).rect
             let p = Point(x: grip.x + grip.w / 2, y: grip.y + grip.h / 2)
             let initial = try node(16, 1).rect.w
             let amount = "-$12345.67"
