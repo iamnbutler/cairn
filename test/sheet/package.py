@@ -43,8 +43,9 @@ def check_program(binary):
     program = binary.read_bytes()
     require(all(flag in program for flag in (b"--app-check", b"--sample-bytes",
                 b"--document-check", b"WORKSHEET_OFFSCREEN")), "missing offscreen modes")
-    require(os.fsencode(root.parents[1]) not in program and b"/.lane/trees/" not in program,
-            "absolute worktree path")
+    require(all(path not in program for path in
+                (os.fsencode(root.parents[1]), b"/.lane/trees/", b"/var/folders/")),
+            "absolute worktree or temporary path")
 
 
 def package():
@@ -56,7 +57,9 @@ def package():
         binary.parent.mkdir(parents=True)
         resources.mkdir()
         shutil.copy2(root / "Info.plist", stage / "Contents")
-        shutil.copy2(root / ".build/release/Sheet", binary)
+        # Remove the linker's absolute object and swiftmodule paths only
+        # from the staged copy. Leave SwiftPM's diagnostic artifacts intact.
+        run("strip", "-S", "-o", binary, root / ".build/release/Sheet")
         check_program(binary)
         icon = tmp / "Worksheet.iconset"
         icon.mkdir()

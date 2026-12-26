@@ -17,7 +17,7 @@ app: lean
 	cd lean && ../../../bin/cairn-link --out ../.cairn/lib/libsheet.a
 	rm -f .build/release/Sheet
 	# Keep compiler diagnostics and legacy CLI fixture lookup independent of the lane.
-	swift build -c release --product Sheet -Xcc "-ffile-prefix-map=$(abspath ../..)=." \
+	swift build -c release --product Sheet -Xcc "-fmacro-prefix-map=$(abspath ../..)=." \
 		-Xswiftc -DWORKSHEET_BUNDLE
 	python3 package.py build
 
