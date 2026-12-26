@@ -265,10 +265,16 @@ Copy and Cut can expand beyond the selection's input size. The Swift
 encoder admits at most one such writer per batch, counting both plain and
 surface-wrapped events. Native clipboard reservations already split ordered
 input. The document engine also retries shorter prefixes on this preflight
-refusal, preserving order and every effect. Direct `DocumentSession.step`
-callers can split and retry after `DocumentCodecError.envelope` from the
-encoder, before execution. Raw ABI clients must enforce the same limit
-themselves. Never retry a frame decode error after executing a batch.
+refusal, preserving order and every effect.
+
+Direct callers must split **before** `DocumentSession.step`. Count writers
+or preflight separately with public `encodeDocumentEvents` using the
+same incarnation, events and limits. Only that separate encoder's
+`DocumentCodecError.envelope` guarantees the batch has not run. Catching
+`.envelope` from `step` alone is never sufficient to retry. The frame decoder
+can throw exactly the same error for a large frame or request count after
+Lean has already executed the batch. Treat post-step failures as terminal.
+Raw ABI clients must enforce the same writer limit themselves.
 
 Bound all projected data in Lean before committing changes. Include repeated
 text in drawing, accessibility and text input, command payloads, ordinary
