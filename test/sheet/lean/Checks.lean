@@ -7,6 +7,8 @@ import Checks.Grid
 import Checks.Formula
 import Checks.FormulaBar
 import Checks.Save
+import Checks.Requests
+import Checks.Replay
 import Checks.Workbook
 import Checks.Live
 import Checks.Objects
