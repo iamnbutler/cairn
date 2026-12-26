@@ -7,13 +7,6 @@ public import Worksheet.Grid
 namespace Sheet.Desktop
 open Cairn
 
-def letter (c : Fin colCount) := String.singleton (Char.ofNat ('A'.toNat + c.val))
-def address (p : Pos) := letter p.col ++ toString (p.row.val + 1)
-
-def rangeName (sel : Selection) : String :=
-  if sel.anchor == sel.focus then address sel.anchor
-  else address sel.anchor ++ ":" ++ address sel.focus
-
 def Model.value (s : Model) (p : Pos) : Formula.Value :=
   match s.cache.find? (·.page.id == s.page.id) with
   | some c => c.values.get p
@@ -127,6 +120,7 @@ def feedback (s : Model) : String × Color :=
   | .pasted => ("Pasted " ++ range, muted)
   | .undone => ("Undone · " ++ range, muted)
   | .redone => ("Redone · " ++ range, muted)
+  | .noRoom => ("Select a smaller range or clear a destination.", red)
   | .staleRange => ("Entry changed. Try again.", red)
   | .tooLong => (if s.naming then "Use a single line up to 64 bytes." else "Use one line · 128 label or 1,024 source bytes.", red)
   | .singleLine => ("Paste one line in the editor.", red)
@@ -140,21 +134,120 @@ def feedback (s : Model) : String × Color :=
       | _ => e.message
     ("Nothing pasted. " ++ reason, red)
 
+def violet : Color := ⟨103, 56, 169, 255⟩
+def blue : Color := ⟨16, 78, 160, 255⟩
+def amber : Color := ⟨126, 60, 6, 255⟩
+def issueInk : Color := ⟨159, 34, 45, 255⟩
+
+def diagnostic (s : Model) : Option Formula.Diagnostic :=
+  if !isFormula s || s.field.marked.isSome then none else
+  match Formula.parseDetailed s.field.textString with
+  | .error d => some d
+  | .ok _ => none
+
+def syntaxColors (s : Model) : List TextColor :=
+  if !isFormula s || s.field.marked.isSome then [] else
+  let issue := diagnostic s
+  let items := choices s
+  (Formula.tokens s.field.textString).map fun t =>
+    let shade := match t.kind with
+      | .name | .function _ => violet
+      | .number => amber
+      | .reference => blue
+      | .invalid => issueInk
+      | _ => ink
+    let bad := issue.any (fun d => d.start == t.start && d.stop == t.stop) &&
+      !items.any (fun item => item.start == t.start)
+    ⟨t.start, t.stop, if bad then issueInk else shade⟩
+
+def problemText (s : Model) (d : Formula.Diagnostic) : String :=
+  let token := String.ofList ((s.field.text.drop d.start).take (min 14 (d.stop - d.start)))
+  match d.error with
+  | .ref => "Invalid reference “" ++ token ++ "” · Use A1–H16"
+  | .limit => "Formula too long · Use up to 128 tokens"
+  | _ =>
+    if token.isEmpty then
+      if picking s then "Select a cell or type a value"
+      else "Incomplete formula · Check parentheses"
+    else "Check “" ++ token ++ "” at position " ++ toString (d.start + 1)
+
+def barButton (ui : UI) (ref : ControlRef) (title ax : String) (on : Bool) (width : Nat) : Node :=
+  let hot := ui.hover == some ref || ui.focus == some ref
+  let bg := if on then (if ui.windowFocused then accent else muted)
+    else if hot then tint else wash
+  .box { width := .fixed width, height := .fixed 20, radius := 6, background := some bg,
+         justify := .center, align := .center, border := if hot then some ⟨1, accent⟩ else none }
+    (some { ref, label := ax, selected := on && ref.claim == 40 })
+    [label title 12 600 (if on then paper else if hot then accent else ink)]
+
+def previewDetail (s : Model) : List Node :=
+  match s.projected with
+  | some (.number n) =>
+    let style := (s.page.get s.page.selection.origin).style
+    [label ("Result   " ++ formatted n style.format) 12 600 muted]
+  | some .blank => [label "Blank result" 12 500 muted]
+  | some (.error e) =>
+    let issue := match e with
+      | .cycle => "Circular reference"
+      | .divZero => "Division by zero"
+      | .limit => "Calculation limit reached"
+      | _ => "Check referenced cells"
+    [label (e.display ++ "   " ++ issue) 12 500 red]
+  | none => []
+
+def formulaTools (s : Model) (ui : UI) (margin : Nat) : Node :=
+  if !toolsVisible s then .box { height := .fixed 0 } none [] else
+  let items := choices s
+  let buttons := items.zipIdx.map fun (item, i) =>
+    barButton ui (barRef s 40 i) item.name ("Insert " ++ item.name ++ " function")
+      (i == s.highlighted) (item.name.length * 9 + 19)
+  let (errorText, color) := feedback s
+  let detail := if color == red then [label errorText 12 500 red]
+    else if s.field.marked.isSome then []
+    else if items.isEmpty then
+      match diagnostic s with
+      | some d => [label (problemText s d) 12 500 (if d.start == d.stop && picking s then muted else red)]
+      | none => previewDetail s
+    else if items.length == 1 then
+      let hint := match items.head?.map (·.name) with
+        | some "SUM" => "Add numbers and ranges"
+        | some "COUNT" => "Count numeric values"
+        | some "AVERAGE" => "Mean of numeric values"
+        | some "MIN" => "Smallest number"
+        | _ => "Largest number"
+      [label hint 12 450 muted]
+    else []
+  let reuse := match s.reuse with
+    | none => []
+    | some sel => [label (rangeName sel ++ " → " ++ address s.page.selection.origin) 12 600 blue]
+  let actions := if !liveBar s then [] else
+    [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70,
+     barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60]
+  .box { axis := .row, width := .fill, height := .fixed toolsHeight, gap := 6, align := .center,
+         padding := ⟨0,margin,6,margin⟩ } none <|
+    (if color == red then [] else buttons) ++
+    [.box { width := .fill, height := .fill, justify := .center, clip := true,
+            padding := ⟨0,4,0,4⟩ } none detail] ++ reuse ++ actions
+
 /-- The field names the top-left paste origin even for a reversed selection. -/
 def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
   let name := if s.naming then "Name" else address s.page.selection.origin
   let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
   let (message, color) := feedback s
-  -- A mark over unchanged text still blocks document commands. Ending it
-  -- on mouse-down must not widen the bar and move digits under the press.
+  -- Formula tools have a row of their own. A caret action may hide the
+  -- choices without changing either edge of a scrolled field.
   let changed := s.editing && (s.field.marked.isNone || s.field.text != (readField s.book.current).text)
-  let detail := if color == red then message else if changed then guidance s else ""
-  .box { axis := .row, width := .fill, height := .fixed 48, align := .center, gap := if detail.isEmpty then 0 else 14,
-         padding := ⟨8, margin, 8, margin⟩, background := some paper } none [
+  let detail := if barActive s then "" else if color == red then message else if changed then guidance s else ""
+  let compact := toolsVisible s
+  let height := if compact then barHeight - toolsHeight else barHeight
+  let top := if compact then 5 else 13
+  let bottom := height - top - (if compact then 28 else 32)
+  .box { axis := .row, width := .fill, height := .fixed height, align := .center, gap := if detail.isEmpty then 0 else 14,
+         padding := ⟨top, margin, bottom, margin⟩, background := some paper } none [
     .box { axis := .row, width := .fill, height := .fill, align := .center, radius := 7,
            background := some paper, padding := ⟨2, 2, 2, 2⟩,
-           border := if focus && s.inField then some ⟨2, accent⟩ else some ⟨1, divider⟩ } none [
+           border := if ui.windowFocused && s.inField then some ⟨2, if focus then accent else tint⟩ else some ⟨1, divider⟩ } none [
       .box { width := .fixed 56, height := .fill, justify := .center, align := .center }
         none [label name 13 600 (if focus then accent else ink)],
       .box { height := .fixed 18 } none [separator],
@@ -162,6 +255,7 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
         { font := { size := 15, tabular := true }, color := ink }
         { ref := bar, role := .textField, label := if s.naming then "Sheet name" else "Value at " ++ name }
         { s.field.view focus with
+          colors := syntaxColors s
           preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
           placeholder := if s.naming then "Sheet name" else "Value or formula",
           paintSelection := s.inField && (!s.inCell || ui.focus == some (mirrorBar s)) } ],
@@ -215,6 +309,7 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
       { font := { size := 14, tabular := true }, color := ink }
       { ref := editor s, label := address p, selected := true, role := .textField }
       { s.field.view (ui.focus == some (editor s)) with
+        colors := syntaxColors s
         preferredScroll := if ui.focus == some (editor s) then s.fieldScroll else 0
         placeholder := "", paintSelection := ui.focus != some (mirrorBar s) }
   else
@@ -231,7 +326,9 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
   let active := p == sel.origin
   let selected := sel.contains p
   let focus := ui.windowFocused && ui.focus == some ref
-  let bg := if selected && !active then gridTint ui else if ui.hover == some ref && style.fill == .none then wash else cellFill style.fill
+  let referenced := (s.pointing.orElse fun _ => s.reuse).any (·.contains p)
+  let bg := if referenced then (if ui.windowFocused then ⟨227, 240, 255, 255⟩ else band)
+    else if selected && !active then gridTint ui else if ui.hover == some ref && style.fill == .none then wash else cellFill style.fill
   let edge : Insets := if !selected then {} else
     ⟨if p.row == sel.origin.row then 2 else 0,
      if p.col == max sel.anchor.col sel.focus.col then 2 else 0,
@@ -464,8 +561,8 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let margin := g.margin
   let a := summary s
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
-    entry s ui margin,
-    .box { width := .fill, height := .fill, padding := ⟨4, margin, min 12 margin, margin⟩ } none
+    entry s ui margin, formulaTools s ui margin,
+    .box { width := .fill, height := .fill, padding := ⟨0, margin, 4, margin⟩ } none
       [grid metrics g s ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     tabs s ui, line,

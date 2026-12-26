@@ -42,7 +42,7 @@ deriving BEq, Repr
 
 inductive Notice where
   | ready | updated | pasted | undone | redone
-  | tooLong | singleLine | staleRange | invalidEdit (error : Workbook.Error) | rejectedPaste (error : Workbook.Error)
+  | noRoom | tooLong | singleLine | staleRange | invalidEdit (error : Workbook.Error) | rejectedPaste (error : Workbook.Error)
 deriving BEq, Repr
 
 /-- Reserve one block of 256 editor keys per full page id. An import records
@@ -67,6 +67,17 @@ def calculate (old : List Calculation) (b : Workbook.Book) : List Calculation :=
     match old.find? (fun c => c.page.id == page.id && c.page.sameSources page) with
     | some hit => hit
     | none => ⟨page, page.recalc⟩
+
+/-- Presentation identity is independent of workbook revisions. Two
+identical drafts may belong to different tabs, cells or field roles. -/
+structure BarContext where
+  control : ControlRef
+  source : String
+  anchor : Nat
+  caret : Nat
+  marked : Bool
+  selection : Selection
+deriving BEq, Repr
 
 structure Model where
   book : Workbook.State
@@ -101,6 +112,14 @@ structure Model where
   basis : Nat × Option Nat := (0, none)
   /-- Text offset of the active editor before pointer or arrow navigation. -/
   fieldScroll : Int := 0
+  /-- A proposed destination borrows the input range until confirm/cancel. -/
+  reuse : Option Selection := none
+  barContext : Option BarContext := none
+  projected : Option Formula.Value := none
+  barSerial : Nat := 0
+  highlighted : Nat := 0
+  offerNames : Bool := false
+  pointing : Option Selection := none
 deriving BEq, Repr
 
 def Model.page (s : Model) := s.book.current.active
@@ -159,7 +178,7 @@ def readField (w : Workbook.Book) : Text.Field :=
   { field with anchor := 0 }
 
 def cancelDraft (s : Model) : Model :=
-  { s with naming := false, field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
+  { s with reuse := none, naming := false, field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
 
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
@@ -222,7 +241,7 @@ def finishRead (s : Model) (r : Reply) : Model :=
     | .error _ => { t with fileNotice := .invalid }
     | .ok w =>
       if replaceable s then
-        { inspector := s.inspector, gridlines := s.gridlines, largeRows := s.largeRows
+        { barSerial := s.barSerial, inspector := s.inspector, gridlines := s.gridlines, largeRows := s.largeRows
           cache := calculate [] w, slots := ⟨s.nextSlot, w.sheets.map (·.id), w.nextId⟩
           book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
           source := .stored bytes, verified := true, nextReq := s.nextReq }
@@ -277,6 +296,7 @@ def perform (s : Model) (a : Workbook.Action) : Model :=
     book := result.state, cache := refreshed s a result, preview := none
     doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
+    reuse := if result.error.isSome then s.reuse else none
     editing := result.error.isSome && s.editing
     naming := result.error.isSome && s.naming
     inCell := result.error.isSome && s.inCell
@@ -445,7 +465,7 @@ def rangeDrag (s : Model) (k : Nat) (d : Drag) : Model :=
 
 def metadata (s : Model) (a : Workbook.Action) : Model :=
   let t := changeBook s a
-  { t with field := s.field, inCell := s.inCell, inField := s.inField, editing := s.editing,
+  { t with reuse := s.reuse, field := s.field, inCell := s.inCell, inField := s.inField, editing := s.editing,
            naming := s.naming }
 
 def setWidth (s : Model) (k : Nat) (width : Option Nat) : Model :=

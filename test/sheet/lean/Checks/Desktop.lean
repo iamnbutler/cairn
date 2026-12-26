@@ -28,7 +28,7 @@ def fuzz : Fuzz.Custom Model where
   edits _ _ := some <| Fuzz.Gen.elem [
     [.selectAll, .insert "120"], [.insert "-"], [.paste "600"],
     [.paste "27\t18\n4\t-3"], [.paste "1\t2\n3"], [.paste "1.5"],
-    [.undo], [.redo], [.moveRight false], [.moveEnd false]]
+    [.insert "=SU"], [.insert "=SUM(A1:B2)"], [.undo], [.redo], [.moveRight false], [.moveEnd false]]
 
 namespace Tests
 open Cairn.Runtime

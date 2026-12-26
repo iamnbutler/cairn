@@ -32,7 +32,7 @@ def check_audit():
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
                  "Sheet.Desktop.change_exact", "Sheet.Desktop.metadata_exact", "Sheet.Desktop.width_exact",
-                 "Sheet.Desktop.freeze_exact", "Sheet.Desktop.editor_fits", "Sheet.Desktop.add_active", "Sheet.Desktop.picked_range",
+                 "Sheet.Desktop.choice_safe", "Sheet.Desktop.begin_safe", "Sheet.Desktop.freeze_exact", "Sheet.Desktop.editor_fits", "Sheet.Desktop.add_active", "Sheet.Desktop.picked_range",
                  "Sheet.Workbook.Page.recalc_eq", "Sheet.Desktop.save_roundtrip",
                  "Sheet.Desktop.draft_preserves_document", "Sheet.Desktop.grid_paste",
                  "Sheet.Desktop.unchanged_return", "Sheet.Desktop.draft_field_effects",
@@ -110,7 +110,7 @@ def check_fuzz():
 def check_walk(result):
     require(result["mode"] == "runtime" and result["sequences"] == 10 and result["stepsRun"] == 400
             and result["failingSequences"] == 0, "incomplete runtime fuzz run")
-    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^26", "^27", "^20", "^21", "^28", "^37", "^38", "^24", "^29", "^33", "^34", "^35", "^36"):
+    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^26", "^27", "^20", "^21", "^28", "^37", "^38", "^24", "^29", "^33", "^34", "^35", "^36", "^39", "^40", "^41"):
         checks = result["claims"][ref]["checks"]
         require(checks["presence"] == 410, f"{ref} missing initial or step presence checks")
         if ref in ("^31", "^32"):

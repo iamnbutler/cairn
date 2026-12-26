@@ -553,6 +553,75 @@ move ^36 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
       apply metadata_exact _ _ _ rfl rfl
       intro h; simp only [perform, h]
 
+def navigated (s t : Model) :=
+  t.doc = s.doc ∧ (t.book = s.book ∨ ∃ a b, t.book = (Workbook.update s.book (.select a b)).state)
+
+theorem begin_safe (s : Model) : navigated s (beginFormula s) := by
+  unfold beginFormula
+  split
+  · exact ⟨rfl,.inl rfl⟩
+  · dsimp only; split
+    · split
+      · exact ⟨rfl,.inl rfl⟩
+      · rename_i p _
+        unfold editField; dsimp only
+        split
+        · exact ⟨rfl,.inr ⟨p,p,rfl⟩⟩
+        · split <;> exact ⟨rfl,.inr ⟨p,p,rfl⟩⟩
+    · unfold editField; dsimp only
+      split
+      · exact ⟨rfl,.inl rfl⟩
+      · split <;> exact ⟨rfl,.inl rfl⟩
+
+move ^39 insertFormula (s : Model) (k : Nat) "Insert Formula" in ^9 where
+  does "Open the function picker from Insert or the toolbar."
+  sees "Preview a formula without writing any cell or changing history."
+  enabled := canFormula s && k == (formulaRef s).key
+  on press
+    emit := focusEditor (beginFormula s)
+    post t := navigated s t
+    sound := by intro s k _; exact begin_safe s
+
+theorem choice_safe (s : Model) (key : Nat) :
+    sameDocument s (acceptChoice s key) ∧
+    ∀ item, choice? s key = some item → invalidDraft s (.paste "") (completed s item) = false →
+      (acceptChoice s key).field = completed s item := by
+  constructor
+  · unfold acceptChoice
+    split
+    · exact ⟨rfl,rfl⟩
+    · dsimp only; split <;> exact ⟨rfl,rfl⟩
+  · intro item found fits
+    simp only [acceptChoice, found, fits, Bool.false_eq_true, ↓reduceIte]
+    rfl
+
+move ^40 completeFunction (s : Model) (k : Nat) "Complete a function" in ^1 where
+  does "Choose a suggestion at the caret."
+  sees "Replace the proposed span in the draft only."
+  enabled := (choice? s k).isSome
+  on press
+    emit := focusEditor (acceptChoice s k)
+    post t := sameDocument s t ∧ ∀ item, choice? s k = some item →
+      invalidDraft s (.paste "") (completed s item) = false → t.field = completed s item
+    sound := by intro s k _; exact choice_safe s k
+
+move ^41 finishFormula (s : Model) (k : Nat) "Apply or cancel a formula" in ^1 where
+  does "Finish the current formula entry."
+  sees "Apply submits the shared draft. Cancel restores the original input selection."
+  enabled := currentBar s && k / 8 == s.barSerial && (k % 8 == 0 || (k % 8 == 1 && s.field.marked.isNone))
+  on press
+    emit := focusEditor (closeBar s (k % 8 == 1))
+    post t := if k % 8 == 1 then t = submit s else
+      t.doc = s.doc ∧ t.book = match s.reuse with
+        | none => s.book
+        | some sel => (Workbook.update s.book (.select sel.anchor sel.focus)).state
+    sound := by
+      intro s k _
+      simp only [post, emit, focusEditor, closeBar]
+      split
+      · rfl
+      · cases s.reuse <;> exact ⟨rfl,rfl⟩
+
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
@@ -740,7 +809,20 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
     (Move.all_cons (numberStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
     (Move.all_cons (reopenWorksheet.preserves _ fun _ _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp (k % 256)) h)
-      Move.all_nil)))))))))))))))))))
+    (Move.all_cons (insertFormula.preserves _ fun s _ _ h => by
+      change bounded (beginFormula s)
+      rcases (begin_safe s).2 with same | ⟨a,b,sel⟩
+      · unfold bounded; rw [same]; exact h
+      · unfold bounded; rw [sel]; exact h)
+    (Move.all_cons (completeFunction.preserves _ fun s k _ h => by
+      change bounded (acceptChoice s k)
+      unfold bounded; rw [(choice_safe s k).1.1]; exact h)
+    (Move.all_cons (finishFormula.preserves _ fun s k _ h => by
+      change bounded (closeBar s _)
+      unfold closeBar; split
+      · exact submit_bound _ h
+      · split <;> exact h)
+      Move.all_nil))))))))))))))))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -760,6 +842,8 @@ def menuBar (s : Model) : List MenuItem :=
         (some { key := .char 'z', mods := { command := true, shift := true } }),
       .button (cmd clearRef) "Clear Contents" (canClear s) ],
     .submenu "Insert" none [
+      .button (formulaRef s) "Formula…" (canFormula s)
+        (some { key := .char 'f', mods := { command := true, shift := true } }),
       .button (cmd newRef) "Sheet" (roomForSheet s)
         (some { key := .char 'n', mods := { command := true, shift := true } }) ],
     .submenu "Sheet" none ([
@@ -783,7 +867,7 @@ def appFor (metrics : TextMetrics) : App Model :=
   { machine.toApp [.window 1 "Untitled" (fun s ui => view s ui metrics), .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
     retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 27) ||
-      target.any (fun r => [16, 26, 20, 24, 35, 36].contains r.claim)
+      target.any (fun r => [16, 26, 20, 24, 35, 36, 40, 41].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
 
 

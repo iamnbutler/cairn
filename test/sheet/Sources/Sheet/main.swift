@@ -1,3 +1,4 @@
+import AppKit
 import CSheet
 import CairnCapture
 import CairnFrame
@@ -18,17 +19,21 @@ if let code = MapCapture.main(CommandLine.arguments, size: size, core: { LeanCor
 if CommandLine.arguments.contains("--save-check") {
     exit(SaveCheck.run(app: app, size: size))
 }
+@MainActor
 func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
+    // The worksheet currently uses a light paper palette, including its tabs.
+    NSApplication.shared.appearance = NSAppearance(named: .aqua)
     let toolbar = NativeToolbar(identifier: "Worksheet.WorkbookCommands", items: [
         .command(.init(claim: 31), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 38)]),
         .command(.init(claim: 32), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 38, key: 1)]),
         .space, .command(.init(claim: 24), symbol: "plus.rectangle.on.rectangle", priority: .high),
+        .command(.init(claim: 39), symbol: "function", priority: .high),
         .flexibleSpace, .space,
         .command(.init(claim: 29), symbol: "square.and.arrow.down", priority: .high),
         .command(.init(claim: 37), symbol: "arrow.clockwise", priority: .low),
         .space, .command(.init(claim: 11), symbol: "sidebar.right", priority: .high)
     ], queuedShortcuts: true, initialDisplayMode: .iconOnly,
-       slotKeyMasks: [.init(claim: 31): 255, .init(claim: 32): 255, .init(claim: 24): 255,
+       slotKeyMasks: [.init(claim: 39): 0, .init(claim: 31): 255, .init(claim: 32): 255, .init(claim: 24): 255,
                       .init(claim: 29): 255, .init(claim: 37): 255])
     return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
                            makeWorld: { _ in world }) { LeanCore(app) }

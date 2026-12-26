@@ -1,5 +1,5 @@
 module
-public import Worksheet.Model
+public import Worksheet.FormulaBar
 
 @[expose] public section
 namespace Sheet.Desktop
@@ -34,11 +34,12 @@ def geometry (s : Model) (size : Size) : Geometry :=
   -- End-stop scrolling must leave the first movable line below the frozen
   -- rule fully readable. Reserve only complete rows plus that rule.
   let rule := if s.frozenRows == 0 then 0 else 1
-  let room := size.h.toNat - 112 - 37 - min margin 12
+  let top := 36 + barHeight + 24
+  let room := size.h.toNat - top - 37 - 4
   let row := max 1 (min requested ((room - rule) / (s.frozenRows + 1)))
   let height := (room - rule) / row * row + rule
   { side, margin, index, row, columns,
-    viewport := ⟨margin + index, 112, body, height⟩ }
+    viewport := ⟨margin + index, top, body, height⟩ }
 
 /-- Map the pointer to the displayed rectangle, including over the row and
 column guides. Frozen and scrolling rows occupy disjoint vertical intervals. -/

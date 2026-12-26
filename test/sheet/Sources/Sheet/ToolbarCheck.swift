@@ -8,6 +8,7 @@ import CairnRender
 enum ToolbarCheck {
     static func run(app: LeanApp, size: Size) -> Int32 {
         do {
+            try replay(app, size, formulasOnly: true)
             try replay(app, size)
             print("worksheet toolbar PASS")
             return 0
@@ -17,7 +18,7 @@ enum ToolbarCheck {
         }
     }
 
-    static func replay(_ app: LeanApp, _ size: Size) throws {
+    static func replay(_ app: LeanApp, _ size: Size, formulasOnly: Bool = false) throws {
         let require = SaveCheck.require
         try require(unsupportedOption(["Sheet"]) == nil &&
                     unsupportedOption(["Sheet", "-NSDocumentRevisionsDebugMode", "YES", "-psn_0_1"]) == nil &&
@@ -48,6 +49,7 @@ enum ToolbarCheck {
         }
         guard let first = engine.wait(through: 0)?.frame else { throw SaveCheck.Failure("startup") }
         let window = config.makeWindow(view: view, surfaces: surfaces, first: first, persistToolbar: false)
+        window.ignoresMouseEvents = true
         try require(!window.isVisible && !window.isKeyWindow, "window shown")
         guard let toolbar = window.toolbar else { throw SaveCheck.Failure("no NSToolbar attached to worksheet window") }
         try require(toolbar.displayMode == .iconOnly, "fresh toolbar mode")
@@ -86,12 +88,12 @@ enum ToolbarCheck {
             m.performActionForItem(at: index)
         }
         func key(_ char: String, enabled: Bool = true) throws {
-            let mask: NSEvent.ModifierFlags = (char == "Z" || char == "N") ? [.command, .shift] :
+            let mask: NSEvent.ModifierFlags = (char == "Z" || char == "N" || char == "F") ? [.command, .shift] :
                 char == "i" ? [.command, .option] : .command
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mask,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, characters: char, charactersIgnoringModifiers: char,
-                isARepeat: false, keyCode: char == "N" ? 45 : char.lowercased() == "z" ? 6 : char == "s" ? 1 : char == "i" ? 34 : 15)!
+                isARepeat: false, keyCode: char == "F" ? 3 : char == "N" ? 45 : char.lowercased() == "z" ? 6 : char == "s" ? 1 : char == "i" ? 34 : 15)!
             let handled = main.performKeyEquivalent(with: event)
             if !handled { view.keyDown(with: event) }
             try require(!enabled || handled, "menu did not handle ⌘\(char)")
@@ -260,6 +262,367 @@ enum ToolbarCheck {
             try require(board.setString(text, forType: .string) &&
                         NSApp.sendAction(#selector(NSText.paste(_:)), to: view, from: nil), "private Paste")
             try settle([.pointerExit])
+        }
+        if formulasOnly {
+            let implicit = NSRange(location: NSNotFound, length: 0)
+            func draft(_ text: String) throws {
+                guard let f = frame.textInput, f.text.utf8.elementsEqual(text.utf8),
+                      let node = frame.ax.first(where: { $0.control == f.control }),
+                      node.focused, node.value.utf8.elementsEqual(text.utf8) else {
+                    throw SaveCheck.Failure("expected draft \(text.prefix(28)), got \(frame.textInput?.text.prefix(28) ?? "none")")
+                }
+            }
+            func offer(_ name: String = "SUM") throws -> AxNode {
+                guard let n = frame.ax.first(where: { $0.control?.claim == 40 && $0.label == "Insert \(name) function" })
+                else { throw SaveCheck.Failure("missing \(name) suggestion for \(frame.textInput?.text ?? "")") }
+                return n
+            }
+            func center(_ n: AxNode) -> Point {
+                Point(x: n.rect.x + n.rect.w/2, y: n.rect.y + n.rect.h/2)
+            }
+            func mouse(_ kind: NSEvent.EventType, _ p: Point) {
+                let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
+                let e = NSEvent.mouseEvent(with: kind, location: view.convert(local, to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                switch kind {
+                case .leftMouseDown: view.mouseDown(with: e)
+                case .leftMouseDragged: view.mouseDragged(with: e)
+                case .leftMouseUp: view.mouseUp(with: e)
+                default: preconditionFailure()
+                }
+            }
+            func tap(_ n: AxNode) throws {
+                mouse(.leftMouseDown, center(n))
+                mouse(.leftMouseUp, center(n))
+                try settle()
+            }
+            func esc() throws {
+                view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                try settle()
+            }
+            func confirm() throws { type("\r", code: 36); try settle() }
+            func input(_ str: String) throws {
+                view.insertText(str, replacementRange: implicit)
+                try settle()
+            }
+            func snap(_ name: String) throws {
+                try settle([.pointerExit])
+                try require(!window.isVisible && !window.isKeyWindow, "visible capture")
+                try capture(window, frame, "formula-" + name)
+            }
+            func finishButton(_ label: String) throws -> AxNode {
+                guard let n = frame.ax.first(where: { $0.control?.claim == 41 && $0.label == label })
+                else { throw SaveCheck.Failure("missing " + label) }
+                return n
+            }
+            try enabled(39, "Formula…", true)
+            try paste("1\t2")
+            for split in [true, false] {
+                if split {
+                    for part in ["=", "1", "+", "2"] { try input(part) }
+                } else { try input("=1+2") }
+                try draft("=1+2")
+                try confirm()
+                try require(try node(16, 1).value == "3" && node(16, 9).value.isEmpty, "typed into wrong cell")
+                try once { try key("z") }
+                try require(try node(16, 1).selected && node(16, 2).selected && node(16, 1).value == "1",
+                            "split entry Undo")
+            }
+            try paste("2\tNotes\n3\t\n4\t")
+            try click(16, 3)
+            type("=", code: 24)
+            try settle()
+            try require(frame.ax.filter { $0.control?.claim == 40 }.count == 5, "bare equals")
+            try snap("picker")
+            type("S", code: 1)
+            type("U", code: 32)
+            try settle()
+            try draft("=SU")
+            let old = try offer()
+            let stale = try GridCheck.element(view, old.control!.label)
+            try require(stale.accessibilityLabel() == "Insert SUM function", "completion AX")
+            try snap("prefix")
+            try tap(old)
+            try draft("=SUM(")
+            try require(!stale.accessibilityPerformPress(), "stale second completion")
+            try once { try key("z") }
+            try draft("=SU")
+            type("\t", code: 48)
+            try settle()
+            try draft("=SUM(")
+            let a1 = try center(node(16, 1)), a3 = try center(node(16, 17))
+            mouse(.leftMouseDown, a1)
+            mouse(.leftMouseDragged, a3)
+            try settle()
+            try draft("=SUM(")
+            mouse(.leftMouseUp, a3)
+            try settle()
+            try draft("=SUM(A1:A3")
+            try input(" )")
+            let authored = "=SUM(A1:A3 )"
+            try draft(authored)
+            try require(shown("Result   9") && shown("Original") && shown("Empty"), "preview mutated cell")
+            try snap("range")
+            try confirm()
+            try require(try node(16, 3).value == "9", "SUM result")
+            try click(16, 1)
+            try input("7.50")
+            try confirm()
+            try require(try node(16, 3).value == "14.5", "stale calculation")
+            try once { try key("z") }
+            try require(try node(16, 3).value == "9", "Undo dependency")
+            try once { try key("Z") }
+            try click(16, 3)
+            try draft(authored)
+            try once { try key("s") }
+            guard case .writeFile(DemoFile.name, let bytes) = try request(1), bytes.first == 3 else {
+                throw SaveCheck.Failure("v3 write")
+            }
+            try settle([.reply(id: 1, .done)])
+            try once { try key("r") }
+            try require(try request(2) == .readFile(path: DemoFile.name), "reopen request")
+            try settle([.reply(id: 2, .bytes(bytes))])
+            try require(try node(16, 3).value == "14.5", "reopened result")
+            try draft(authored)
+            try snap("reopened")
+            try click(16, 1)
+            try draft("7.50")
+            try input("=C1")
+            try require(shown("#CYCLE!   Circular reference"), "preview missed indirect cycle")
+            try snap("cycle-preview")
+            try confirm()
+            try require(try node(16, 3).value == "#CYCLE!" && node(16, 1).value == "#CYCLE!", "cycle")
+            try snap("cycle")
+            try click(16, 1)
+            try input("7.50")
+            try confirm()
+            try require(try node(16, 3).value == "14.5", "cycle did not clear")
+            print("formula · =SU → SUM by pointer and Tab, A1:A3 drag, 9 → 14.5, Undo/Redo, v3 literal \(authored), cycle repaired")
+
+            // Occupied neighbors in both directions. Select the entire first
+            // column using only the keyboard and review a safe destination.
+            try settle([.key(.home, Mods(command: true)), .key(.pageDown, Mods(shift: true))])
+            func column() throws {
+                let cells = frame.ax.filter { $0.control?.claim == 16 && $0.selected }
+                try require(cells.count == 16 && cells.allSatisfy { $0.label.hasPrefix("A") }, "lost source selection")
+            }
+            try column()
+            try once { try key("F") }
+            try draft("=")
+            try require(shown("A1:A16 → D1") && shown("Value at D1"), "destination preview")
+            try snap("reuse")
+            try confirm()
+            try draft("=SUM(A1:A16)")
+            try require(try node(16, 4).value.isEmpty && node(16, 2).value == "Notes", "premature write")
+            try esc()
+            try column()
+            try once { try press(39) }
+            try tap(offer())
+            try tap(finishButton("Cancel formula"))
+            try column()
+            try once { try press(39) }
+            try tap(offer())
+            try click(16, 7)
+            try column()
+            try require(try node(16, 4).value.isEmpty, "click-away wrote formula")
+            try once { try key("F") }
+            try confirm()
+            try confirm()
+            try require(try node(16, 4).value == "14.5" && node(16, 2).value == "Notes" &&
+                        node(16, 3).value == "14.5", "keyboard range insertion")
+            try settle([.key(.backspace, Mods())])
+            try require(try node(16, 4).value.isEmpty, "Delete formula")
+            try once { try key("z") }
+            try require(try node(16, 4).value == "14.5", "restore formula")
+            print("formula · ⇧⌘F, safe destination D1, Cancel and click-away restore A1:A16, Delete and Undo")
+
+            try click(16, 5)
+            // Exercise the actual key equivalent with the preceding edit still
+            // in flight, then use Up/Down and Return in the first responder.
+            try once { try press(39) }
+            try draft("=")
+            try esc()
+            type("=", code: 24)
+            type("m", code: 46)
+            try singleKey("F")
+            try settle()
+            try require(try offer("MIN").selected, "queued picker at =m")
+            type("\u{F701}", code: 125)
+            try settle()
+            try require(try offer("MAX").selected, "highlight MAX")
+            try confirm()
+            try draft("=MAX(")
+            try esc()
+            for invalid in ["==S", "=_1=ma"] {
+                try input(invalid)
+                try require(!frame.ax.contains { $0.control?.claim == 40 }, "second equals completed")
+                try esc()
+            }
+            for (text, code) in [("=LOG10(5)", "#PARSE!"), ("=ABS(1)", "#PARSE!"), ("=A17", "#REF!")] {
+                try click(16, 5)
+                try input(text)
+                if code == "#REF!" {
+                    try require(shown("Invalid reference “A17” · Use A1–H16"), "missing reference diagnostic")
+                    try snap("diagnostic")
+                }
+                try confirm()
+                try require(try node(16, 5).value == code, "formula diagnostic \(text)")
+            }
+            try click(16, 5)
+            try settle([.key(.backspace, Mods())])
+            try click(16, 6)
+            try tap(node(25, frame.textInput!.control.key))
+            try input("=SU (B1:B2)")
+            try settle([.key(.home, Mods())] + Array(repeating: .key(.right, Mods()), count: 3))
+            try tap(offer())
+            try draft("=SUM (B1:B2)")
+            try require(!frame.ax.contains { $0.control?.claim == 40 }, "chooser reopened")
+            try confirm()
+            try require(try node(16, 6).value == "0", "Return consumed after completion")
+            try once { try key("z") }
+            try click(16, 6)
+            try input("=😀e\u{301}+suZZ (A1)+8")
+            let name = NSRange(location: 6, length: 4)
+            view.setMarkedText("す", selectedRange: NSRange(location: 1, length: 0), replacementRange: name)
+            try settle()
+            try draft("=😀e\u{301}+す (A1)+8")
+            try enabled(39, "Formula…", false)
+            try require(view.markedRange() == NSRange(location: 6, length: 1) &&
+                        frame.textInput?.marked?.start == 5 && !frame.ax.contains { $0.control?.claim == 40 },
+                        "composition or stale suggestions")
+            view.insertText("su", replacementRange: NSRange(location: 6, length: 1))
+            try settle()
+            try tap(offer())
+            try draft("=😀e\u{301}+SUM (A1)+8")
+            try require(view.selectedRange() == NSRange(location: 9, length: 0), "UTF-16 replacement caret")
+            try once { try key("z") }
+            try draft("=😀e\u{301}+su (A1)+8")
+            try esc()
+            try click(16, 6)
+            try input("=1+suZZ(A1)")
+            try settle([.key(.home, Mods())] + Array(repeating: .key(.right, Mods()), count: 5))
+            let firstChoice = try offer()
+            let firstAX = try GridCheck.element(view, firstChoice.control!.label)
+            try settle([.key(.left, Mods())])
+            try require(try offer().control != firstChoice.control && !firstAX.accessibilityPerformPress(),
+                        "same text at another caret")
+            try tap(offer())
+            try draft("=1+SUM(A1)")
+            try once { try key("z") }
+            try draft("=1+suZZ(A1)")
+            try require(view.selectedRange() == NSRange(location: 4, length: 0), "pre-completion caret")
+            try esc()
+            print("formula · no second = suggestions, #PARSE! vs #REF!, Unicode IME and mid-name replacement, stale AX")
+
+            // Derive expectations from pre-press AppKit hit testing, then
+            // cross-check the frame's caret against the whole shaped line.
+            func screen(_ p: Point) -> NSPoint {
+                window.convertPoint(toScreen: view.convert(NSPoint(x: CGFloat(p.x), y: CGFloat(p.y)), to: nil))
+            }
+            func index(_ p: Point) -> Int { view.characterIndex(for: screen(p)) }
+            func checkGeometry(_ text: String) throws {
+                try draft(text)
+                guard let f = frame.textInput,
+                      let font = frame.draws.compactMap({ draw -> Font? in
+                          if case let .text(o, ft, _, t) = draw, o == f.textOrigin,
+                             text.utf8.elementsEqual(t.utf8) { return ft }
+                          return nil
+                      }).first else { throw SaveCheck.Failure("no whole-line draw") }
+                let offsets = TextSystem.shared.shape(font, text).offsets
+                let caret = Int(f.selection.end)
+                let utf16 = text.unicodeScalars.prefix(caret).reduce(0) { $0 + $1.utf16.count }
+                let ime = view.firstRect(forCharacterRange: NSRange(location: utf16, length: 0), actualRange: nil)
+                try require(offsets.count == text.unicodeScalars.count + 1 &&
+                            f.textOrigin.x + offsets[caret] == f.caret.x &&
+                            abs(ime.minX - screen(Point(x: f.caret.x, y: f.caret.y)).x) < 1 &&
+                            view.selectedRange().location == utf16, "IME, caret or selection geometry")
+            }
+            let digits = String((0..<118).map { Character(String($0 % 10)) })
+            for scale in [1, 2] {
+                try resize(scale == 1 ? minimum : size)
+                try settle([.scale(percent: UInt32(scale * 100))])
+                try click(16, 6)
+                try tap(node(25, frame.textInput!.control.key))
+                try input("=😀e\u{301}+SU")
+                try checkGeometry("=😀e\u{301}+SU")
+                try esc()
+                for drag in [false, true] {
+                    try tap(node(25, frame.textInput!.control.key))
+                    let long = "=1+" + digits + "+SU"
+                    try input(long)
+                    _ = try offer()
+                    try checkGeometry(long)
+                    let before = frame.textInput!
+                    try require(before.textOrigin.x < before.rect.x, "bar did not scroll")
+                    let mid = before.rect.x + before.rect.w / 2
+                    func at(_ x: Int32) -> Point { Point(x: x, y: before.rect.y + before.rect.h/2) }
+                    let x = index(at(mid)) == index(at(mid+1)) ? mid : mid-1
+                    let p = at(x), q = at(x + (drag ? 81 : 1))
+                    let a = index(p), b = index(q)
+                    try require(a > 0 && b < long.count && (drag ? b > a+2 : a == b), "prepress sample")
+                    mouse(.leftMouseDown, p)
+                    try settle()
+                    try require(frame.textInput?.textOrigin == before.textOrigin &&
+                                !frame.ax.contains { $0.control?.claim == 40 }, "shift on dismissal")
+                    mouse(.leftMouseDragged, q)
+                    try settle()
+                    mouse(.leftMouseUp, q)
+                    try settle()
+                    let range = NSRange(location: a, length: b-a)
+                    try require(view.selectedRange() == range && frame.textInput?.textOrigin == before.textOrigin &&
+                                index(q) == b, "caret moved before release")
+                    if drag && scale == 2 {
+                        try snap("selection")
+                        try settle([.windowFocus(false)])
+                        try snap("inactive")
+                        try settle([.windowFocus(true)])
+                    }
+                    type("0", code: 29)
+                    try settle()
+                    try draft(String(long.prefix(a)) + "0" + long.dropFirst(b))
+                    try once { try key("z") }
+                    try draft(long)
+                    try require(view.selectedRange() == range, "Undo failed to restore caret/drag")
+                    print("formula · \(scale)× bar \(before.rect.w) prepress \(a) → \(b), release and Undo \(range)")
+                    try esc()
+                }
+            }
+            try resize(minimum)
+            try click(16, 128)
+            let bottom = try node(16, 128).rect
+            try require(bottom.h >= 23 && bottom.y + bottom.h <= minimum.h, "H16 initially clipped")
+            try once { try press(39) }
+            try require(try node(16, 128).rect == bottom && shown("Value at H16"), "H16 command")
+            try esc()
+            try tap(node(25, frame.textInput!.control.key))
+            try input("=1+2")
+            try require(try node(16, 128).rect == bottom, "H16 typing")
+            try tap(finishButton("Apply formula"))
+            try require(try node(16, 128).value == "3", "Apply")
+            try tap(node(25, frame.textInput!.control.key))
+            try draft("=1+2")
+            try require(try node(16, 128).rect == bottom, "H16 editing")
+            try esc()
+            try once { try key("z") }
+            try click(16, 6)
+            try snap("small-idle")
+            try once { try press(39) }
+            try input("SUM(A1:A3)+MAX(A1,A2)")
+            try require(shown("Result   22"), "minimum result preview")
+            try snap("small")
+            try settle([.scale(percent: 100)])
+            try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
+                "build/toolbar-check/formula-small-1x.png"))
+            try esc()
+            try click(16, 1)
+            try paste(Array(repeating: "1\t2\t3\t4\t5\t6\t7\t8", count: 16).joined(separator: "\n"))
+            try once { try key("F") }
+            try require(try shown("Select a smaller range or clear a destination.") &&
+                        node(16, 1).value == "1" && node(16, 128).value == "8" &&
+                        frame.ax.filter { $0.control?.claim == 16 && $0.selected }.count == 128, "full refusal")
+            try require(!window.isVisible && !window.isKeyWindow, "formula replay showed window")
+            return
         }
         func blank() throws {
             try SaveCheck.neutral(frame)

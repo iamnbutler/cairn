@@ -42,7 +42,8 @@ make -C test/sheet check
   to edit its source. Both views share a draft, caret, marked text and field
   history. In text mode arrows move the caret. Return commits a change and
   moves down, Shift-Return moves up. Unchanged Return exits editing. Escape
-  cancels. Clicking another cell or tab first submits any change.
+  cancels. Clicking another cell or tab normally submits any change. Formula
+  argument picking and proposed destinations have dedicated gestures below.
 - Type labels, ordinary signed decimals or [formulas](../../docs/sheet-formula.md)
   such as `=SUM(B2:B14)`. Formula references are local to a sheet. The grid shows
   computed values or errors. Select an error to correct its original text.
@@ -54,6 +55,31 @@ make -C test/sheet check
   or use mixed grid paste. Re-entering the exact same text in the bar keeps
   its legacy type. `1,000`, `50%` and `$12.50` remain text. For numeric percent or
   currency, enter `0.5` or `12.50` and choose the format in the inspector.
+- A leading `=` opens the function picker. Type a prefix, use ↑ and ↓, then
+  Tab or Return to choose. Clicking a name does the same. The next Return
+  applies a completed expression. The caret determines the name to replace.
+  Editing `=SU (B1:B2)` retains the space and parentheses. ⌘Z restores the
+  previous draft, selection and caret in one step. During marked input
+  the input method owns the text and completion is suspended.
+- For example, type `=SU`, choose **SUM**, drag A1 through A3, then type
+  `)`. At an empty operand or with an argument selected, a grid gesture
+  inserts a reference through **^25**. Ordinary grid selection uses **^16**.
+  The bar previews valid expressions on a temporary copy of the page and
+  shows syntax errors at the parser’s original scalar offsets. Applying a
+  formula with an error keeps its source editable.
+- To total a selection, choose **Insert → Formula…**, press ⇧⌘F or click
+  the function icon. For an occupied cell or a range, review the highlighted
+  source and proposed destination. The first choice is below, then to the
+  right, then the first free cell in row order outside the selection. Only an
+  empty source is free, even if a formula evaluates to blank. With no space,
+  reduce the selection or clear a destination. Choose **SUM** to fill in
+  the range. **Apply** or Return confirms the write. **Cancel**, Escape or
+  navigation away from a pending proposal uses **^41** to restore the original
+  directed selection without writing. Direct typing always edits the selection’s
+  top-left cell. Grid paste keeps its rectangular behavior.
+- In a draft the same command opens the picker at an operand or a selected
+  argument. It stays unavailable during a rename or at an unsuitable caret.
+  When picking a range by pointer, release over the last cell.
 - Each draft change must fit the UTF-8 budget of 64 bytes for a name, 128 for
   a label or 1,024 for a number or formula. A rejected change leaves the previous
   draft and selection intact. A failure at commit, for instance exceeding the
@@ -122,6 +148,9 @@ AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 | File → Reopen or Recheck | ⌘R | ^37 |
 | Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32 or draft ^38 |
 | Edit → Clear Contents | Delete in grid mode | ^30 |
+| Insert → Formula… | ⇧⌘F | ^39 |
+| Choose function | ↑, ↓, Tab or Return | ^40 |
+| Cancel or apply formula | Escape or Return | ^41 |
 | Insert → Sheet | ⇧⌘N | ^24 |
 | Sheet actions, name editor and tabs | | ^33, ^34, ^35 |
 | Cells, headers, shared editor | | ^16, ^20, ^25 |
@@ -147,7 +176,13 @@ explicit AppKit replacement cannot migrate to another cell or page with identica
 text. Implicit typing follows the newly selected cell immediately.
 
 [NativeToolbar](../../docs/host.md#native-command-toolbar) matches only opted-in
-slots by claim and low byte. Dispatch and validation still require full refs.
+slots. Sheet and history commands use claim and low byte. Formula uses the
+claim alone to find its toolbar slot, then dispatches the full editor key.
+Dispatch and validation require full refs. Each set of completion buttons
+has a fresh serial tied to the editor role, slot, origin, source, directed cell
+selection, mark and caret. Moving away and returning to identical text
+invalidates previous buttons. Color spans use the matching
+[frame reader](../../docs/frame.md) and one shaped string per field.
 For queued shortcuts [desktopBytes](lean/Worksheet/Interaction.lean) resolves
 the command after preceding events. A retained menu or overflow item keeps
 its original target. The same adapter cancels held selection and resize gestures
@@ -230,10 +265,20 @@ is input to this test only. The replay also sweeps widths from 74 to 102 points 
 checks the mixed selection and document text at 580, 639, 640 and 728 points
 of window height.
 
+[Checks.FormulaBar](lean/Checks/FormulaBar.lean) covers fresh and stale
+choices, IME replacement, chunked entry, cancellation, destination search
+and minimum geometry. The linked command replay checks source and value
+through recalculation, Undo, Redo, Save, Reopen and cycle repair. At 1× and
+2× it compares AppKit hit testing before a press with the selection after
+one point of motion or a real drag, then types and undoes. It checks the
+whole-line origin, caret, AX value and IME rectangle for mixed Unicode.
+
 See `build/toolbar-check/*-combined.png` for offscreen evidence. Capture combines
 the AppKit window's cached titlebar with the same frame rendered from Cairn
 draws. The never-key titlebar appears inactive. Separate 1× content images
-exercise the second scale. The [grid bench](../../bench/sheet-grid.md) describes
+exercise the second scale. Compare `formula-small-idle` with `formula-small`
+at 864 × 580. The worksheet requests a light AppKit appearance to match the
+paper, including in captures. The [grid bench](../../bench/sheet-grid.md) describes
 the held input sequence. Earlier timings describe the versions measured there.
 
 ## Original strict integer API

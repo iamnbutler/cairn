@@ -44,6 +44,11 @@ reference and in the resolver's memo keys.
 
 ## Editor
 
+The [worksheet guide](../test/sheet/README.md) describes entering formulas,
+picking an argument in the grid and reviewing a proposed result cell. The
+[editor](../test/sheet/lean/Worksheet/FormulaBar.lean) uses the authored
+cell source for both fields and resolves suggestions against the live caret.
+
 `tokens field.textString` returns non-space tokens with original `text` and `kind`,
 including `.function fn`, `.reference`, incomplete names and invalid characters.
 `Function.all`, `Function.name` and `Function.ofName?` give the supported vocabulary.

@@ -3,6 +3,7 @@ import Checks.Codec
 import Checks.Desktop
 import Checks.Grid
 import Checks.Formula
+import Checks.FormulaBar
 import Checks.Save
 import Checks.Workbook
 import Checks.Live

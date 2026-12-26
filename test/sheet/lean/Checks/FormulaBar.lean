@@ -1,0 +1,113 @@
+import Checks.Grid
+import Checks.Save
+
+namespace Sheet.Desktop.Tests.FormulaBar
+open Cairn
+
+def insertFunction (s : Screen) := send s #[.menuSelect 9 (formulaRef s.app)]
+def finish (s : Screen) := send s #[.key .enter {}]
+def cancel (s : Screen) := send s #[.key .escape {}]
+def source (s : Screen) := s.app.field.textString
+def names (s : Screen) := (choices s.app).map (·.name)
+def bar (s : Screen) := click s (editor s.app)
+def chosen (s : Screen) := barRef s.app 40 0
+def stale (before after : Screen) : Bool :=
+  let ref := chosen before
+  !(choices before.app).isEmpty && choice? after.app ref.key == none &&
+    (app.update after.app (.press ref)).1 == after.app
+
+def prefixSU := send launch #[.insertText "=", .insertText "S", .insertText "U"]
+def accepted := finish prefixSU
+#guard names prefixSU == ["SUM"] && source accepted == "=SUM(" && stale prefixSU accepted &&
+  source (send accepted #[.undo]) == "=SU" && source (send accepted #[.undo, .redo]) == "=SUM("
+#guard names (send launch #[.insertText "==S"]) == [] && names (send launch #[.insertText "=_1=ma"]) == []
+#guard names (send launch #[.insertText "SU"]) == [] &&
+  names (send (command launch ⟨33,0⟩) #[.insertText "=SU"]) == []
+#guard names (send launch #[.insertText "="]) == Formula.Function.all.map (·.name)
+
+def other := send (click (cancel prefixSU) ⟨16,2⟩) #[.insertText "=SU"]
+def otherTab := send (command (cancel prefixSU) newRef) #[.insertText "=SU"]
+def earlier := send prefixSU #[.key .left {}]
+def selected := send prefixSU #[.key .left {shift := true}]
+#guard [other, otherTab, earlier, selected].all (stale prefixSU) &&
+  names earlier == ["SUM"] && names selected == []
+
+-- Scalar offsets after a non-BMP character and a combining mark. Both
+-- the IME and the picker replace the name, leaving the rest of the call.
+def middle := send (bar launch) #[.insertText "=😀é+suZZ (A1)+8", .key .home {}]
+def moved := send middle (Array.replicate 7 (.key .right {}))
+def marked := send moved #[.setMarked "す" 1 0 (some (5,9))]
+def replaced := send marked #[.insertText "su" (some (5,6))]
+#guard (choices moved.app) == [⟨"SUM",5,9⟩] &&
+  source (click moved (chosen moved)) == "=😀é+SUM (A1)+8" &&
+  source marked == "=😀é+す (A1)+8" && marked.app.field.marked == some (5,6) &&
+  stale moved marked && names marked == [] && !canFormula marked.app &&
+  names replaced == ["SUM"] && source (finish replaced) == "=😀é+SUM (A1)+8"
+#guard (send (finish moved) #[.undo]).app.field.snapshot == moved.app.field.snapshot
+
+def data := send launch #[.paste "2\t4\n8\t=A8"]
+def row := send (click data ⟨16,2⟩) #[.key .left {shift := true}]
+def proposal := insertFunction row
+def ready := finish proposal
+#guard source proposal == "=" && proposal.app.page.selection.origin == ⟨0,2⟩ &&
+  source ready == "=SUM(B1:A1)" && ready.app.book.past == row.app.book.past &&
+  (cancel ready).app.book == row.app.book && (click ready ⟨16,4⟩).app.book == row.app.book &&
+  (finish ready).app.value ⟨0,2⟩ == .number 6 && (finish ready).app.value ⟨0,0⟩ == .number 2
+
+-- The only neighbor contains a formula returning blank.
+#guard (insertFunction (click data ⟨16,2⟩)).app.page.selection.origin == ⟨0,2⟩
+def full := send launch #[.paste (String.intercalate "\n" (List.replicate 16 "1\t2\t3\t4\t5\t6\t7\t8"))]
+#guard (insertFunction full).app.book == full.app.book && (insertFunction full).app.notice == .noRoom
+
+def chunked (s : Screen) : Bool :=
+  let each := send s #[.insertText "=", .insertText "1", .insertText "+", .insertText "2"]
+  let whole := send s #[.insertText "=1+2"]
+  let result := finish each
+  each.app.field == whole.app.field && source each == "=1+2" &&
+    (cancel each).app.book == s.app.book && (cancel whole).app.book == s.app.book &&
+    result.app.book == (finish whole).app.book &&
+    (result.app.page.get ⟨0,0⟩).source == "=1+2" &&
+    (send result #[.undo]).app.book.current == s.app.book.current &&
+    (send (finish whole) #[.undo]).app.book.current == s.app.book.current
+
+#guard chunked (send launch #[.paste "1\t2"])
+#guard chunked full
+
+def bottom := click launch ⟨16,128⟩
+def entered := click (finish (send bottom #[.insertText "=1+2"])) ⟨16,128⟩
+#guard [insertFunction bottom, bar entered, send (bar bottom) #[.insertText "=1+2"]].all
+  fun s => Grid.visible s 128
+#guard (Grid.rect proposal ⟨16,9⟩) == (Grid.rect (cancel proposal) ⟨16,9⟩)
+#guard [proposal, prefixSU, ready].all fun s =>
+  [Save.roomyType, Fuzz.randomMetrics 64913].all fun metrics =>
+    let l := Layout.layout metrics s.ui.size (view s.app s.ui metrics)
+    Layout.checkPressable s.ui.size l && Layout.controlRectsNonempty l
+
+def spaced := send (bar launch) #[.insertText "=SU (B1:B2)", .key .home {}, .key .right {},
+  .key .right {}, .key .right {}]
+#guard [click spaced (chosen spaced), finish spaced, send spaced #[.key .tab {}]].all fun s =>
+  names s == [] && stale spaced s && source s == "=SUM (B1:B2)" &&
+    ((finish s).app.page.get ⟨0,0⟩).source == "=SUM (B1:B2)"
+
+#guard ready.app.projected == some (.number 6) && ready.app.cache == row.app.cache
+#guard (send launch #[.insertText "=A1"]).app.projected == some (.error .cycle)
+#guard (send launch #[.insertText "=1/0"]).app.projected == some (.error .divZero)
+def composing := send proposal #[.setMarked "あ" 1 0 none]
+#guard names composing == [] && composing.app.projected == none && stale proposal composing &&
+  (finish composing).app.book == composing.app.book && (cancel composing).app.book == row.app.book
+
+#guard (click proposal ⟨16,7⟩).app.book == row.app.book &&
+  (click proposal (barRef proposal.app 41 0)).app.book == row.app.book
+def panned := send Grid.loadedLast #[.menuSelect 9 (scopedRef Grid.loadedLast.app freezeRef),
+  .scroll ⟨255,236⟩ 0 (-1000)]
+def atEdge := insertFunction panned
+def away := send atEdge #[.scroll ⟨255,236⟩ 0 (-1000)]
+#guard panned.app.frozenRows == 1 && !Grid.visible panned 128 && Grid.visible atEdge 128 && Grid.visible atEdge 1 &&
+  !Grid.visible away 128 && Grid.visible (send (bar panned) #[.insertText "=2"]) 128
+def chosenText := send (bar launch) #[.insertText "=SUM(A1:B1)", .key .home {}]
+def atRef := send chosenText (Array.replicate 5 (.key .right {}))
+def overRef := send atRef (Array.replicate 5 (.key .right {shift := true}))
+#guard !picking atRef.app && picking overRef.app &&
+  source (click overRef ⟨16,3⟩) == "=SUM(C1)" && source (send (click overRef ⟨16,3⟩) #[.undo]) == source overRef
+
+end Sheet.Desktop.Tests.FormulaBar

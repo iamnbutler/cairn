@@ -145,24 +145,83 @@ def gridMotion (s : Window) (e : Event) : Bool :=
     | _ => false
   | _ => false
 
+/-- Resolve the chooser against this event's field, also inside a key batch.
+A replacement range from the input method always takes the normal field path. -/
+def formulaRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Cairn.Action :=
+  let m := s.app
+  let ordinary := fun _ : Unit => localRoute cfg s e
+  let items := choices m
+  match e with
+  | .key k mods =>
+    if !(s.ui.focus == some (editor m) || s.ui.focus == some (mirrorBar m)) || !barActive m then ordinary ()
+    else if m.field.marked.isSome && [Key.enter, .tab, .up, .down].contains k then (s, [])
+    else if k == .escape && currentBar m then (s, [.press (barRef m 41 0)])
+    else if !items.isEmpty && mods == {} && [Key.up, .down, .tab, .enter].contains k then
+      if k == .up || k == .down then
+        let delta := if k == .up then items.length - 1 else 1
+        ({ s with app.highlighted := (m.highlighted + delta) % items.length }, [])
+      else (s, [.press (barRef m 40 m.highlighted)])
+    else if m.reuse.isSome && (k == .enter || k == .tab) then (s, [.press (barRef m 41 1)])
+    else ordinary ()
+  | _ => ordinary ()
+
+def referencePick (s : Window) (a : Cairn.Action) : Option (Selection × Bool) := do
+  guard (picking s.app)
+  match a with
+  | .press ⟨16,k⟩ =>
+    let p ← position k
+    some (⟨p,p⟩, true)
+  | .drag ⟨16,k⟩ d =>
+    let p ← position k
+    let some ⟨16,j⟩ := d.hit | none
+    some (⟨p, ← position j⟩, d.released)
+  | _ => none
+
+/-- A proposed destination is never written by clicking away. While it
+is pending, navigation cancels it, and document operations must wait. -/
+def formulaActions (s : Window) (pointer : Bool) (a : Cairn.Action) : List Cairn.Action :=
+  let m := s.app
+  match (if pointer then referencePick s a else none) with
+  | some (sel, done) => if done then [.edit (editor m) (.paste (rangeName sel))] else []
+  | none =>
+    let target := match a with
+      | .press r | .doublePress r | .drag r _ => r.claim
+      | _ => 0
+    if barActive m && m.field.marked.isSome && [16,20,24,33,35].contains target then []
+    else if m.reuse.isSome && [16,20,24,33,35].contains target then
+      let released := match a with
+        | .drag _ d => d.released
+        | _ => true
+      if released && liveBar m then [.press (barRef m 41 0)] else []
+    else [a]
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let app := appFor cfg.metrics
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
   else
-  let (r, actions) := localRoute cfg s e
+  let (r, actions) := formulaRoute cfg s e
   let r := match e with
     | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
     | .key .. => cancelPress r
     | _ => r
-  if actions.isEmpty && UI.same r.ui s.ui && !gridMotion s e then (r, [])
+  if actions.isEmpty && s.app.highlighted == r.app.highlighted && UI.same r.ui s.ui && !gridMotion s e then (r, [])
   else
   let basis := match e, r.ui.pressed with
     | .pointerDown .., some ⟨26, k⟩ =>
       if h : k < colCount then resolveWidth s ⟨k, h⟩ else s.app.basis
     | .menuSelect _ ⟨28, _⟩, _ => resolveWidth s s.app.page.selection.focus.col
     | _, _ => s.app.basis
-  let c := act app { app := { s.app with basis }, world := s.world } (actions.map (endpoint s))
+  let routed := actions.map (endpoint s)
+  let pointing := (routed.findSome? (referencePick s)).bind fun (sel, released) =>
+    if released then none else some sel
+  -- Return and Tab also emit cell presses to confirm and advance.
+  -- Only a physical grid gesture can supply a reference.
+  let pointer := match e with
+    | .pointerMove .. | .pointerUp .. => true
+    | _ => false
+  let acts := routed.flatMap (formulaActions s pointer)
+  let c := act app { app := { r.app with basis, pointing }, world := s.world } acts
   -- A replacement range can generate two caret operations before the rejected
   -- insert. Roll back those operations too, including any composition.
   let t : Model := match e with
@@ -188,6 +247,19 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
       | .focus ref => Effect.focus (if ref == editor t then mirrorBar t else ref)
       | effect => effect
     else c.effs
+  let picker := acts.any fun a => match a with
+    | .press ⟨39,_⟩ => true
+    | _ => false
+  let completion := acts.any fun a => match a with
+    | .press ⟨40,_⟩ => true
+    | _ => false
+  let dismiss := match e with
+    | .pointerDown .. => ui.pressed == ui.focus
+    | _ => false
+  let discover := match e with
+    | .key k _ => [Key.home, .finish, .left, .right].contains k
+    | _ => false
+  let t := syncBar t (applyFocus effects ui).focus picker discover (dismiss || completion)
   -- Undo/Redo can restore different selections and widths on any page.
   let restored := t.doc.revision != s.app.doc.revision && (t.notice == .undone || t.notice == .redone)
   let ui := if switched then
@@ -199,7 +271,8 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     else match e with
     -- Moving the sheet on down would change the index under a held pointer.
     | .pointerUp _ .primary _ | .pointerHover .. =>
-      if t.inCell && (!s.app.inCell || s.ui.pressed == some (editor s.app)) then
+      if (t.reuse.isSome && t.page.selection != s.app.page.selection) ||
+          t.inCell && (!s.app.inCell || s.ui.pressed == some (editor s.app)) then
         revealCell t ui t.page.selection.origin
       else ui
     | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>
@@ -212,6 +285,9 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   let ui := match e, ui.pressed with
     | .pointerMove _, some ⟨26, _⟩ => { ui with hover := ui.pressed }
     | _, _ => ui
+  -- Reveal once on entry (including from a panned bar), then respect pans.
+  let ui := if barActive t && (!barActive s.app || picker) then
+      revealCell t ui t.page.selection.origin else ui
   finishDelivery app cfg { r with ui } { c with app := t, effs := effects }
 
 /-- Delegate world events unchanged, cancelling capture on a document switch. -/
