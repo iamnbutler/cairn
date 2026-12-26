@@ -4,7 +4,7 @@ public import Sheet.Workbook.Model
 public import Sheet.Codec
 import Cairn.Frame.Bytes
 
-/-! Workbook v2/v3 payload. Fixed geometry, bounded counts and length-prefixed UTF-8.
+/-! Workbook v2/v3/v4 payload. Fixed geometry, bounded counts and length-prefixed UTF-8.
 The byte format and the decoder's exact consumption are proved together. -/
 
 namespace Sheet.Workbook.Payload
@@ -121,39 +121,72 @@ private theorem width_enc (w : Option Nat) (h : validWidth w) (r : Bytes) :
     simp only [width, putWidth, Option.getD_some, Dec.bind_apply, Dec.u32_enc fit,
       ite_eq_right (show n ≠ 0 by omega), Dec.pure_apply]
 
+private def putObject (a : Artifact) : Bytes :=
+  putPos a.area.anchor ++ putPos a.area.focus ++ match a.kind with
+  | .table t => Enc.bool false ++ Enc.str t.name ++ Enc.bool t.header ++ Enc.bool t.stripes ++ Enc.bool t.totals
+  | .chart c => Enc.bool true ++ putPos c.first ++ Enc.bool c.across ++ Enc.bool c.dots
+
+private def artifact : Dec Artifact := do
+  let area : Selection := ⟨← pos, ← pos⟩
+  if ← Dec.bool then return ⟨area, .chart ⟨← pos, ← Dec.bool, ← Dec.bool⟩⟩
+  return ⟨area, .table ⟨← text maxNameBytes, ← Dec.bool, ← Dec.bool, ← Dec.bool⟩⟩
+
+private theorem artifact_enc (a : Artifact) (h : a.name.utf8ByteSize ≤ maxNameBytes) (r : Bytes) :
+    artifact (putObject a ++ r) = some (a, r) := by
+  rcases a with ⟨area, t | c⟩
+  · change t.name.utf8ByteSize ≤ maxNameBytes at h
+    simp only [putObject, artifact, List.append_assoc, Dec.bind_apply, pos_enc, Dec.bool_enc,
+      Bool.false_eq_true, ↓reduceIte, text_enc h (by decide), Dec.pure_apply]
+  · simp only [putObject, artifact, List.append_assoc, Dec.bind_apply, pos_enc, Dec.bool_enc,
+      ↓reduceIte, Dec.pure_apply]
+
+private def objects : Dec (List Artifact) := do
+  let n ← Dec.u32
+  if n > maxObjects then Dec.fail else Dec.count artifact n
+
+private theorem objects_enc (p : Page) (h : p.Fits) (r : Bytes) :
+    objects (Enc.u32 p.objects.length ++ p.objects.flatMap putObject ++ r) = some (p.objects, r) := by
+  have len := h.2.2.2.2.2.1
+  have fits : FitsU32 p.objects.length := Nat.lt_of_le_of_lt len (by decide)
+  have items := Dec.count_enc p.objects (fun a ha => artifact_enc a (h.2.2.2.2.2.2 a ha)) r
+  simp only [objects, List.append_assoc, Dec.bind_apply, Dec.u32_enc fits, ite_eq_right (Nat.not_lt.mpr len), items]
+
 private def putPage (p : Page) : Bytes :=
   Enc.u32 p.id ++ Enc.str p.name ++ putPos p.selection.anchor ++ putPos p.selection.focus ++
-  putVec (putVec putCell) p.cells ++ putVec putWidth p.widths ++ Enc.u32 p.frozenRows
+  putVec (putVec putCell) p.cells ++ putVec putWidth p.widths ++ Enc.u32 p.frozenRows ++
+  Enc.u32 p.objects.length ++ p.objects.flatMap putObject
 
-private def page (old : Bool) : Dec Page := do
-  return ⟨← Dec.u32, ← text maxNameBytes, ⟨← pos, ← pos⟩, ← vec rowCount (vec colCount (cell old)),
-    ← vec colCount width, ← Dec.u32⟩
+private def page (version : Nat) : Dec Page := do
+  return ⟨← Dec.u32, ← text maxNameBytes, ⟨← pos, ← pos⟩, ← vec rowCount (vec colCount (cell (version == 2))),
+    ← vec colCount width, ← Dec.u32, ← (if version == 4 then objects else pure [])⟩
 
 private theorem page_enc (p : Page) (h : p.Fits) (r : Bytes) :
-    page false (putPage p ++ r) = some (p, r) := by
+    page 4 (putPage p ++ r) = some (p, r) := by
   have cells := vec_enc p.cells fun row hr =>
-    vec_enc row (fun c hc => cell_enc c (h.2.2.2.2 row hr c hc))
+    vec_enc row (fun c hc => cell_enc c (h.2.2.2.2.1 row hr c hc))
   have widths := vec_enc p.widths fun w hw => width_enc w (h.2.2.2.1 w hw)
   have frozen : FitsU32 p.frozenRows := Nat.lt_trans h.2.2.1 (by decide)
-  simp only [page, putPage, List.append_assoc, Dec.bind_apply,
+  have items := objects_enc p h r
+  rw [List.append_assoc] at items
+  simp only [page, putPage, show (4 == (2 : Nat)) = false from rfl, BEq.rfl, ↓reduceIte, items, List.append_assoc, Dec.bind_apply,
     Dec.u32_enc (show FitsU32 p.id from h.1), text_enc h.2.1 (by decide), pos_enc,
     cells, widths, Dec.u32_enc frozen, Dec.pure_apply]
 
 private def pack (b : Book) : List UInt8 :=
   Enc.u32 b.sheets.length ++ Enc.u32 b.activeId ++ Enc.u32 b.nextId ++ b.sheets.flatMap putPage
 
-private def book (old : Bool) : Dec Book := do
+private def book (version : Nat) : Dec Book := do
   let n ← Dec.u32
   if n = 0 ∨ n > maxPages then Dec.fail
   else
     let activeId ← Dec.u32
     let nextId ← Dec.u32
-    return { sheets := ← Dec.count (page old) n, activeId, nextId }
+    return { sheets := ← Dec.count (page version) n, activeId, nextId }
 
-private def parse (old : Bool) (bs : List UInt8) : Option Book := Dec.run (book old) bs
+private def parse (version : Nat) (bs : List UInt8) : Option Book := Dec.run (book version) bs
 
 private theorem parse_pack (b : Book) (h : b.Fits) (ne : b.sheets ≠ []) :
-    parse false (pack b) = some b := by
+    parse 4 (pack b) = some b := by
   have count : FitsU32 b.sheets.length := Nat.lt_of_le_of_lt h.1 (by decide)
   have nonzero := List.length_pos_iff.mpr ne
   have pages := Dec.count_enc b.sheets (fun p hp => page_enc p (h.2.2.2 p hp)) []
@@ -177,7 +210,7 @@ public def checksum (payload : List UInt8) : Nat :=
 
 private def packet (b : Book) : ByteArray :=
   let data := Payload.pack b
-  ⟨(3 :: (Enc.u32 (checksum data) ++ data)).toArray⟩
+  ⟨(4 :: (Enc.u32 (checksum data) ++ data)).toArray⟩
 
 /-- The only save path. Reject unrepresentable books before emitting any bytes. -/
 public def encode (b : Book) : Except Error ByteArray :=
@@ -217,12 +250,12 @@ private def legacy (bytes : ByteArray) : Except Error Book :=
     | none => .error .corrupt
   else .error .tooLarge
 
-private def unpack (old : Bool) (data : List UInt8) : Except Error Book :=
+private def unpack (version : Nat) (data : List UInt8) : Except Error Book :=
   match Dec.u32 data with
   | none => .error .corrupt
   | some (sum, payload) =>
     if sum = checksum payload then
-      match Payload.parse old payload with
+      match Payload.parse version payload with
       | some b => .ok b
       | none => .error .corrupt
     else .error .corrupt
@@ -233,8 +266,9 @@ private def candidate (bytes : ByteArray) : Except Error Book :=
     match bytes.data.toList with
     | [] => .error .corrupt
     | 1 :: _ => legacy bytes
-    | 2 :: data => unpack true data
-    | 3 :: data => unpack false data
+    | 2 :: data => unpack 2 data
+    | 3 :: data => unpack 3 data
+    | 4 :: data => unpack 4 data
     | _ => .error .version
 
 /-- Pass maxFileBytes to the host too. Never treat an unsupported file as a new book. -/
@@ -270,7 +304,7 @@ private theorem unpack_packet (b : Book) (ok : b.check = .ok ())
     Payload.parse_pack b (b.fits_of_check ok) (nonempty b ok), checkedBook, ok]
 
 /-- Every successful save reopens as the identical book, including the allocator,
-page order, selections, raw source strings, styles, widths and freeze counts. -/
+page order, selections, raw source strings, styles, widths, freeze counts and artifacts. -/
 public theorem decode_encode (b : Book) (bytes : ByteArray) (saved : encode b = .ok bytes) :
     decode bytes = .ok b := by
   cases ok : b.check with

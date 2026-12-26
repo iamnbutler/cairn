@@ -197,7 +197,8 @@ def blank := single ++ first
   failed (decode (frame (blank.set i 255))) .corrupt
 #guard failed (decode (frame (blank.set (blank.length - 36) 39))) .invalidWidth &&
   failed (decode (frame (blank.set (blank.length - 4) 16))) .invalidFreeze
-#guard failed (decode ((frame blank).set! 0 4)) .version &&
+#guard failed (decode ((frame blank).set! 0 5)) .version &&
+  failed (decode ((frame blank).set! 0 4)) .corrupt &&
   failed (decode ((frame blank).set! 25 65)) .corrupt
 
 -- The total limits also apply to plausible wire input with legal individual lengths.
@@ -277,5 +278,45 @@ def amounts := run [.pasteMixed "0.1\t0.2\t=A1+B1\t-0.20\t+12.50\t1_0.4"]
   ((decode (frame (single ++ onePage 1 name ""))).toOption.any roundTrips)
 #guard (update pending (.rename 1 "क्‍ष")).error == none
 #guard refused pending (.pasteMixed "5\" pipe") .invalidQuote
+
+-- Independent v3 page. A1 and B1 spell the same amount with opposite
+-- interpretation flags. C1 has a live dependency, alignment, emphasis and fill.
+open Cairn.Wire.Enc in
+def third := single ++ u32 1 ++ str "Sheet 1" ++ [0,2,0,0] ++
+  str "1.5" ++ [0,0,0,0,0,1] ++ str "1.5" ++ [0,0,0,0,0,0] ++
+  str "=SUM(A1:B1)" ++ [2,1,1,3,3,0] ++ List.replicate (125*10 + 36) 0
+
+#guard match decode ((frame third).set! 0 3) with
+  | .ok b =>
+    let p := b.active
+    p.objects.isEmpty && (p.get a1).legacyLabel && !(p.get b1).legacyLabel &&
+    p.selection == ⟨c1,a1⟩ && p.recalc.get c1 == .number (mkRat 3 2) &&
+    (p.get c1).style == ⟨.center,true,true,.green,.currency⟩ && roundTrips b
+  | _ => false
+
+def fourth (tail : List UInt8) := decode ((frame (third ++ tail)).set! 0 4)
+def chartBytes : List UInt8 := [0,0,1,1,1,0,1,0,1]
+def tableBytes : List UInt8 := [1,1,0,0,0,0,0,0,0,1,1,1]
+def oneObject := Cairn.Wire.Enc.u32 1
+#guard (fourth (oneObject ++ chartBytes)).toOption.any roundTrips &&
+  (fourth (oneObject ++ tableBytes)).toOption.any roundTrips
+#guard [chartBytes.dropLast, chartBytes ++ [0], chartBytes.set 5 1, chartBytes.set 6 2,
+    chartBytes.set 4 2, tableBytes.set 3 8, tableBytes.set 0 16, tableBytes.set 5 65,
+    tableBytes.set 10 2].all fun bad => failed (fourth (oneObject ++ bad)) .corrupt
+#guard failed (fourth ([2,0,0,0] ++ tableBytes ++ tableBytes)) .corrupt &&
+  failed (fourth [9,0,0,0]) .corrupt
+
+def bands : List Artifact := (List.finRange colCount).map fun c =>
+  ⟨⟨⟨15,c⟩, ⟨0,c⟩⟩, .table { name := many 63 'a' ++ toString c.val }⟩
+def maximum : Book :=
+  { saturated with sheets := saturated.sheets.map fun p =>
+    let n := toString p.id
+    { p with name := many (64 - n.length) 'b' ++ n, objects := bands } }
+#guard match encode maximum with
+  | .error _ => false
+  | .ok bytes => bytes.size == 294225 && (decode bytes).toOption == some maximum
+#guard refused pending (.objects (bands ++ [⟨⟨a1,c1⟩, .chart ⟨a1,true,false⟩⟩])) .tooLarge
+#guard refused pending (.objects [⟨⟨b2,a1⟩,.table {}⟩, ⟨⟨h16,b2⟩,.table {}⟩]) .corrupt &&
+  (update pending (.objects [⟨⟨b2,a1⟩,.table {}⟩, ⟨⟨h16,c1⟩,.table {}⟩])).error.isNone
 
 end Sheet.Workbook.Tests

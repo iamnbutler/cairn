@@ -91,6 +91,46 @@ def isInteger (s : String) := !s.contains '_' && s.isInt
 def Cell.isLabel (c : Cell) : Bool :=
   !c.source.isEmpty && !c.source.startsWith "=" && (c.legacyLabel || !Formula.isAmount c.source)
 
+def maxObjects := 8
+
+structure Table where
+  name : String := ""
+  header : Bool := true
+  stripes : Bool := true
+  totals : Bool := true
+deriving BEq, Repr, DecidableEq
+
+/-- The series anchor is the first cell of the selected row or column. -/
+structure Chart where
+  first : Pos
+  across : Bool := false
+  dots : Bool := false
+deriving BEq, Repr, DecidableEq
+
+inductive ObjectKind where
+  | table (options : Table)
+  | chart (options : Chart)
+deriving BEq, Repr, DecidableEq
+
+structure Artifact where
+  area : Selection
+  kind : ObjectKind
+deriving BEq, Repr, DecidableEq
+
+def Artifact.name (a : Artifact) : String :=
+  match a.kind with
+  | .table t => t.name
+  | .chart _ => ""
+
+def overlaps (a b : Selection) :=
+  a.origin.row ≤ max b.anchor.row b.focus.row && b.origin.row ≤ max a.anchor.row a.focus.row &&
+  a.origin.col ≤ max b.anchor.col b.focus.col && b.origin.col ≤ max a.anchor.col a.focus.col
+
+def Artifact.blocks (a : Artifact) (area : Selection) : Bool :=
+  match a.kind with
+  | .table _ => overlaps a.area area
+  | .chart _ => false
+
 structure Page where
   id : Nat := 1
   name : String := "Sheet 1"
@@ -98,6 +138,7 @@ structure Page where
   cells : Vector (Vector Cell colCount) rowCount := .replicate _ (.replicate _ {})
   widths : Vector (Option Nat) colCount := .replicate _ none
   frozenRows : Nat := 0
+  objects : List Artifact := []
 deriving BEq, Repr, DecidableEq
 
 def Page.get (p : Page) (atPos : Pos) : Cell := p.cells[atPos.row.val][atPos.col.val]
@@ -171,7 +212,8 @@ instance (w : Option Nat) : Decidable (validWidth w) := by
 abbrev Page.Fits (p : Page) : Prop :=
   p.id < 4294967296 ∧ p.name.utf8ByteSize ≤ maxNameBytes ∧ p.frozenRows < rowCount ∧
   (∀ w ∈ p.widths.toList, validWidth w) ∧
-  ∀ row ∈ p.cells.toList, ∀ c ∈ row.toList, c.source.utf8ByteSize ≤ maxSourceBytes
+  (∀ row ∈ p.cells.toList, ∀ c ∈ row.toList, c.source.utf8ByteSize ≤ maxSourceBytes) ∧
+  p.objects.length ≤ maxObjects ∧ ∀ a ∈ p.objects, a.name.utf8ByteSize ≤ maxNameBytes
 
 abbrev Book.Fits (b : Book) : Prop :=
   b.sheets.length ≤ maxPages ∧ b.activeId < 4294967296 ∧ b.nextId < 4294967296 ∧
@@ -205,6 +247,18 @@ def invisible (c : Char) : Bool :=
 def validName (name : String) : Bool :=
   name.utf8ByteSize ≤ maxNameBytes && singleLine name && !name.toList.any bidiControl && !name.toList.all invisible
 
+def checkObjects : List Artifact → Except Error Unit
+  | [] => .ok ()
+  | a :: rest => do
+    match a.kind with
+    | .table t =>
+      if !t.name.isEmpty && !validName t.name then throw .invalidName
+      if rest.any (·.blocks a.area) then throw .corrupt
+    | .chart c =>
+      let start := if c.across then c.first.col == a.area.origin.col else c.first.row == a.area.origin.row
+      if !start || !a.area.contains c.first then throw .corrupt
+    checkObjects rest
+
 def Book.checkContents (b : Book) : Except Error Unit := do
   if b.sheets.isEmpty then throw .lastPage
   if b.sheets.any (fun p => p.sourceBytes > maxPageBytes) ||
@@ -216,6 +270,7 @@ def Book.checkContents (b : Book) : Except Error Unit := do
   if b.sheets.any (fun p => !singleLine p.name || p.name.toList.any bidiControl || p.name.toList.all oldInvisible) then throw .invalidName
   if (b.sheets.map Page.nameKey).eraseDups.length != b.sheets.length then throw .duplicateName
   for p in b.sheets do
+    checkObjects p.objects
     for row in p.cells do
       for c in row do c.check
 

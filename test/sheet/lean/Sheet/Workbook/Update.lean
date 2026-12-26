@@ -20,6 +20,7 @@ inductive Action where
   | pasteMixed (tsv : String)
   | clear
   | style (patch : StylePatch)
+  | objects (items : List Artifact)
   | resize (col : Fin colCount) (width : Option Nat)
   | freeze (rows : Nat)
   | add (name : String)
@@ -154,6 +155,7 @@ def State.apply (s : State) (a : Action) : Except Error State :=
   | .paste tsv => s.commit ((p.paste tsv true).map b.replace)
   | .pasteMixed tsv => s.commit ((p.paste tsv false).map b.replace)
   | .clear => s.commit (.ok (b.replace (p.mapSelected fun c => { c with source := "", legacyLabel := false })))
+  | .objects items => s.commit (.ok (b.replace { p with objects := items }))
   | .style patch =>
     s.commit (.ok (b.replace (p.mapSelected fun c => { c with style := c.style.apply patch })))
   | .resize col width => s.commit (.ok (b.replace { p with widths := p.widths.set col.val width }))
