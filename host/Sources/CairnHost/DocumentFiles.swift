@@ -4,7 +4,8 @@ import Foundation
 /// The service already serializes I/O across owners. Use one FIFO here
 /// too, including begin/end, mapping an ownership collision, rotating
 /// tokens and posting receipts. Never take its mutex on the main thread.
-final class DocumentFiles: @unchecked Sendable {
+@_spi(Testing) public final class DocumentFiles: @unchecked Sendable {
+    public init() {}
     private typealias Store = LocalDocumentFiles
     private let store = Store.shared
     private let queue = DispatchQueue(label: "cairn.document.files", qos: .userInitiated)
@@ -52,11 +53,11 @@ final class DocumentFiles: @unchecked Sendable {
         }
     }
 
-    enum Source: Sendable {
+    public enum Source: Sendable {
         case new(String), open(URL), recovered(String, [UInt8])
     }
 
-    func begin(_ id: UInt64, source: Source, limits: DocumentLimits,
+    public func begin(_ id: UInt64, source: Source, limits: DocumentLimits,
                then deliver: @escaping @MainActor @Sendable (Result<DocumentBootstrap, DocumentFailure>) -> Void) {
         queue.async { [self] in
             // Leave room for the largest local filename, header, key and clock.
@@ -83,7 +84,7 @@ final class DocumentFiles: @unchecked Sendable {
         }
     }
 
-    func end(_ id: UInt64, then done: @escaping @MainActor @Sendable () -> Void) {
+    public func end(_ id: UInt64, then done: @escaping @MainActor @Sendable () -> Void) {
         queue.async { [self] in
             if let s = sessions.removeValue(forKey: id) { store.end(s.owner) }
             DispatchQueue.main.async { done() }
@@ -92,12 +93,12 @@ final class DocumentFiles: @unchecked Sendable {
 
     /// Only a successfully accepted current reservation or a promotion
     /// can nominate a URL. The title and an unconfirmed stage never can.
-    struct Receipt: Sendable {
-        let outcome: DocumentOutcome
+    public struct Receipt: Sendable {
+        public let outcome: DocumentOutcome
         var accepted: URL?
     }
 
-    func run(_ request: DocumentRequest, destination: URL? = nil,
+    public func run(_ request: DocumentRequest, destination: URL? = nil,
              then deliver: @escaping @MainActor @Sendable (Receipt) -> Void) {
         queue.async { [self] in
             let receipt: Receipt
@@ -137,7 +138,7 @@ final class DocumentFiles: @unchecked Sendable {
             s.handles.removeAll()  // the service consumed both reservations
             h.candidate = false
             accepted = h.url
-        case .release:
+        case .release, .releaseUnsupported, .releaseOversize:
             try store.release(h.token, for: owner)
             s.handles[lease] = nil
             return Receipt(outcome: .released)

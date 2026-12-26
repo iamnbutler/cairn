@@ -49,7 +49,7 @@ func decode(_ b: [UInt8], _ id: UInt64 = 55) throws -> DocumentFrame {
 
 func corpus() throws {
     let failures: [DocumentFailure] = [.owned(.max), .busy, .stale, .unaccepted, .changed,
-                                        .unsafe, .tooLarge, .io(-52), .io(.max), .uncertain]
+                                        .unsafe, .tooLarge, .io(-52), .io(.max), .uncertain, .unsupported, .stopped]
     var total = 0
     for i: UInt32 in [0, 1, 2, 3, 7, 31, 255, 256, 4095] {
         let raw = bytes(cairn_document_test_frame(i))
@@ -60,7 +60,8 @@ func corpus() throws {
         let cmds: [DocumentCommand] = [.new, .open,
             .destination(current: nil, attempt: nil, suggestion: "Résumé"),
             .destination(current: l, attempt: a, suggestion: "文"), .confirm(a, name: "Save?"),
-            .reread(l), .accept(l), .recheck(l), .write(l, data), .promote(l), .release(l)]
+            .reread(l), .accept(l), .recheck(l), .write(l, data), .promote(l), .release(l),
+            .releaseUnsupported(l), .releaseOversize(l)]
         check(f.requests.map(\.command) == cmds && f.title == "✎" && f.binding == l &&
               f.edited == (i % 2 == 1) && f.vote?.attempt == a &&
               f.vote?.decision.rawValue == UInt16(1 + i % 3), "Lean corpus \(i)")
@@ -85,6 +86,9 @@ func corpus() throws {
                 broken[index] = value
                 rejects("bad CADF at \(index)") { try decode(broken) }
             }
+            var invalid = b
+            invalid[invalid.count - 1] = 255
+            check(bytes(cairn_document_test_echo(LeanRuntime.bytes(invalid))).isEmpty, "unknown CADE failure")
             var nested = raw
             let j = nested.indices.first { nested[$0...].starts(with: [67,65,70,82]) }!
             nested[j+4] = 14

@@ -23,7 +23,7 @@ public enum DocumentBootstrap: Equatable, Sendable {
 }
 
 public enum DocumentFailure: Error, Equatable, Sendable {
-    case owned(UInt64), stale, busy, unaccepted, changed, unsafe, tooLarge, io(Int32), uncertain
+    case owned(UInt64), stale, busy, unaccepted, changed, unsafe, tooLarge, io(Int32), uncertain, unsupported, stopped
 }
 
 public enum DocumentChoice: UInt8, Sendable { case save, discard }
@@ -46,6 +46,7 @@ public enum DocumentCommand: Equatable, Sendable {
     case reread(DocumentLease), accept(DocumentLease), recheck(DocumentLease)
     case write(DocumentLease, [UInt8])
     case promote(DocumentLease), release(DocumentLease)
+    case releaseUnsupported(DocumentLease), releaseOversize(DocumentLease)
 
     fileprivate var target: DocumentTarget {
         switch self {
@@ -59,12 +60,14 @@ public enum DocumentCommand: Equatable, Sendable {
         case let .write(l, _): .file(.write, l)
         case let .promote(l): .file(.promote, l)
         case let .release(l): .file(.release, l)
+        case let .releaseUnsupported(l): .file(.releaseUnsupported, l)
+        case let .releaseOversize(l): .file(.releaseOversize, l)
         }
     }
 }
 
 public enum DocumentTarget: Hashable, Sendable {
-    public enum FileOp: UInt8, Sendable { case reread = 4, accept, recheck, write, promote, release }
+    public enum FileOp: UInt8, Sendable { case reread = 4, accept, recheck, write, promote, release, releaseUnsupported, releaseOversize }
     case new, open
     case destination(DocumentLease?, DocumentAttempt?)
     case confirm(DocumentAttempt)
@@ -175,6 +178,8 @@ private struct DocumentWriter {
             case .tooLarge: bytes.append(6)
             case let .io(code): bytes.append(7); word(code)
             case .uncertain: bytes.append(8)
+            case .unsupported: bytes.append(9)
+            case .stopped: bytes.append(10)
             }
         }
     }
@@ -205,6 +210,18 @@ private struct DocumentWriter {
 public func encodeDocumentEvents(session: UInt64, events: [DocumentEvent],
                                  limits: DocumentLimits) throws -> [UInt8] {
     guard events.count <= DocumentLimits.count else { throw DocumentCodecError.envelope }
+    // A Copy can expand to the full exact selection. Split before C consumes
+    // the batch, when retrying prefixes cannot duplicate a Cut or an effect.
+    var writer = false
+    for case .input(var input) in events {
+        while case .surface(_, let local) = input { input = local }
+        switch input {
+        case .copy, .cut:
+            guard !writer else { throw DocumentCodecError.envelope }
+            writer = true
+        default: continue
+        }
+    }
     var w = DocumentWriter(limits: limits)
     try w.token(session)
     w.word(UInt32(events.count))
@@ -259,6 +276,8 @@ private extension ByteReader {
         case 7: return .write(try token(), try bytes())
         case 8: return .promote(try token())
         case 9: return .release(try token())
+        case 10: return .releaseUnsupported(try token())
+        case 11: return .releaseOversize(try token())
         case let c: throw FrameDecodeError.badCode(c, at: i - 1)
         }
     }

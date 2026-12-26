@@ -165,6 +165,19 @@ private func require(_ pass: Bool, _ reason: String, line: Int = #line) {
 
     static func exercise(_ a: DocumentWindow, _ b: DocumentWindow) {
         let installed = menu
+        focus(a)
+        let staleClose = item("File", "Close")
+        var plain = a.view.shown!.frame
+        plain.surfaces.removeAll { $0.kind == .menuBar }
+        a.surfaces.apply(plain)
+        host.menus.update(a)
+        require(item("Window", "Close").keyEquivalent == "w", "window without a bar lost Close")
+        a.surfaces.apply(a.view.shown!.frame)
+        host.menus.update(a)
+        focus(b)
+        focus(a)
+        _ = NSApp.sendAction(staleClose.action!, to: staleClose.target, from: staleClose)
+        require(host.attempt == nil && item("File", "Close") !== staleClose, "retained Close targeted new owner")
         require(a.engine !== b.engine && a.engine.world.images !== b.engine.world.images, "aliased sessions")
         for _ in 0..<4 {
             focus(a)
@@ -460,7 +473,10 @@ private extension Windows {
         panels.dismissNotice?()
         declineClose(nil)
         until("lost pending sheet reply") { host.attempt == nil }
-        broken.window.performClose(nil)
+        host.select(broken)
+        let fallback = item("Window", "Close")
+        require(fallback.isEnabled && fallback.keyEquivalent == "w", "stopped owner lost Close")
+        fallback.menu!.performActionForItem(at: fallback.menu!.index(of: fallback))
         until("faulted document stuck") { host.documents[6] == nil }
 
         host.recover("Only a hint", bytes: [120])

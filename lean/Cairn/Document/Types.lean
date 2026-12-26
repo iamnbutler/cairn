@@ -35,7 +35,7 @@ inductive Failure where
   | owned (session : UInt64)
   | stale | busy | unaccepted | changed | unsafeFile | tooLarge
   | io (code : Int32)
-  | uncertain
+  | uncertain | unsupported | stopped
 deriving DecidableEq
 
 inductive Choice where
@@ -43,7 +43,7 @@ inductive Choice where
 deriving DecidableEq
 
 inductive FileOp where
-  | reread | accept | recheck | write | promote | release
+  | reread | accept | recheck | write | promote | release | releaseUnsupported | releaseOversize
 deriving DecidableEq
 
 /-- The exact operation a response answers. No large payload retained by World. -/
@@ -69,6 +69,8 @@ inductive Command where
   | write (lease : Lease) (bytes : ByteArray)
   | promote (lease : Lease)
   | release (lease : Lease)
+  | releaseUnsupported (lease : Lease)
+  | releaseOversize (lease : Lease)
 deriving BEq
 
 def Command.target : Command → Target
@@ -82,6 +84,8 @@ def Command.target : Command → Target
   | .write l _ => .file .write l
   | .promote l => .file .promote l
   | .release l => .file .release l
+  | .releaseUnsupported l => .file .releaseUnsupported l
+  | .releaseOversize l => .file .releaseOversize l
 
 structure Request where
   id : UInt64

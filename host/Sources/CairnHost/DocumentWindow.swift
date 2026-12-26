@@ -121,7 +121,7 @@ import CairnRender
     private func publish(_ output: DocumentFrame, _ p: Published) {
         guard let app, !closed, output.session == id, version < p.version else { return }
         if let releaseThrough, p.throughSeq >= releaseThrough {
-            finishInstall(.failed(.unaccepted))
+            finishInstall(.failed(rejection))
             tearDown()
             return
         }
@@ -179,12 +179,20 @@ import CairnRender
                 }
             }
             self.reply(request, receipt.outcome)
-            if case .release(let l) = request.command, self.opening == l {
-                self.releaseThrough = self.engine.lastSeq
+            guard case let .file(op, l) = request.key.target, self.opening == l,
+                  [.release, .releaseUnsupported, .releaseOversize].contains(op) else { return }
+            switch receipt.outcome {
+            case .released:
+                if op == .releaseUnsupported { self.rejection = .unsupported }
+                if op == .releaseOversize { self.rejection = .tooLarge }
+            case let .failed(error): self.rejection = error
+            default: self.rejection = .stale
             }
+            self.releaseThrough = self.engine.lastSeq
         }
     }
 
+    private var rejection = DocumentFailure.unaccepted
     private var releaseThrough: UInt64?
 
     private func presentNext() {
@@ -281,7 +289,7 @@ import CairnRender
         if let window {
             surfaces.tearDown()
             window.title += " — Session stopped"
-            app?.resign(self)
+            if app?.main === self { app?.select(self) }
             cancelPanel()
             view.shutDown()
         } else {

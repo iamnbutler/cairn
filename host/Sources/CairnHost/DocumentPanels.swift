@@ -95,7 +95,9 @@ import UniformTypeIdentifiers
         let alert = NSAlert()
         alert.messageText = "The document could not be opened."
         alert.informativeText = switch failure {
-        case .unaccepted: "The document is damaged or in an unsupported format."
+        case .unaccepted: "The document is incomplete or invalid. Try another copy."
+        case .unsupported: "This version isn’t supported. Try a newer version of the app."
+        case .stopped: "Close the stopped document window, then open this file again."
         case .tooLarge: "This file is too large to open."
         case .owned, .busy: "Another document is using this file. Try again after it closes."
         case .stale, .changed: "The file changed while it was opening. Try opening it again."

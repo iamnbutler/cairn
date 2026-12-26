@@ -138,7 +138,10 @@ the replacement. The parent must allow creating a temporary directory. The
 service removes and checks inherited permissions on that empty directory
 (mode 0700) before creating the payload inside it. **New files** start private,
 mode 0600 with no extended access control list (ACL), even when the parent
-normally grants access to new files. First installation uses `RENAME_EXCL`.
+normally grants access to new files. If an inherited ACL allows creation
+but denies the first directory open, the service attempts to remove only
+the empty directory name it just created, relative to the pinned parent.
+First installation uses `RENAME_EXCL`.
 
 **Replacement** uses `fcopyfile` for ordinary stat metadata and supported
 extended attributes. It copies the original ACL separately, preserving entry

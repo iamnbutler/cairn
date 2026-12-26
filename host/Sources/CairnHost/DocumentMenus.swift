@@ -11,18 +11,27 @@ import CairnFrame
     private var epoch = 0
     private var bar: MenuBarHost?
     private var recent = NSMenuItem()
+    private var closeItem = NSMenuItem()
+    private weak var closeOwner: DocumentWindow?
     private var emptyFile: NSMenuItem?
     weak var coordinator: DocumentCoordinator?
 
     init(_ config: CairnDocumentApp.Config) {
         let menu = CairnApp.menu(title: config.title) as! CommandMenu
+        let windowMenu = menu.items.first { $0.submenu?.title == "Window" }?.submenu
+        if let stock = windowMenu?.item(withTitle: "Close") { windowMenu?.removeItem(stock) }
         NSApp.mainMenu = menu
         main = menu
         desktop = DesktopMenus(menu, window: nil, toolbar: config.toolbar != nil)!
     }
 
     func select(_ document: DocumentWindow?) {
-        if owner !== document {
+        if let document, document.faulted {
+            select(nil)
+            installClose(document, file: nil)
+            return
+        }
+        if owner !== document || (document == nil && closeOwner != nil) {
             clear()
             owner = document
             desktop.target(document?.window)
@@ -46,6 +55,8 @@ import CairnFrame
         if let emptyFile { main.removeItem(emptyFile) }
         emptyFile = nil
         recent.menu?.removeItem(recent)
+        closeItem.menu?.removeItem(closeItem)
+        closeOwner = nil
         bar?.remove()
         bar = nil
         main.documentBar = nil
@@ -55,6 +66,7 @@ import CairnFrame
         guard owner === document else { return }
         guard let surface = document.surfaces.surfaces.first(where: { $0.kind == .menuBar }) else {
             clear()
+            installClose(document, file: nil)
             return
         }
         if bar?.place != surface.place {
@@ -67,10 +79,22 @@ import CairnFrame
             bar = target
             main.documentBar = target
         }
-        guard bar?.records != surface.status.menu else { return }
+        guard bar?.records != surface.status.menu || closeOwner !== document else { return }
         recent.menu?.removeItem(recent)
+        closeItem.menu?.removeItem(closeItem)
         bar?.update(surface.status.menu)
+        let file = main.items.first(where: { $0.submenu?.title == "File" })?.submenu
+        installClose(document, file: file)
         installRecent()
+    }
+
+    private func installClose(_ document: DocumentWindow, file: NSMenu?) {
+        closeItem.menu?.removeItem(closeItem)
+        closeOwner = document
+        closeItem = NSMenuItem(title: "Close", action: #selector(closeDocument), keyEquivalent: "w")
+        closeItem.target = self
+        let window = main.items.first { $0.submenu?.title == "Window" }?.submenu
+        (file ?? window)?.addItem(closeItem)
     }
 
     func installRecent() {
@@ -87,13 +111,19 @@ import CairnFrame
         }
         recent = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
         recent.submenu = menu
-        file.addItem(recent)
+        file.insertItem(recent, at: min(2, file.numberOfItems))
     }
 
     @objc private func reopen(_ sender: NSMenuItem) {
         guard recent.menu != nil, sender.menu === recent.submenu,
               let url = sender.representedObject as? URL else { return }
         coordinator?.open(url)
+    }
+
+    @objc private func closeDocument(_ sender: NSMenuItem) {
+        guard sender === closeItem, sender.menu != nil, let owner = closeOwner,
+              owner === coordinator?.main, owner.ready || owner.faulted else { return }
+        owner.window.performClose(sender)
     }
 
     @objc private func new() { if owner == nil { coordinator?.newDocument() } }

@@ -41,6 +41,8 @@ def failure : Failure → List UInt8
   | .tooLarge => [6]
   | .io c => 7 :: u32 c.toUInt32.toNat
   | .uncertain => [8]
+  | .unsupported => [9]
+  | .stopped => [10]
 
 def outcome : Outcome → List UInt8
   | .spawned s => 0 :: token s
@@ -54,6 +56,7 @@ def outcome : Outcome → List UInt8
 
 def fileCode : FileOp → UInt8
   | .reread => 4 | .accept => 5 | .recheck => 6 | .write => 7 | .promote => 8 | .release => 9
+  | .releaseUnsupported => 10 | .releaseOversize => 11
 
 def target : Target → List UInt8
   | .new => [0]
@@ -122,6 +125,8 @@ def failure : Dec Failure := do
   | 6 => return .tooLarge
   | 7 => return .io (← u32).toUInt32.toInt32
   | 8 => return .uncertain
+  | 9 => return .unsupported
+  | 10 => return .stopped
   | _ => fail
 
 def outcome : Dec Outcome := do
@@ -148,6 +153,8 @@ def target : Dec Target := do
   | 7 => return .file .write (← token)
   | 8 => return .file .promote (← token)
   | 9 => return .file .release (← token)
+  | 10 => return .file .releaseUnsupported (← token)
+  | 11 => return .file .releaseOversize (← token)
   | _ => fail
 
 def key : Dec Key := do return ⟨← token, ← target⟩
@@ -183,6 +190,8 @@ def command : Target → Dec Command
   | .file .write l => do return .write l (← bytes)
   | .file .promote l => pure (.promote l)
   | .file .release l => pure (.release l)
+  | .file .releaseUnsupported l => pure (.releaseUnsupported l)
+  | .file .releaseOversize l => pure (.releaseOversize l)
 
 def request : Dec Request := do
   let k ← key

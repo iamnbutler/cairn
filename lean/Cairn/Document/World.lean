@@ -18,8 +18,9 @@ def Outcome.answers (o : Outcome) (t : Target) : Bool :=
   | .new, .spawned s | .open, .spawned s => s != 0
   | .open, .cancelled | .destination .., .cancelled | .confirm _, .cancelled => true
   | .destination .., .staged .. | .confirm _, .choice _ => true
-  | .file .release _, .released | .file .reread _, .observed _ => true
-  | .file .release _, _ | .file .reread _, _ => false
+  | .file .release _, .released | .file .releaseUnsupported _, .released
+  | .file .releaseOversize _, .released | .file .reread _, .observed _ => true
+  | .file .release _, _ | .file .releaseUnsupported _, _ | .file .releaseOversize _, _ | .file .reread _, _ => false
   | .file .., .advanced _ => true
   | _, _ => false
 

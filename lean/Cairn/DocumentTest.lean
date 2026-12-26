@@ -399,7 +399,7 @@ def corpus (seed : UInt32) : ByteArray :=
   let l : UInt64 := 4294967296 + seed.toUInt64
   let cmds : List Command := [.new, .open, .destination none none "Résumé",
     .destination (some l) (some a) "文", .confirm a "Save?", .reread l, .accept l, .recheck l,
-    .write l ⟨(Array.range n).map (·.toUInt8)⟩, .promote l, .release l]
+    .write l ⟨(Array.range n).map (·.toUInt8)⟩, .promote l, .release l, .releaseUnsupported l, .releaseOversize l]
   let rs := cmds.zipIdx.map fun (cmd,i) => Document.Request.mk (i+1).toUInt64 cmd
   encodeOutput {
     session := 55, status := ⟨"✎", n % 2 == 1, some l, rs⟩, frame := Frame.single .empty,

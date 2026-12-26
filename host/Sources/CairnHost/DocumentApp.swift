@@ -168,7 +168,7 @@ import UniformTypeIdentifiers
                         continue
                     }
                 }
-                result = .failed(.stale)
+                result = .failed(documents[owner]?.faulted == true ? .stopped : .stale)
             default: result = outcome
             }
             if let reply { reply(result) }
@@ -189,7 +189,7 @@ import UniformTypeIdentifiers
     }
 
     public func select(_ document: DocumentWindow) {
-        guard documents[document.id] === document, document.ready else { return }
+        guard documents[document.id] === document, document.ready || document.faulted else { return }
         main = document
         menus.select(document)
     }

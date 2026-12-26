@@ -258,6 +258,13 @@ application to decide its initial observation and publish the matching
 accepted lease, and the local adapter to supply the corresponding URL.
 It assumes one coordinator per application, a common linked module and
 one ordinary window per session. Each image budget belongs to that window.
+The document adapter trusts native URL selection, the shared local file
+registry and per-session FIFO delivery of opaque lease generations. The
+host exposes a rejected opening reason only after successful release of
+the matching hidden observation. Swift preflights at most one clipboard
+writer per input batch, including surface events. Applications still have
+to budget for a full result, all other effects and the published frame.
+
 The host denies legacy path requests in document sessions. This is not
 a sandbox for untrusted Lean code or other effects.
 

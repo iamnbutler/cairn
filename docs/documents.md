@@ -97,10 +97,13 @@ is inert, even on returning to that document. Stock Edit actions use
 the responder chain. View keeps the current window's toolbar commands.
 
 The coordinator starts a blank document unless there are launch URLs.
-With no documents left, New, Open and recent items remain available.
+The installed menu keeps a single ⌘W command. It belongs to File when present
+and Window otherwise, including a stopped owner. A retained item cannot close
+a later selection, even when switching back to the same window. With no
+documents left, New, Open and recent items remain available.
 A New or Open issued by Lean gets its terminal result on the **originating**
 session. Duplicate opens wait for validation. A live owner is brought
-forward and yields `failed(.owned(id))` to subsequent callers. A rejected
+forward and yields `failed(.owned(id))` to subsequent callers. An owner whose session has stopped yields `failed(.stopped)`. Close that window before retrying. A rejected
 open sends its failure to each caller and shows at most one native alert
 for the group. An ownership conflict with a retiring session defers only
 that Open. Once the original owner finishes cleanup, the host retries the
@@ -121,6 +124,10 @@ session. Lean must eventually decide its bootstrap observation.
   Use the current generation if reread, accept or recheck has rotated it.
   Release before installation rejects Open. The hidden session receives
   the receipt before retirement and the origin receives `failed(.unaccepted)`.
+  To distinguish unsupported versions or decoded content over the app limit,
+  use `releaseUnsupported` or `releaseOversize`. Only a successful release of
+  the exact hidden opening reservation reports `unsupported` or `tooLarge`
+  to the caller. A failed release reports the actual failure instead.
   A failed initial accept still needs cleanup. Do not offer interactive
   editing in a hidden session.
 - During deferred validation the session is a pending participant. It
@@ -194,7 +201,7 @@ coordinator can bootstrap directly. Keep live origins until terminal delivery.
 | confirm(attempt, name) | choice(save) or choice(discard) | cancelled |
 | reread(lease) | observed(observation) | |
 | accept, recheck, write, promote | advanced(new lease) | |
-| release | released | |
+| release, releaseUnsupported, releaseOversize | released | |
 
 All operations may return `failed`. Cancel is a normal terminal response.
 An absent observation has a valid lease and nil bytes. Empty bytes describe
@@ -254,6 +261,15 @@ the session.** Lean has already transitioned when the reader faults. There
 is no rollback, access to that draft or opportunity to return a typed refusal
 at that point. Never infer consent from a failed step.
 
+Copy and Cut can expand beyond the selection's input size. The Swift
+encoder admits at most one such writer per batch, counting both plain and
+surface-wrapped events. Native clipboard reservations already split ordered
+input. The document engine also retries shorter prefixes on this preflight
+refusal, preserving order and every effect. Direct `DocumentSession.step`
+callers can split and retry after `DocumentCodecError.envelope` from the
+encoder, before execution. Raw ABI clients must enforce the same limit
+themselves. Never retry a frame decode error after executing a batch.
+
 Bound all projected data in Lean before committing changes. Include repeated
 text in drawing, accessibility and text input, command payloads, ordinary
 effects, subscriptions, titles and other metadata. Budget for the aggregate
@@ -273,6 +289,10 @@ Send `.close` for a native request and `.revoke` to withdraw that exact id and
 scope. Replacement invalidates earlier consent. Dismiss superseded panels and
 return exactly one terminal outcome. A cancelled panel must never later stage
 a destination. If staging already succeeded, deliver its success instead.
+Check the exact live outbox key again in the app. Within a batch an edit
+can withdraw an old picker before the host sees the vote change. World can
+still admit its keyed reply. A detached stage owes release of just that
+lease, and other detached outcomes must leave any newer save intact.
 World delivers a late successful stage for a withdrawn attempt solely as
 `.abandoned lease`. Lean requests release of that exact candidate. Late
 confirmation choices cannot authorize a save or discard. A write already
@@ -332,6 +352,13 @@ Both headers are four ASCII bytes, little-endian u16 version 1, u16 zero
 flags and a nonzero u64 incarnation. Tokens are u64. Tags, scope, options and
 booleans occupy one byte. Strings and blobs use a u32 byte length. See the
 [codec](../lean/Cairn/Document/Wire.lean) for each field and tag.
+
+The additive v1 failure codes are 9 (unsupported version) and 10 (stopped
+owner). File operations 10 and 11 release an unsupported or oversized
+observation respectively. Each has its own exact operation and lease key
+and expects the ordinary `released` receipt. Existing tags and layouts are
+unchanged. There is no feature negotiation. Build both endpoints together.
+Older decoders reject the new codes as unknown and cannot use that session.
 
 - CADE carries a u32 count followed by ordered records. Tags 0 through 4
   select one canonical [CAEV v2 record](frame.md), bootstrap, close, revoke
