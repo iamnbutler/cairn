@@ -688,17 +688,33 @@ enum GridCheck {
         // Measure the pre-press text. Both points of a one-point move
         // must hit exactly the same character boundary.
         var misses = 0
-        func pressText(_ text: String, bar: Bool = false, pan: Int32 = 0) throws {
+        func pressText(_ text: String, bar: Bool = false, pan: Int32 = 0,
+                       refusal: (message: String, paste: String?)? = nil) throws {
             func index(_ p: Point) -> Int {
                 let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
                 return view.characterIndex(for: window.convertPoint(toScreen: view.convert(local, to: nil)))
             }
             if bar { try click(entry(1)) }
             for framed in [false, true] {
-                for (from, to) in [(0,0), (1,1), (2,2), (0,2), (2,0)] {
+                let pairs = refusal == nil ? [(0,0), (1,1), (2,2), (0,2), (2,0)] : [(1,1), (0,0), (1,0), (2,2)]
+                for (from, to) in pairs {
+                    func refuse() throws {
+                        guard let refusal else { return }
+                        if let source = refusal.paste { try paste(source) }
+                        else {
+                            type("\r", 36)
+                            try settle()
+                        }
+                        try require(has(refusal.message) && frame.textInput?.text == text, "expected refusal")
+                    }
+                    try refuse()
+                    let prior = frame.textInput?.rect
                     view.doCommand(by: pan == 0 ? #selector(NSResponder.moveToEndOfLine(_:)) :
                         #selector(NSResponder.moveToBeginningOfLine(_:)))
                     try settle()
+                    let kept = refusal.map { has($0.message) && frame.textInput?.rect == prior } ?? true
+                    // Repeat the refusal after End so a failed keyboard check cannot hide a pointer bug.
+                    try refuse()
                     let full = try entry(bar ? 1 : 0)
                     let fieldRect = frame.textInput?.rect
                     if pan != 0 { try wheel(wheelPoint, dx: pan, dy: 0) }
@@ -712,15 +728,29 @@ enum GridCheck {
                         return index(p) == i && index(at(p, 1)) == i ? p : nil
                     }
                     try require(points.count >= 3, "need distinct visible digits in \(r)")
-                    let samples = [points[0], points[points.count / 2], points[points.count - 1]]
+                    var samples = [points[0], points[points.count / 2], points[points.count - 1]]
+                    if let refusal {
+                        samples[2] = points[0]
+                        for (i, x) in [r.x + 40, r.x + r.w / 2].enumerated() {
+                            let p = Point(x: x, y: r.y + r.h / 2)
+                            samples[i] = index(p) == index(at(p, 1)) ? p : at(p, -1)
+                            try require(index(samples[i]) == index(at(samples[i], 1)), "unaligned bar press")
+                        }
+                        try require(caretPainted() && has(refusal.message), "missing error or caret")
+                    }
                     let p = samples[from], q = at(samples[to], 1)
                     let a = index(p), b = index(q), lo = min(a,b), hi = max(a,b)
                     let expected = NSRange(location: lo, length: hi - lo)
                     let edited = String(text.prefix(lo)) + "0" + text.dropFirst(hi)
-                    let before = frame.textInput?.textOrigin
+                    let before = frame.textInput
                     mouse(.leftMouseDown, p)
                     if framed { try settle() }
-                    let stable = !framed || (frame.textInput?.textOrigin == before &&
+                    let down = frame.textInput?.rect
+                    // A visible boundary just inside the bar's 10pt padding
+                    // has to scroll by exactly the inset deficit to show its caret.
+                    let inset = refusal != nil && from == 2 ? max(0, r.x + 10 - p.x) : 0
+                    let stable = !framed || (down == before?.rect &&
+                        frame.textInput?.textOrigin == before.map { at($0.textOrigin, inset) } &&
                         view.selectedRange() == NSRange(location: a, length: 0))
                     if from != to {
                         mouse(.leftMouseDragged, at(p, 0, -40))
@@ -728,10 +758,18 @@ enum GridCheck {
                     }
                     mouse(.leftMouseDragged, q)
                     if framed { try settle() }
+                    let moved = !framed || (view.selectedRange() == expected && frame.textInput?.rect == before?.rect)
                     mouse(.leftMouseUp, q)
                     try settle()
                     let actual = view.selectedRange()
+                    let feedback = refusal.map { has($0.message) } ?? true
                     let revealed = try entry(bar ? 1 : 0).rect == full.rect && frame.textInput?.rect == fieldRect
+                    if let refusal, framed && from == 1 && to == 1 {
+                        print("bar press", bar ? "mirror" : "primary", refusal.message, "width", r.w,
+                              "down", down?.w ?? 0, "up", frame.textInput?.rect.w ?? 0,
+                              "prepress", a, b, "selection", actual)
+                        if !bar && refusal.paste == nil { try snapshot("grid-bar-invalid") }
+                    }
                     if framed && from == 1 && pan == 0 {
                         let selected = frame.textInput
                         try paste(nil)
@@ -739,11 +777,12 @@ enum GridCheck {
                     }
                     type("0", 29)
                     try settle()
-                    let inserted = frame.textInput?.text == edited
+                    let inserted = frame.textInput?.text == edited && (refusal == nil || has("Return to apply · Esc to cancel"))
                     try menu("^23")
                     try settle()
                     try require(frame.textInput?.text == text, "wrong Undo after \(field.label) gesture")
-                    if !stable || !revealed || actual != expected || !inserted || view.selectedRange() != expected {
+                    if !kept || !feedback || !stable || !moved || !revealed || actual != expected ||
+                        !inserted || view.selectedRange() != expected {
                         print("press miss", field.label, "digits", text.count, "pan", pan, "framed", framed,
                               "at", p.x, q.x, "wanted", expected, "got", actual, "insert", inserted)
                         misses += 1
@@ -797,6 +836,36 @@ enum GridCheck {
             view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
             try settle()
         }
+        // At minimum size the message shares a row with the bar. Losing
+        // it on down can move a long draft by several digits before up.
+        let number = String((0..<100).map { Character(String($0 % 9 + 1)) })
+        let errors: [(String, String?)] = [("Enter a whole number, such as 125 or -10.", nil),
+                                           ("Entry exceeds 1,024 bytes.", oversized),
+                                           ("Paste one line in the editor.", "1\n2")]
+        for mirror in [false, true] {
+            for error in errors {
+                try click(cell(1), mirror ? 2 : 1)
+                try settle()
+                try click(entry(mirror ? 1 : 0))
+                try settle()
+                let value = error.1 == nil ? number + "x" : number
+                try paste(value)
+                let ordinary = try entry(mirror ? 1 : 0).rect
+                try pressText(value, bar: mirror, refusal: error)
+                try send(#selector(NSText.selectAll(_:)))
+                type("8", 28)
+                try settle()
+                try require(try frame.textInput?.text == "8" && !has(error.0) &&
+                            entry(mirror ? 1 : 0).rect == ordinary, "corrected bar")
+                type("\r", 36)
+                try settle()
+                try require(try cell(1).value == "8", "bar correction did not commit")
+                try menu("^14")
+                try settle()
+                try require(try cell(1).value.isEmpty, "bar correction Undo")
+            }
+        }
+        try require(misses == 0, "bar refusal press misses \(misses)")
         for last in [false,true] {
             view.doCommand(by: NSSelectorFromString(last ? "moveToEndOfDocument:" : "moveToBeginningOfDocument:"))
             try settle()

@@ -262,7 +262,14 @@ def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
     | .selectAll | .copy | .undo | .redo | .unmark => false
     | _ => true
   let editing := field.marked.isSome || field.text != (readField s.book.current).text
-  { s with field, editing, inField, inCell := s.inCell || (!s.inField && typing), notice := .ready }
+  -- Feedback shares the bar's width. Clearing it on a caret action moves the
+  -- text beneath a held pointer. A successful replacement, even of the same
+  -- text, must clear the earlier refusal before the IME rollback check.
+  let notice := match op with
+    | .setCaret .. | .selectAll | .moveLeft .. | .moveRight .. | .moveHome .. | .moveEnd ..
+    | .moveWordLeft .. | .moveWordRight .. | .copy | .unmark => s.notice
+    | _ => .ready
+  { s with field, editing, inField, inCell := s.inCell || (!s.inField && typing), notice }
 
 def incomingBytes : TextOp → Nat
   | .insert str | .setMarked str .. | .paste str => str.utf8ByteSize

@@ -100,6 +100,27 @@ def oneTooMany := send almost #[.insertText "é"]
   (send oneTooMany #[.undo, .redo]).app.field.text == almost.app.field.text
 #guard (send atLimit #[.paste ""]).app == atLimit.app
 
+-- A validation label shares the bar's width. Navigation and copy leave
+-- its geometry intact, including a stale span after a refused replacement.
+def invalidBar := send bar #[.insertText "123x", .key .enter {}]
+#guard [invalidBar, oneTooMany, send bar #[.paste "1\n2"],
+    send bar #[.insertText "7" (some (2,3))]].all fun rejected =>
+  let ref := editor rejected.app
+  let moved := send rejected #[.key .finish {}, .key .left {shift := true}, .selectAll, .copy]
+  let retry := send moved #[.insertText "8"]
+  rejected.app.notice != .ready && moved.app.notice == rejected.app.notice &&
+    rect moved ref == rect rejected ref && moved.app.field.text == rejected.app.field.text &&
+    (send moved #[.key .escape {}]).app.notice == .ready &&
+    retry.app.notice == .ready && retry.app.field.textString == "8" &&
+    (send retry #[.key .enter {}]).app.book.current.get ⟨0,0⟩ == some 8
+
+-- An accepted composition can have the same text as before. It must
+-- still supersede the old tooLong result during explicit replacement.
+#guard
+  let retry := send oneTooMany #[.setMarked "4" 1 0 (some (0,1))]
+  retry.app.notice == .ready && retry.app.field.text == oneTooMany.app.field.text &&
+    retry.app.field.marked == some (0,1)
+
 -- An out-of-budget legacy v1 integer survives a rejected export and Cut.
 def huge : Worksheet := { cells := .ofFn fun r => .ofFn fun c =>
   if r.val == 0 && c.val == 0 then some (10 ^ 1025) else none }

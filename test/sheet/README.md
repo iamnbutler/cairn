@@ -24,7 +24,10 @@ make -C test/sheet check    # all worksheet checks, including capture and fuzzin
   and field history. Arrows now move in the text. Esc cancels. Click another
   cell to commit before selecting it. Return accepts a change and moves down,
   Shift-Return moves up. With unchanged text, Return exits editing without a
-  write. Invalid numbers stay editable and block that navigation.
+  write. Invalid numbers stay editable and block that navigation. A validation
+  message stays in place while moving the caret, selecting text or copying.
+  Correct the entry or cancel to dismiss it. If macOS maps Control-Return
+  to `insertLineBreak:`, it has the same effect as Shift-Return.
 - Tab and Shift-Tab move in reading order. With the inspector open, Tab at H16
   or Shift-Tab at A1 reaches Gridlines. Space toggles the focused checkbox.
   From Gridlines, Shift-Tab reaches Freeze row 1 and Tab returns to the grid.
@@ -304,9 +307,13 @@ points in ordinary and wide cells and both forms of the bar. A one-point
 move must still hit the same pre-press boundary. A longer drag must select
 the intervening digits in either direction. The replay checks insertion and
 field Undo with and without frames between mouse events, including after
-panning. At both scales the replay checks the header and freeze rules against
-the actual visible cells at both horizontal scroll limits. The divider hit
-area extends five points beyond H. The rules stop at the last cell.
+panning. At minimum size the same checks run in both forms of the bar after
+an invalid Return, an oversized paste and a multiline paste. They compare
+the pre-press character indices with the selection during the press and on
+release, then check correction, commit and Undo. At both scales the replay
+checks the header and freeze rules against the actual visible cells at
+both horizontal scroll limits. The divider hit area extends five points
+beyond H. The rules stop at the last cell.
 
 The grid replay deliberately sends an oversized replacement mark (342 copies
 of 界) through `NSTextInputClient` in addition to rejecting a paste during
