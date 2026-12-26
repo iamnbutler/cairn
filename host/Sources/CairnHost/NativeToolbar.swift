@@ -172,13 +172,21 @@ private final class CommandButton: NSButton {
         title = image == nil ? next.label : ""
         item.label = next.label
         item.paletteLabel = next.label
-        item.toolTip = next.label
+        var hint = next.label
+        if let shortcut = next.shortcut, case .char(let key) = shortcut.key {
+            let mods = shortcut.mods
+            let symbols = (mods.control ? "⌃" : "") + (mods.option ? "⌥" : "")
+                + (mods.shift ? "⇧" : "") + (mods.command ? "⌘" : "")
+            hint += " (" + symbols + String(key).uppercased() + ")"
+        }
+        item.toolTip = hint
+        toolTip = hint
         setAccessibilityLabel(next.label)
         setAccessibilityIdentifier(next.control?.label)
         setAccessibilityRole(next.checked == nil ? .button : .checkBox)
         setAccessibilityValue(next.checked.map { NSNumber(value: $0) })
         state = next.checked == true ? .on : .off
-        contentTintColor = next.checked == true ? .controlAccentColor : nil
+        contentTintColor = next.checked == true ? .controlAccentColor : .labelColor
         item.isEnabled = next.enabled
         item.isHidden = false
         // The main menu alone owns key equivalents. Give the overflow menu

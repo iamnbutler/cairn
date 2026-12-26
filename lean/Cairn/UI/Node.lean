@@ -272,6 +272,9 @@ deriving Repr, BEq, Inhabited
 structure TextStyle where
   font : Font := {}
   color : Color := ⟨0, 0, 0, 255⟩
+  /-- Speak a full static label even when the drawn line is abbreviated or
+  depends on adjacent visual context. This never creates a control. -/
+  accessibilityValue : String := ""
 deriving Repr, BEq, Inhabited
 
 /-- A paint-only override on a half-open scalar range of one shaped line. -/
@@ -291,6 +294,8 @@ structure FieldView where
   /-- IME composition in progress, as a range of `text`. -/
   marked : Option (Nat × Nat) := none
   placeholder : String := ""
+  /-- Defaults to half the alpha of the text color. -/
+  placeholderColor : Option Color := none
   focused : Bool := false
   /-- A secure field (a password): `text` is one bullet per scalar of what was typed
   (`Cairn.Text.SecureField.view`), so it is drawn, measured and dumped as bullets; the frame
@@ -300,6 +305,9 @@ structure FieldView where
   /-- A passive mirror can omit the caret and selection highlight. Layout,
   accessibility, focus and text input still use the actual field state. -/
   paintSelection : Bool := true
+  /-- Confine paint to the inset text viewport. Scrolled glyphs then
+  cannot cross a field border. Hit testing still uses the entire field. -/
+  clipToPadding : Bool := false
   /-- Preferred leftward text offset in points, e.g. the scroll at a field
   press. Layout keeps the caret visible and stops at the end of the text. -/
   preferredScroll : Int := 0

@@ -258,6 +258,17 @@ application to decide its initial observation and publish the matching
 accepted lease, and the local adapter to supply the corresponding URL.
 It assumes one coordinator per application, a common linked module and
 one ordinary window per session. Each image budget belongs to that window.
+For an app with a dark frame export, the view samples AppKit's effective
+appearance per window on Main. An appearance change requests a refresh at
+the current scale. The engine chooses one export under that window's sampled
+setting. Both exports must have identical ownership, document effects,
+interaction and layout. An optional bundled template supplies trusted
+workbook bytes to a fresh unbound session through the recovered-input route.
+The host supplies no file lease or recent URL. The application must validate
+the bytes. Offscreen checks use native caches with separately rendered
+content, synthetic window notifications and injected panel replies. These
+checks cannot establish system activation, Finder or live panel behavior.
+
 The document adapter trusts native URL selection, the shared local file
 registry and per-session FIFO delivery of opaque lease generations. The
 host exposes a rejected opening reason only after successful release of

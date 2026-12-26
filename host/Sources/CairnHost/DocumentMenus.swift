@@ -11,6 +11,7 @@ import CairnFrame
     private var epoch = 0
     private var bar: MenuBarHost?
     private var recent = NSMenuItem()
+    private var templateItem = NSMenuItem()
     private var closeItem = NSMenuItem()
     private weak var closeOwner: DocumentWindow?
     private var emptyFile: NSMenuItem?
@@ -54,6 +55,7 @@ import CairnFrame
         epoch += 1
         if let emptyFile { main.removeItem(emptyFile) }
         emptyFile = nil
+        templateItem.menu?.removeItem(templateItem)
         recent.menu?.removeItem(recent)
         closeItem.menu?.removeItem(closeItem)
         closeOwner = nil
@@ -80,6 +82,7 @@ import CairnFrame
             main.documentBar = target
         }
         guard bar?.records != surface.status.menu || closeOwner !== document else { return }
+        templateItem.menu?.removeItem(templateItem)
         recent.menu?.removeItem(recent)
         closeItem.menu?.removeItem(closeItem)
         bar?.update(surface.status.menu)
@@ -98,9 +101,17 @@ import CairnFrame
     }
 
     func installRecent() {
+        templateItem.menu?.removeItem(templateItem)
         recent.menu?.removeItem(recent)
         guard let file = main.items.first(where: { $0.submenu?.title == "File" })?.submenu,
-              let urls = coordinator?.presentation.recentURLs, !urls.isEmpty else { return }
+              let coordinator else { return }
+        if let template = coordinator.config.template {
+            templateItem = NSMenuItem(title: template.title, action: #selector(newFromTemplate), keyEquivalent: "")
+            templateItem.target = self
+            file.insertItem(templateItem, at: min(1, file.numberOfItems))
+        }
+        let urls = coordinator.presentation.recentURLs
+        guard !urls.isEmpty else { return }
         let menu = NSMenu(title: "Open Recent")
         let names = Dictionary(grouping: urls, by: \.lastPathComponent)
         for url in urls {
@@ -111,7 +122,14 @@ import CairnFrame
         }
         recent = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
         recent.submenu = menu
-        file.insertItem(recent, at: min(2, file.numberOfItems))
+        file.insertItem(recent, at: min(templateItem.menu == nil ? 2 : 3, file.numberOfItems))
+    }
+
+    @objc private func newFromTemplate(_ sender: NSMenuItem) {
+        guard sender === templateItem, sender.menu != nil, let coordinator,
+              let template = coordinator.config.template else { return }
+        // Import an independent, unbound copy. Only the linked app decodes it.
+        coordinator.recover("", bytes: template.bytes)
     }
 
     @objc private func reopen(_ sender: NSMenuItem) {

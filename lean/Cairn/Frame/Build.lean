@@ -12,7 +12,7 @@ order, the accessibility tree, and the focused field's text-input state.
   rect when it clips (`Style.clips`: `clip`, or a scroll box). A scroll box paints only the
   children whose visible part (`rect ∩ clip`) is non-empty; the rest are scrolled out of view. Text paints one `text` at its baseline origin. A field paints its
   background and border, then, clipped to its rect, its selection rects, its text (or its
-  placeholder at half alpha when the text is empty), and a caret for a collapsed selection
+  placeholder at half alpha by default when empty), and a caret for a collapsed selection
   in the focused field of an active window. Other fields show selections in muted grey.
   Deactivating a window leaves logical focus, accessibility and text input intact.
 * **Accessibility.** One `AxNode` per control (boxes with a control, fields) and per text, in
@@ -132,7 +132,7 @@ def fieldDraws (focus : Option ControlRef) (ts : TextStyle) (c : Control) (v : F
     (origin : Point) (caret : Rect) (sel : List Rect) : List Draw :=
   (if v.paintSelection then sel else []).map (fun s => .rect s (some (if focus == some c.ref then selectionColor else inactiveSelectionColor)) 0 none) ++
     (if v.text.isEmpty then
-      (if v.placeholder.isEmpty then [] else [.text origin ts.font (halfAlpha ts.color) v.placeholder])
+      (if v.placeholder.isEmpty then [] else [.text origin ts.font (v.placeholderColor.getD (halfAlpha ts.color)) v.placeholder])
     else (if v.secure then [] else v.colors.map fun span =>
       Draw.textColor span.start span.stop span.color) ++ [.text origin ts.font ts.color v.text]) ++
     (if v.paintSelection && focus == some c.ref && v.anchor == v.caret then [.rect caret (some ts.color) 0 none] else [])
@@ -146,7 +146,8 @@ def paint (focus : Option ControlRef) : Laid → List Draw
        else paintAll focus false kids)
   | .text r _ baseline ts content => [.text ⟨r.x, baseline⟩ ts.font ts.color content]
   | .field r _ s ts c v origin caret sel =>
-    boxDraws r s ++ .pushClip r :: (fieldDraws focus ts c v origin caret sel ++ [.popClip])
+    boxDraws r s ++ .pushClip (if v.clipToPadding then r.inset s.padding else r) ::
+      (fieldDraws focus ts c v origin caret sel ++ [.popClip])
 
 /-- Draw commands for a box's children, back to front. In a scroll box (`scrolled`), a child
 whose visible part is empty paints nothing. -/
@@ -179,8 +180,9 @@ def axOf (focus : Option ControlRef) (parent : Option Nat) (acc : Array AxNode) 
     if s.scroll.isSome then
       axAll focus (some acc.size) (acc.push (scrollNode parent (r.inter clip))) kids
     else axAll focus parent acc kids
-  | .text r clip _ _ content =>
-    acc.push { control := none, role := .text, rect := r.inter clip, label := content, parent }
+  | .text r clip _ style content =>
+    acc.push { control := none, role := .text, rect := r.inter clip,
+               label := content, value := style.accessibilityValue, parent }
   | .field r clip s _ c v .. =>
     let value := if v.secure then "" else v.text
     acc.push { controlNode focus parent (r.inter clip) c with

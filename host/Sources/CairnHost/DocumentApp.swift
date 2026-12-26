@@ -14,11 +14,15 @@ import UniformTypeIdentifiers
         let untitled: String
         let recovery: DocumentRecovery?
         let savePanelMessage: String?
+        let darkFrame: (@Sendable (OpaquePointer) -> OpaquePointer)?
+        let template: (title: String, bytes: [UInt8])?
 
         public init(title: String, size: Size, app: LeanApp, limits: DocumentLimits,
                     toolbar: NativeToolbar? = nil, contentType: UTType? = nil,
                     untitled: String = "Untitled", savePanelMessage: String? = nil,
-                    recovery: DocumentRecovery? = nil) {
+                    recovery: DocumentRecovery? = nil,
+                    darkFrame: (@Sendable (OpaquePointer) -> OpaquePointer)? = nil,
+                    template: (title: String, bytes: [UInt8])? = nil) {
             self.title = title
             self.size = size
             self.app = app
@@ -28,7 +32,14 @@ import UniformTypeIdentifiers
             self.untitled = untitled
             self.recovery = recovery
             self.savePanelMessage = savePanelMessage
+            self.darkFrame = darkFrame
+            self.template = template
         }
+    }
+
+    /// Configure the same native panels without presenting them.
+    @_spi(Testing) public static func panel(_ config: Config, suggestion: String?) -> NSSavePanel {
+        DocumentPanels(config.contentType, savePanelMessage: config.savePanelMessage).panel(suggestion)
     }
 
     public static func main(_ config: Config) -> Never {

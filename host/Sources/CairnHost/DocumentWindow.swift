@@ -1,6 +1,7 @@
 import AppKit
 import CairnFrame
 import CairnRender
+import Synchronization
 
 @_spi(Testing) @MainActor public final class DocumentWindow {
     public let id: UInt64
@@ -50,11 +51,31 @@ import CairnRender
         // Use a terminal reply even in offscreen mode.
         world.handlers = Self.handlers(world.handlers, offscreen: app.offscreen)
         let scale = HostView.percent(NSScreen.main?.backingScaleFactor ?? 2)
+        // Sample appearance on Main. Only the owning Lean thread consumes
+        // the session, with exactly one frame export per publication.
+        let dark = Mutex(NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        var program = config.app
+        if let darkFrame = config.darkFrame {
+            let lightFrame = program.frame
+            program.frame = { state in
+                let night = dark.withLock { $0 }
+                return night ? darkFrame(state) : lightFrame(state)
+            }
+        }
         let engine = Engine(size: config.size, scalePercent: scale, world: world,
-                            app: writer?.wrapping(config.app) ?? config.app,
+                            app: writer?.wrapping(program) ?? program,
                             id: id, limits: config.limits, seed: seed)
         view = HostView(engine: engine, renderer: MetalRenderer(images: images),
                         size: WindowSizer.clamp(config.size))
+        if config.darkFrame != nil {
+            view.onAppearance = { night in
+                dark.withLock { current in
+                    let changed = current != night
+                    current = night
+                    return changed
+                }
+            }
+        }
         surfaces = SurfaceHost(engine: engine, mode: app.offscreen ? .detached : .live) {
             MetalRenderer(images: images, clearColor: Color(r: 0, g: 0, b: 0, a: 0))
         }

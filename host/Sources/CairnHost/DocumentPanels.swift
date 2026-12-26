@@ -28,8 +28,7 @@ import UniformTypeIdentifiers
     var recentURLs: [URL] { NSDocumentController.shared.recentDocumentURLs }
     func noteRecent(_ url: URL) { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
 
-    func pick(in window: NSWindow?, suggestion: String?,
-              reply: @escaping @MainActor (URL?) -> Void) -> () -> Void {
+    func panel(_ suggestion: String?) -> NSSavePanel {
         let panel: NSSavePanel
         if let suggestion {
             panel = NSSavePanel()
@@ -42,6 +41,12 @@ import UniformTypeIdentifiers
             panel = open
         }
         if let type { panel.allowedContentTypes = [type] }
+        return panel
+    }
+
+    func pick(in window: NSWindow?, suggestion: String?,
+              reply: @escaping @MainActor (URL?) -> Void) -> () -> Void {
+        let panel = panel(suggestion)
         let finish: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             reply(response == .OK ? panel.url : nil)
         }

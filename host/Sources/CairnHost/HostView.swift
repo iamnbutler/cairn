@@ -105,6 +105,18 @@ public final class HostView: NSView {
         }
     }
 
+    var onAppearance: ((Bool) -> Bool)?
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        guard let window, !isShutDown, let onAppearance else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if onAppearance(dark) {
+            // Refresh at the current scale even when only appearance changed.
+            send([.scale(percent: Self.percent(window.backingScaleFactor))])
+        }
+    }
+
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateViewport(seq: send([.scale(percent: Self.percent(window?.backingScaleFactor ?? 2))]))
