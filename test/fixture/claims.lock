@@ -11,8 +11,8 @@
 9	move	active	cc3607b9d82df888	Type a passcode
 10	move	active	5d6a5b5a913e63d4	Select a row
 11	invariant	retired	2bbc00437e7c3207	Rows are the column, moved up by the offset
-12	invariant	active	791916a4ee067d63	Rows stay apart, and what shows is inside the box
-13	invariant	active	a3af9e44627320c6	Controls are pressed where they show
+12	invariant	active	b366ebe7cc9b6406	Rows stay apart, and what shows is inside the box
+13	invariant	active	677c191bb8f068a2	Controls are pressed where they show
 14	place	active	-	The rows
 15	invariant	retired	8f8c17ca61c7dd4d	Rows are the column, moved up by the runtime's offset
 16	move	active	049eea3d8143f42a	Reach the end of the rows
@@ -40,4 +40,4 @@
 45	move	active	27a9d64e36802efc	Badge the Dock tile
 46	move	active	d79a646c6eda849e	Clear the badge
 47	move	active	8c83216dc291c9c1	Announce
-48	invariant	active	0f833e0134ea7b8b	Rows are one under the other from the offset while shown
+48	invariant	active	1295b198aecc8290	Rows are one under the other from the offset while shown
