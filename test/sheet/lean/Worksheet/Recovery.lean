@@ -53,11 +53,18 @@ theorem clear_iff (old live changed : Bool) :
     decideAction old live changed = .clear ↔ old = true ∧ live = false := by
   cases old <;> cases live <;> cases changed <;> decide
 
+theorem store_iff (old live changed : Bool) :
+    decideAction old live changed = .store ↔ live = true ∧ (old = false ∨ changed = true) := by
+  cases old <;> cases live <;> cases changed <;> decide
+
+-- One input batch can visit a second page, change its selection and return.
+def selections (s : Model) := s.book.current.sheets.map (·.selection)
+
 def action (s t : Model) : Action :=
   decideAction (needed s) (needed t)
     (s.doc.revision != t.doc.revision || s.doc.saved != t.doc.saved ||
      s.files.name != t.files.name || s.files.binding.isSome != t.files.binding.isSome ||
-     s.page.id != t.page.id || s.page.selection != t.page.selection ||
+     s.page.id != t.page.id || selections s != selections t ||
      object s != object t || entry s != entry t)
 
 theorem no_clear_draft (s t : Model) (h : t.editing) : action s t ≠ .clear := by
@@ -104,11 +111,6 @@ def packet (i : Item) (file : ByteArray) : ByteArray :=
 def make (s : Model) (generation : Nat) : Item :=
   ⟨generation, s.files.binding.isSome, s.files.name, object s, entry s, s.book.current⟩
 
-def encode (i : Item) : Except Workbook.Error ByteArray := do
-  let bytes := packet i (← Workbook.encode i.book)
-  if bytes.size > limit || i.generation ≥ 2^64 then throw .tooLarge
-  return bytes
-
 def pos : Dec Pos := do
   match position (← Dec.u32) with
   | some p => return p
@@ -131,22 +133,24 @@ def draft : Dec Entry := do
   let completion ← Document.Read.opt Dec.u32
   return ⟨page, role, ← Dec.str, a, c, picked, completion⟩
 
-def validContext (d : Entry) : Bool :=
+def validContext (b : Workbook.Book) (d : Entry) : Bool :=
   if d.picked.isNone && d.completion.isNone then true else
   let f := { Text.Field.ofString d.text "" with anchor := d.anchor, caret := d.caret }
-  let t := { initial with field := f, editing := true, inField := true, pointing := d.picked }
+  let t : Model := { book := { current := b }, doc := DocumentSave.loaded "" b,
+                     field := f, editing := true, inField := true, pointing := d.picked }
   let t := { t with barContext := some (contextFor t (editor t)) }
   isFormula t && (match d.target with | .table _ | .sheet => false | _ => true) &&
     (d.picked.isNone || (pickedStart? t).isSome) &&
     d.completion.all (fun i => i < (candidates t).length)
 
-def validEntry (p : Workbook.Page) (d : Entry) : Bool :=
-  let n := d.text.length
-  validContext d && d.sheet == p.id && d.anchor ≤ n && d.caret ≤ n && Workbook.singleLine d.text &&
+def validEntry (b : Workbook.Book) (d : Entry) : Bool :=
+  let p := b.active
+  d.sheet == p.id && d.text.utf8ByteSize ≤ max Workbook.maxSourceBytes Workbook.maxNameBytes &&
     d.text.utf8ByteSize ≤ (match d.target with
       | .sheet | .table _ => Workbook.maxNameBytes
       | _ => if (Workbook.Cell.mk d.text {} false).isLabel then Workbook.maxLabelBytes else Workbook.maxSourceBytes) &&
-    match d.target with
+    d.anchor ≤ d.text.length && d.caret ≤ d.text.length && Workbook.singleLine d.text &&
+    validContext b d && match d.target with
     | .cell q _ => q == p.selection.origin
     | .proposal q sel =>
       p.selection == ⟨q,q⟩ && (p.get q).source.isEmpty && !sel.contains q
@@ -155,6 +159,18 @@ def validEntry (p : Workbook.Page) (d : Entry) : Bool :=
       | .table _ => true
       | _ => false
 
+def validItem (i : Item) :=
+  0 < i.generation && i.generation < 2^64 && i.name.utf8ByteSize ≤ nameLimit &&
+    i.panel ≤ i.book.active.objects.length && i.draft.all (validEntry i.book)
+
+/-- Check both directions. A bad projection must leave the last readable
+copy in place, even when the committed workbook itself is valid. -/
+def encode (i : Item) : Except Workbook.Error ByteArray := do
+  if !validItem i then throw .corrupt
+  let bytes := packet i (← Workbook.encode i.book)
+  if bytes.size > limit then throw .tooLarge
+  return bytes
+
 def body : Dec Item := do
   let generation ← Dec.u64
   let bound ← Dec.bool
@@ -162,9 +178,8 @@ def body : Dec Item := do
   let panel ← Dec.u32
   let edit ← Document.Read.opt draft
   let .ok b := Workbook.decode (← Dec.bytes) | Dec.fail
-  if generation == 0 || name.utf8ByteSize > nameLimit || panel > b.active.objects.length ||
-      !edit.all (validEntry b.active) then Dec.fail
-  else return ⟨generation,bound,name,panel,edit,b⟩
+  let i : Item := ⟨generation,bound,name,panel,edit,b⟩
+  if validItem i then return i else Dec.fail
 
 def decode (bytes : ByteArray) : Option Item := do
   guard (bytes.size ≤ limit)

@@ -40,6 +40,9 @@ capture: build
 
 native: build
 	mkdir -p build
+	python3 recovery.py >build/recovery.log || { cat build/recovery.log; exit 1; }
+	cat build/recovery.log
+	@grep -qx "worksheet recovery PASS" build/recovery.log
 	.build/debug/Sheet --document-check >build/document.log || { cat build/document.log; exit 1; }
 	cat build/document.log
 	@grep -qx "worksheet documents PASS" build/document.log

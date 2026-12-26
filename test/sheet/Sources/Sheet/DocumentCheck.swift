@@ -5,7 +5,7 @@ import CairnRender
 
 /// Real linked windows, file service and AppKit command routes. Only the
 /// picker, question and recent-items store are replaced.
-@MainActor private final class Choices: DocumentPresentation {
+@MainActor final class Choices: DocumentPresentation {
     var recentURLs: [URL] = []
     var failures: [DocumentFailure] = []
     var picks: [ObjectIdentifier: (String?, (URL?) -> Void)] = [:]
@@ -29,7 +29,7 @@ import CairnRender
     }
 }
 
-@MainActor private func pump(_ message: String, line: Int = #line, until ready: () -> Bool) throws {
+@MainActor func pump(_ message: String, line: Int = #line, until ready: () -> Bool) throws {
     let deadline = Date().addingTimeInterval(12)
     while !ready() {
         if Date() > deadline { throw SaveCheck.Failure("line \(line) timeout · \(message)") }
@@ -37,7 +37,7 @@ import CairnRender
     }
 }
 
-@MainActor private extension DocumentWindow {
+@MainActor extension DocumentWindow {
     var key: ObjectIdentifier { ObjectIdentifier(window!) }
     var shown: Frame { view.shown!.frame }
     var text: String? { shown.textInput?.text }

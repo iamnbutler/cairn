@@ -14,6 +14,10 @@ let app = LeanApp(
     codec: FrameV1Codec())
 
 let size = Size(w: 944, h: 728)
+if CommandLine.arguments.contains("--recovery-check") ||
+    CommandLine.arguments.first?.hasSuffix("/RecoveryChild") == true {
+    exit(RecoveryCheck.run(app, size))
+}
 if let code = MapCapture.main(CommandLine.arguments, size: size, core: { ReplayCore(app) }) {
     exit(code)
 }
@@ -43,17 +47,17 @@ func worksheetToolbar() -> NativeToolbar {
 }
 
 func workbookLimits() -> DocumentLimits {
-    DocumentLimits(file: worksheet_file_limit(0), recovery: worksheet_file_limit(0))
+    DocumentLimits(file: worksheet_file_limit(0), recovery: worksheet_recovery_limit(0))
 }
 
 @MainActor
-func worksheet(_ app: LeanApp, _ size: Size) -> CairnDocumentApp.Config {
+func worksheet(_ app: LeanApp, _ size: Size, recovery: DocumentRecovery? = nil) -> CairnDocumentApp.Config {
     // A command-line build has no exported type declaration. Resolve the
     // extension dynamically there. A packaged app declares our own type.
     let type = UTType("com.iamnbutler.worksheet.sheet") ?? UTType(filenameExtension: "sheet", conformingTo: .data)
     return .init(title: "Worksheet", size: size, app: app, limits: workbookLimits(),
                  toolbar: worksheetToolbar(), contentType: type,
-                 savePanelMessage: "Choose a new filename. Worksheet won’t replace an existing file.")
+                 savePanelMessage: "Choose a new filename. Worksheet won’t replace an existing file.", recovery: recovery)
 }
 
 if CommandLine.arguments.contains("--document-check") {
@@ -76,4 +80,4 @@ if let option = unsupportedOption(CommandLine.arguments) {
     FileHandle.standardError.write(Data("Unknown Worksheet option \(option)\n".utf8))
     exit(64)
 }
-CairnDocumentApp.main(worksheet(app, size))
+CairnDocumentApp.main(worksheet(app, size, recovery: WorksheetRecovery.live()))

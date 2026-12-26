@@ -2007,5 +2007,15 @@ enum ToolbarCheck {
         try save(NSBitmapImageRep(cgImage: strip), "titlebar")
         context.cgContext.draw(image.cgImage(), in: window.contentLayoutRect)
         try save(bitmap, "combined")
+        if name.hasPrefix("document-recovery-") {
+            guard let single = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(root.bounds.width),
+                pixelsHigh: Int(root.bounds.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                let graphics = NSGraphicsContext(bitmapImageRep: single) else { throw SaveCheck.Failure("1x cache") }
+            root.cacheDisplay(in: root.bounds, to: single)
+            let content = try Renderer().image(frame, scale: 1)
+            graphics.cgContext.draw(content.cgImage(), in: window.contentLayoutRect)
+            try save(single, "combined-1x")
+        }
     }
 }

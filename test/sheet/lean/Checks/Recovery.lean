@@ -1,4 +1,5 @@
 import Checks.Document
+import Checks.Workbook
 namespace Sheet.Desktop.Tests.Documents
 open Cairn Cairn.Document
 
@@ -34,7 +35,9 @@ def nameDraft := run bound [.input (.menuSelect 9 ⟨33,0⟩), .input .selectAll
 
 def malformed (d : Recovery.Entry) :=
   let bad := { item minus with draft := some d }
-  ((Recovery.encode bad).toOption.bind Recovery.decode).isNone
+  let file := (Workbook.encode bad.book).toOption.getD .empty
+  (Recovery.encode bad).toOption.isNone &&
+    (Recovery.decode (Recovery.packet bad file)).isNone
 
 #guard let edit := Recovery.Entry.mk 1 (.cell ⟨0,0⟩ true) "🪨" 1 1 none none
   [{ edit with sheet := 2 }, { edit with caret := 2 }, { edit with anchor := 2 },
@@ -48,8 +51,21 @@ def malformed (d : Recovery.Entry) :=
     (Recovery.decode x).isNone
 
 def v1 : ByteArray := ⟨(([1,0,0,0,0,2,1] : List UInt8) ++ List.replicate 126 0).toArray⟩
-#guard let b := Recovery.packet (item source) v1
-  (Recovery.decode b).any fun i => (Workbook.decode v1).toOption == some i.book
+open Workbook.Tests in
+#guard [v1, normalized, (frame third).set! 0 3].all fun bytes =>
+  let packet := Recovery.packet (item source) bytes
+  (Recovery.decode packet).any fun i => (Workbook.decode bytes).toOption == some i.book
+
+#guard let i := item minus
+  (Recovery.decode (Recovery.packet i (v1.set! 0 5))).isNone &&
+    ((Recovery.encode { i with panel := 1 }).toOption.bind Recovery.decode).isNone &&
+    ((Recovery.encode { i with generation := 0 }).toOption.bind Recovery.decode).isNone
+
+-- No request or clipboard state is part of recovery. Two equal drafts with
+-- different generations have distinct bytes even with the same selection.
+#guard let s := run minus [.input .copy, .input (.pointerHover ⟨44,33⟩)]
+  checkpoint s == checkpoint minus && checkpoint asking == checkpoint (run freshWindow [paste "1"]) &&
+    (Recovery.encode (Recovery.make (model minus) 18)).toOption != some (checkpoint minus)
 
 #guard let a := quitting bound (.input (.insertText "17")) 2
   let b := run a [veto,cancel,paste "42"]
@@ -75,6 +91,11 @@ def pickedCell := click (run (click (run freshWindow [paste "3\t4\t99"]) (cellRe
   malformed { sheet := 1, target := .cell ⟨0,0⟩ false, text := "=", caret := 1, anchor := 1, completion := some 87 } &&
   malformed { sheet := 1, target := .cell ⟨0,0⟩ true, text := "=A1", caret := 3, anchor := 3,
               picked := some ⟨⟨0,1⟩,⟨0,1⟩⟩ }
+
+#guard let s := { model chooser with offerNames := false }
+  let bytes := (Recovery.encode (Recovery.make s 15)).toOption.getD .empty
+  let t := model (start (.recovered "" bytes))
+  (choices t).isEmpty && t.reuse.isSome && Recovery.action (model chooser) s == .store
 
 #guard let typed := run freshWindow [.input (.insertText "=A1")]
   (model (restored typed)).pointing.isNone &&

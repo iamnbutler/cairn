@@ -174,8 +174,11 @@ final class RecoveryStartup: Sendable {
             var invalid = false
             for id in directory.candidates {
                 do {
-                    let slot = try RecoverySlot(directory, existing: id)
-                    let (bytes, date) = try slot.read()
+                    guard let slot = try? RecoverySlot(directory, existing: id),
+                          let (bytes, date) = try? slot.read() else {
+                        invalid = true
+                        continue
+                    }
                     let description = LeanRuntime.withBytes(config.inspect(LeanRuntime.bytes(bytes))) {
                         String(bytes: $0, encoding: .utf8)
                     }

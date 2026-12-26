@@ -325,9 +325,84 @@ recents. A cancelled panel leaves the current workbook and draft intact.
   Close or Quit when the operation finishes. It never closes automatically.
   A provisional discard during Quit changes no data. The windows stay open
   if any participant cancels. A published save can still complete.
-  No automatic discard, crash recovery or continuous file monitoring is
-  provided. Future recovery storage must wait for a committed close or a
-  matching acknowledgement of the same content before retiring a draft.
+  There is no continuous file monitoring.
+
+### Recovering edits after an interruption
+
+On the next launch Worksheet offers each readable private copy separately.
+Check the document, sheet, editor, local modification time and short copy
+identifier. A copy may predate your saved file. No original is opened to
+make this comparison.
+
+- **Restore** (Return) opens **Untitled — Recovered**. It has no file binding
+  or pending write. Check the contents, finish editing, then save under a new
+  name. Compare with the original before making any further changes.
+- **Keep for Later** (Escape) leaves the copy for another launch.
+- **Discard…** (⌘Delete) asks again. Escape keeps the copy. Confirm with
+  ⇧⌘Delete to remove only that item. This cannot be undone.
+
+Each window checkpoints its workbook and live entry independently. On
+restore, even a draft-only copy is an unsaved document. Escape cancels
+the entry and keeps the workbook. Marked text returns as plain editable
+text with the scalar selection. AppKit composition, undo history, pan,
+hover, drag, clipboard and outstanding panels or requests do not return.
+A proposed formula retains its empty destination, source selection and
+completion context. A validated range pick can still be retargeted. An
+identical manually typed reference remains ordinary text. Renames return
+to the sheet or specific table being edited.
+
+**Save regularly.** A checkpoint can lag behind typed input. The previous
+copy is all that may survive a crash during processing or replacement.
+If the titlebar says **Recovery unavailable**, edits still work. Save to
+a file before closing. An unavailable store, unreadable copies and failed
+cleanup are reported separately. An older item may reappear after an
+unconfirmed write, deletion failure or interrupted close.
+
+The store is local plaintext under
+`~/Library/Application Support/com.iamnbutler.worksheet.recovery/`.
+Files contain the complete workbook, display name and uncommitted text,
+including sensitive entries. Keep this folder private. Copies can remain
+until you restore and save, close with Don’t Save, or explicitly discard.
+Unrecognized, malformed and newer versions are left in place. Backups and
+filesystem snapshots can keep older versions. This feature provides no
+encryption, secure erasure, cross-device handoff or power-loss guarantee.
+
+#### What a checkpoint covers
+
+[Lean policy and codec](lean/Worksheet/Recovery.lean) and
+[checks](lean/Checks/Recovery.lean) cover the boundary. A fresh window,
+accepted open and ordinary clean navigation create no item. After each
+input batch the owner compares committed revision, acknowledgement,
+binding status, name, active sheet, directed page selections, visible object
+and typed entry. It writes only for a changed unsaved projection, including
+a single `-` with unchanged file bytes. A restored first frame leaves the
+old copy alone. A transition to clean clears the slot. A receipt for an
+earlier revision cannot clear a live draft. The [file client](lean/Worksheet/Document.lean)
+also distinguishes a projected close save from a later edit at the same
+revision number. A committed save can clean one window even when another
+vetoes Quit. A discard vote alone never clears a copy.
+
+Private WSR1 records contain a four-byte magic and version, Adler-32,
+writer-local serial, binding flag and display hint, selected object, optional
+entry and length-prefixed workbook. The largest permitted record is
+529,481 bytes. The fixed fields and length prefixes take at most 73 bytes,
+plus 4,096 bytes of display name, 1,024 bytes of draft and 524,288 bytes
+of workbook. The entry contains a sheet id, tagged target, source, scalar
+anchor and caret, optional picked range and optional completion index.
+The same validation runs before replacement and on read. The embedded
+workbook uses the existing v1–v4 decoder and v4 writer. A supported
+workbook alone remains valid for the embedding API. Startup requires the
+complete private envelope.
+
+[Host lifecycle and failure boundaries](../../docs/documents.md#private-recovery)
+describe what can race. [Cost sample](../../bench/sheet-recovery.md).
+`make -C test/sheet native` runs [recovery.py](recovery.py) against a fresh
+executable copy in a disposable private home. The parent requires both
+the checkpoint marker and exit 73 for simulated crashes, parses the actual
+files independently and reopens the same store in fresh processes. See
+`build/recovery.log` and `build/toolbar-check/*recovery*.png`. The offscreen
+checks inject panel and recovery choices and inspect native alert controls.
+They do not run a live modal dialog or drive VoiceOver.
 
 ### File type and limits
 
@@ -361,7 +436,7 @@ of workbook history. [Client](lean/Worksheet/Document.lean) checks the exact
 live key after document World admission. It records raw entry, editor identity,
 selection, proposal, mark and revision separately from the saved snapshot.
 A previewed draft cannot acknowledge a different edit at the same revision.
-The linked app exports [only the document profile](lean/Worksheet/Abi.lean).
+The [linked app](lean/Worksheet/Abi.lean) uses the document profile and separate recovery exports.
 The old path machine remains a pure regression fixture for the original proofs
 and deterministic walks. Claims ^29 and ^37 retain their retired statements.
 The twelve other changed statement fingerprints come from the appended model
