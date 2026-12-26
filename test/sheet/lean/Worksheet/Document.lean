@@ -153,13 +153,15 @@ theorem late_dirty (d : DocumentSave Workbook.Book) (rev : Nat) (old : rev < d.r
     (acknowledge d rev).saved = rev ∧ (acknowledge d rev).dirty = true := by
   simp only [acknowledge, dite_eq_left (Nat.le_of_lt old), DocumentSave.dirty, decide_eq_true old, and_self]
 
+def retainCurrent (s : Model) :=
+  if s.doc.dirty then s.doc else s.doc.edit s.book.current
+
 def saved (s : Model) (l : Lease) (job : Frozen) : Model :=
   let live := job.closing.any (valid s)
   let t := if live then submit s else s
   -- An obsolete close may have written a projection of a draft. No later
   -- revision, even one with the same number as that projection, inherits it.
-  let doc := if job.projected && !live then
-      if t.doc.dirty then t.doc else t.doc.edit t.book.current
+  let doc := if job.projected && !live then retainCurrent t
     else acknowledge t.doc job.revision
   let consent := if live then s.files.consent.map (fun c => { c with draft := t.draft }) else none
   { t with doc, verified := true, source := .stored job.bytes, fileNotice := .none
@@ -219,6 +221,11 @@ def failed (s : Model) (op : FileOp) (l : Lease) (e : Failure) : Model :=
     if (s.files.saving.bind (·.destination)).isSome then send (stopSave s (errorText e)) (.release l)
     else match e with
       | .io _ => stopSave { s with fileNotice := .writeFailed } ""
+      | .uncertain =>
+        -- Rename succeeded. The draft can still be cancelled, but the
+        -- previous workbook no longer has a confirmed copy at this path.
+        let doc := if s.files.saving.any (·.projected) then retainCurrent s else s.doc
+        stopSave { s with doc, verified := false } (errorText e)
       | _ => stopSave { s with verified := false } (errorText e)
 
 def reply (s : Model) (k : Document.Key) (o : Outcome) : Model :=

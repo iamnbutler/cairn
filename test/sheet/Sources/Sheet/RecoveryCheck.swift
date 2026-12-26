@@ -154,7 +154,18 @@ import Darwin
     }
 
     func hold(_ w: DocumentWindow) {
-        w.holdInstall = { [weak self] reply in self?.held = reply }
+        w.holdWrite = { [weak self] outcome, reply in
+            guard let self else { return }
+            switch (self.scenario, outcome) {
+            case ("io-before", .failed(.io(EACCES))), ("io-after", .failed(.io(EACCES))),
+                 ("uncertain-before", .failed(.uncertain)), ("uncertain-after", .failed(.uncertain)):
+                break
+            case (_, .advanced) where !self.scenario.hasPrefix("io-") && !self.scenario.hasPrefix("uncertain-"):
+                break
+            default: self.issues.append(.invalid)
+            }
+            self.held = reply
+        }
     }
 
     func exercise(_ app: LeanApp, _ size: Size) throws {
@@ -163,14 +174,15 @@ import Darwin
         host = DocumentCoordinator(offscreen: worksheet(app, size, recovery: recovery), presentation: choices)
         NSApp.delegate = host
         host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        if scenario == "restore-projection" || scenario == "restore-provisional" {
+        let expected = ["restore-projection": "42", "restore-provisional": "17", "restore-five": "5"]
+        if let value = expected[scenario] {
             _ = try window(2)
             let pair = Array(host.documents.values)
             for w in pair { try w.drain() }
             try check(offers.count == 2 && issues.isEmpty && pair.allSatisfy {
-                $0.window.representedURL == nil && $0.window.isDocumentEdited
-            } && pair.contains { $0.text == "29" } &&
-                pair.contains { $0.cell(1) == (scenario == "restore-projection" ? "42" : "17") }, "wrong pair")
+                $0.window.representedURL == nil && $0.window.isDocumentEdited &&
+                $0.frame?.binding == nil && $0.frame?.requests.isEmpty == true
+            } && pair.contains { $0.text == "29" } && pair.contains { $0.cell(1) == value }, "wrong pair")
             try quit(pair)
             return
         }
@@ -294,26 +306,44 @@ import Darwin
             try w.input(.menuSelect(place: 9, .init(claim: 33)), .selectAll, .insertText("Research"))
             try check(w.shown.textInput?.control.claim == 56, "sheet editor")
             try crash()
-        case "veto", "projection", "provisional": try veto(w)
+        case "veto", "projection", "provisional", "pending5", "late5",
+             "io-before", "io-after", "uncertain-before", "uncertain-after": try veto(w)
         case "cost": try measure(w)
         default: throw SaveCheck.Failure("unknown scenario")
         }
     }
 
     func veto(_ a: DocumentWindow) throws {
+        let projected = scenario != "veto" && scenario != "provisional"
+        let denied = scenario.hasPrefix("io-")
+        let target = denied ? home.appendingPathComponent("Source/Original.sheet") : original
+        let parent = target.deletingLastPathComponent().path
+        defer { if denied { chmod(parent, 0o700) } }
         try a.input(.paste("5"))
-        try save(a, original)
-        if scenario == "projection" { try a.input(.insertText("17")) }
+        try save(a, target)
+        if projected { try a.input(.insertText("17")) }
         else { try a.input(.paste("17")) }
         host.newDocument()
         let b = try window(2)
         try b.input(.insertText("29"))
         try check(try files().count == 2, "not independent")
-        if scenario == "projection" { hold(a) }
+        if projected { hold(a) }
+        if denied {
+            a.interleaveWrite = { step in
+                if step == .beforeRename { chmod(parent, 0o500) }
+            }
+        } else if scenario.hasPrefix("uncertain-") {
+            // Keep the installed bytes but change identity before confirmation.
+            a.interleaveWrite = { step in
+                if step == .afterRename { try? Data(contentsOf: target).write(to: target, options: .atomic) }
+            }
+        }
         host.quit()
         try answer(a, scenario == "provisional" ? .discard : .save)
-        if scenario == "projection" {
-            try pump("projected install") { self.held != nil }
+        if projected {
+            try pump("projected receipt") { self.held != nil }
+            if denied { try check(chmod(parent, 0o700) == 0, "restore test directory") }
+            try check(issues.isEmpty, "unexpected write outcome")
         } else {
             try pump("A accepts") { a.frame?.vote?.decision == .accept }
             try check(try files().count == (scenario == "veto" ? 1 : 2), "provisional cleanup")
@@ -321,13 +351,25 @@ import Darwin
         try answer(b, nil)
         try pump("B veto") { self.host.attempt == nil && b.settled }
         try check(!a.committed && !b.committed && b.text == "29", "lost veto")
-        if scenario == "projection" {
-            try advance(a, [escape, .paste("42")])
-            held!()
-        }
-        try a.drain()
-        if scenario == "projection" { try check(a.cell(1) == "42", "projection clobbered newer edit") }
-        try crash(scenario == "veto" ? 1 : 2)
+        if projected {
+            if scenario.hasSuffix("-before") {
+                held!()
+                try a.drain()
+                try check(a.text == "17", "failed receipt ended draft")
+                try a.input(escape)
+            } else {
+                try advance(a, scenario == "projection" ? [escape, .paste("42")] : [escape])
+                if scenario == "pending5" {
+                    try check(a.cell(1) == "5", "Escape lost original")
+                    try crash(2)
+                }
+                held!()
+                try a.drain()
+            }
+            try check(a.cell(1) == (scenario == "projection" ? "42" : "5") &&
+                      a.window.isDocumentEdited == !denied, "wrong local revision")
+        } else { try a.drain() }
+        try crash(scenario == "veto" || denied ? 1 : 2)
     }
 
     func restore(_ w: DocumentWindow) throws {

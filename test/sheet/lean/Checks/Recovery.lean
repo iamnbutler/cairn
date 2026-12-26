@@ -116,4 +116,42 @@ def wideDraft (rows : Nat) :=
   s.app.inCell && s.ui.focus == some (editor s.app) && s.ui.scrollOf xAxis == 0 &&
     (Runtime.find s.laid (editor s.app)).any (·.visible.nonempty)
 
+-- A has 5 on disk. Close projects 17. The private checkpoint must follow
+-- the visible 5 once the user cancels, even before the install is confirmed.
+def five := load (run freshWindow [paste "5"])
+def seventeen := run five [.input (.insertText "17")]
+def asking17 := run seventeen [.document (.close quit)]
+def writing17 := run asking17 [choose 2 quit]
+def confirmed17 := success 3 .write 2
+def failed17 (e : Failure) : Input := .document (.reply ⟨3,.file .write 2⟩ (.failed e))
+def beforeInstall := failed17 (.io 5)
+def ambiguous := failed17 .uncertain
+
+def hasFive (s : Session Model) :=
+  let t := model (restored s)
+  Recovery.needed (model s) && !t.editing && (t.page.get ⟨0,0⟩).source == "5" &&
+    t.files.binding.isNone && t.doc.dirty
+
+#guard [run writing17 [cancel], run writing17 [veto,cancel], run (run writing17 [veto]) [cancel]].all fun s =>
+  stepAction writing17 s == .store && hasFive s && (model s).files.saving.isSome &&
+    stepAction s (run s [beforeInstall]) == .clear && hasFive (run s [confirmed17]) &&
+    hasFive (run s [ambiguous])
+
+#guard [run writing17 [veto,ambiguous,cancel], run writing17 [ambiguous,cancel],
+    run (run writing17 [ambiguous]) [cancel],run writing17 [veto,cancel,ambiguous]].all fun s =>
+  hasFive s && !(model s).verified && saveAsEnabled (model s) && reopenEnabled (model s) &&
+    !saveEnabled (model s) && (model s).files.saving.isNone
+
+def discard17 := Input.document (.reply ⟨2,.confirm quit⟩ (.choice .discard))
+#guard [run seventeen [cancel], run asking17 [veto,cancel], run asking17 [discard17,veto,cancel],
+    run asking17 [choose 2 quit,veto,cancel], run writing17 [veto,beforeInstall,cancel],
+    run writing17 [veto,cancel,beforeInstall], run writing17 [confirmed17]].all fun s =>
+  stepAction seventeen s == .clear && !Recovery.needed (model s)
+
+#guard let t := run writing17 [veto,ambiguous,cancel]
+  let checking := run t [.input (.menuSelect 9 reopenRef)]
+  let mismatch := run checking [.document (.reply ⟨4,.file .recheck 2⟩ (.failed .changed))]
+  checking.requests == [⟨4,.recheck 2⟩] && hasFive mismatch && !saveEnabled (model mismatch) &&
+    saveAsEnabled (model mismatch) && !Recovery.needed (model (run five [.input (.menuSelect 9 reopenRef)]))
+
 end Sheet.Desktop.Tests.Documents

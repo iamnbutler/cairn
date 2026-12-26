@@ -116,19 +116,23 @@ def exercise(root, child):
     run(unavailable, "unavailable")
     run(root / "cost", "cost")
     for case in ("lost", "late", "repeat", "minus", "table", "tables", "book", "chart", "sheet",
-                 "proposal", "picked", "marked", "veto", "projection", "provisional"):
+                 "proposal", "picked", "marked", "veto", "projection", "provisional",
+                 "pending5", "late5", "uncertain-before", "uncertain-after", "io-before", "io-after"):
         home = root / case
+        denied = case.startswith("io-")
+        source = home / "Source" if denied else home
+        source.mkdir(parents=True)
         run(home, case, True)
         before = items(home)
-        original = home / "Original.sheet"
+        original = source / "Original.sheet"
         saved = original.read_bytes() if original.exists() else None
-        if case in ("projection", "provisional"):
-            require(a1(saved) == (b"17" if case == "projection" else b"5"), "A install")
+        if case in ("projection", "provisional", "pending5", "late5", "uncertain-before", "uncertain-after"):
+            require(a1(saved) == (b"5" if case == "provisional" else b"17"), "A install")
+            visible = {"projection": b"42", "provisional": b"17"}.get(case, b"5")
             pair = [checkpoint(data) for data in before.values()]
             require(len(pair) == 2 and any(d and d[0] == b"29" for _, d, *_ in pair) and
-                    any(not d and a1(b) == (b"42" if case == "projection" else b"17")
-                        for b, d, *_ in pair), "wrong recovery pair")
-            run(home, "restore-" + case)
+                    any(not d and a1(b) == visible for b, d, *_ in pair), "wrong recovery pair")
+            run(home, "restore-five" if visible == b"5" else "restore-" + case)
         else:
             require(len(before) == 1, "wrong surviving window")
             book, draft, panel, name, bound = checkpoint(next(iter(before.values())))
@@ -166,9 +170,10 @@ def exercise(root, child):
                 else:
                     require(recovered.read_bytes() == book, "workbook bytes differ")
             else:
-                if case == "veto":
-                    require(a1(saved) == b"17" and draft[0] == b"29" and not bound, "saved window resurrected")
-                run(home, "restore-" + case)
+                if case == "veto" or denied:
+                    require(a1(saved) == (b"5" if denied else b"17") and draft[0] == b"29" and not bound,
+                            "clean window resurrected")
+                run(home, "restore-veto" if denied else "restore-" + case)
         require(not items(home), "retired item survived")
         run(home, "empty")
         require((original.read_bytes() if original.exists() else None) == saved, "original mutated")

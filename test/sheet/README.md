@@ -382,6 +382,15 @@ also distinguishes a projected close save from a later edit at the same
 revision number. A committed save can clean one window even when another
 vetoes Quit. A discard vote alone never clears a copy.
 
+For example, Quit may write a draft of 17 over a saved 5. If another
+window cancels Quit and Escape shows 5 again, the checkpoint retains
+that 5 even before the receipt. A late success leaves 5 edited. If
+rename succeeded but confirmation failed, 5 stays edited and ordinary
+Save stays disabled. Recheck verifies the previous file bytes and Save As
+can create a new file. This also holds when the failure arrives before
+Escape. A definite pre-install failure or cancellation without an issued
+write lets Escape clear the copy of a clean workbook.
+
 Private WSR1 records contain a four-byte magic and version, Adler-32,
 writer-local serial, binding flag and display hint, selected object, optional
 entry and length-prefixed workbook. The largest permitted record is

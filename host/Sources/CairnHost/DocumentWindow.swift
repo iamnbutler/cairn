@@ -15,8 +15,9 @@ import CairnRender
     private weak var app: DocumentCoordinator?
     let writer: RecoveryWriter?
     private let restoring: Bool
-    /// Offscreen tests can hold delivery of a real successful install.
-    public var holdInstall: ((@escaping @MainActor () -> Void) -> Void)?
+    /// Offscreen tests can interleave with rename and hold a real write receipt.
+    public var interleaveWrite: (@Sendable (DocumentFiles.WriteBoundary) -> Void)?
+    public var holdWrite: ((DocumentOutcome, @escaping @MainActor () -> Void) -> Void)?
     private var opening: DocumentLease?
     private var installed: ((DocumentOutcome) -> Void)?
     private var acceptedURL: URL?
@@ -176,7 +177,8 @@ import CairnRender
     }
 
     private func run(_ request: DocumentRequest, destination: URL? = nil) {
-        app?.files.run(request, destination: destination) { [weak self] receipt in
+        let probe = app?.offscreen == true ? interleaveWrite : nil
+        app?.files.run(request, destination: destination, interleave: probe) { [weak self] receipt in
             guard let self, !self.closed else { return }
             if case let .file(_, old) = request.key.target {
                 // Validation can reread, accept or recheck a file and
@@ -194,9 +196,8 @@ import CairnRender
                 default: break
                 }
             }
-            if case .write = request.command, case .advanced = receipt.outcome,
-               self.app?.offscreen == true, let hold = self.holdInstall {
-                hold { [weak self] in self?.reply(request, receipt.outcome) }
+            if case .write = request.command, self.app?.offscreen == true, let hold = self.holdWrite {
+                hold(receipt.outcome) { [weak self] in self?.reply(request, receipt.outcome) }
                 return
             }
             self.reply(request, receipt.outcome)

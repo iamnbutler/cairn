@@ -98,12 +98,26 @@ import Foundation
         var accepted: URL?
     }
 
+    public enum WriteBoundary { case beforeRename, afterRename }
+
     public func run(_ request: DocumentRequest, destination: URL? = nil,
+             interleave: (@Sendable (WriteBoundary) -> Void)? = nil,
              then deliver: @escaping @MainActor @Sendable (Receipt) -> Void) {
         queue.async { [self] in
             let receipt: Receipt
-            do { receipt = try perform(request, destination) }
-            catch { receipt = Receipt(outcome: .failed(failure(error))) }
+            do {
+                if case .write = request.command, let interleave {
+                    receipt = try LocalDocumentPath.$interleave.withValue({ step in
+                        switch step {
+                        case .prepared: break
+                        case .beforeRename: interleave(.beforeRename)
+                        case .afterRename: interleave(.afterRename)
+                        }
+                    }) { try perform(request, destination) }
+                } else {
+                    receipt = try perform(request, destination)
+                }
+            } catch { receipt = Receipt(outcome: .failed(failure(error))) }
             DispatchQueue.main.async { deliver(receipt) }
         }
     }

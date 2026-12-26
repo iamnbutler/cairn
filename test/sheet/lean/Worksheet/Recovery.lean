@@ -43,7 +43,16 @@ inductive Action where
   | skip | clear | store
 deriving BEq, DecidableEq
 
-def needed (s : Model) := s.doc.dirty || s.editing
+/-- An in-place write of a projected entry may have displaced the clean
+workbook even if the editor has since closed. Withdrawal drops unissued
+writes. A pending destination picker cannot displace the original. -/
+def pendingProjection (s : Model) : Bool :=
+  s.files.saving.any (fun j => j.projected && j.destination.isNone) &&
+    s.files.outbox.any fun r => match r.command with
+      | .write .. => true
+      | _ => false
+
+def needed (s : Model) := s.doc.dirty || pendingProjection s || s.editing
 
 def decideAction (old live changed : Bool) : Action :=
   if live then (if !old || changed then .store else .skip)
@@ -71,6 +80,12 @@ theorem no_clear_draft (s t : Model) (h : t.editing) : action s t ≠ .clear := 
   intro eq
   have bad := ((clear_iff ..).mp eq).2
   simp only [needed, h, Bool.or_true] at bad
+  contradiction
+
+theorem no_clear_projected (s t : Model) (h : pendingProjection t) : action s t ≠ .clear := by
+  intro eq
+  have bad := ((clear_iff ..).mp eq).2
+  simp only [needed, h, Bool.or_true, Bool.true_or] at bad
   contradiction
 
 structure Item where
