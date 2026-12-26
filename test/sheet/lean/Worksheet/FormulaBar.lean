@@ -140,12 +140,25 @@ def syncBar (s : Model) (focus : Option ControlRef) (openPicker discover dismiss
            barSerial := if context.isSome then s.barSerial + 1 else s.barSerial
            offerNames := context.isSome && showNames }
 
+def mayApply (s : Model) := liveBar s && (choices s).isEmpty
+
+/-- A picked range ends at the caret of this exact editor session. Even when
+two cells have identical text, only the live control can retain the span. -/
+def pickedStart? (s : Model) : Option Nat := do
+  let sel ← s.pointing
+  let name := (rangeName sel).toList
+  let f := s.field
+  guard (liveBar s && f.lo == f.hi && name.length ≤ f.caret)
+  let start := f.caret - name.length
+  guard ((f.text.drop start).take name.length == name)
+  return start
+
 /-- A range pick is a single text paste. It is available only at an empty
 operand or over an explicitly selected argument. -/
 def picking (s : Model) :=
   let f := s.field
   let after := (f.text.drop f.hi).dropWhile Char.isWhitespace
-  barActive s && f.marked.isNone && isFormula s &&
+  (pickedStart? s).isSome || barActive s && f.marked.isNone && isFormula s &&
     !(s.reuse.isSome && f.text == ['=']) &&
     (f.lo != f.hi || after.isEmpty || after.head?.any (fun c => "),+-*/".toList.contains c)) &&
     (candidates s).any fun item => item.start == f.lo && item.stop == f.hi

@@ -168,7 +168,7 @@ def formulaRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × Lis
 def referencePick (s : Window) (a : Cairn.Action) : Option (Selection × Bool) := do
   guard (picking s.app)
   match a with
-  | .press ⟨16,k⟩ =>
+  | .press ⟨16,k⟩ | .doublePress ⟨16,k⟩ =>
     let p ← position k
     some (⟨p,p⟩, true)
   | .drag ⟨16,k⟩ d =>
@@ -182,7 +182,13 @@ is pending, navigation cancels it, and document operations must wait. -/
 def formulaActions (s : Window) (pointer : Bool) (a : Cairn.Action) : List Cairn.Action :=
   let m := s.app
   match (if pointer then referencePick s a else none) with
-  | some (sel, done) => if done then [.edit (editor m) (.paste (rangeName sel))] else []
+  | some (sel, done) =>
+    if !done then [] else
+    let ref := s.ui.focus.getD (editor m)
+    let replace := match pickedStart? m with
+      | none => []
+      | some start => [TextOp.setCaret start false, .setCaret m.field.caret true]
+    (replace ++ [.paste (rangeName sel)]).map (.edit ref)
   | none =>
     let target := match a with
       | .press r | .doublePress r | .drag r _ => r.claim
@@ -193,6 +199,9 @@ def formulaActions (s : Window) (pointer : Bool) (a : Cairn.Action) : List Cairn
         | .drag _ d => d.released
         | _ => true
       if released && liveBar m then [.press (barRef m 41 0)] else []
+    -- Return deliberately stores even invalid authored text. An implicit
+    -- navigation gesture cannot turn a partial draft into a workbook error.
+    else if pointer && [16,20].contains target && m.inField && (diagnostic m).isSome then []
     else [a]
 
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
@@ -213,21 +222,20 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .menuSelect _ ⟨28, _⟩, _ => resolveWidth s s.app.page.selection.focus.col
     | _, _ => s.app.basis
   let routed := actions.map (endpoint s)
-  let pointing := (routed.findSome? (referencePick s)).bind fun (sel, released) =>
-    if released then none else some sel
   -- Return and Tab also emit cell presses to confirm and advance.
   -- Only a physical grid gesture can supply a reference.
   let pointer := match e with
     | .pointerMove .. | .pointerUp .. => true
     | _ => false
+  let picked := if pointer then routed.findSome? (referencePick s) else none
   let acts := routed.flatMap (formulaActions s pointer)
-  let c := act app { app := { r.app with basis, pointing }, world := s.world } acts
+  let c := act app { app := { r.app with basis }, world := s.world } acts
   -- A replacement range can generate two caret operations before the rejected
   -- insert. Roll back those operations too, including any composition.
-  let t : Model := match e with
-    | .setMarked _ _ _ (some _) | .insertText _ (some _) =>
-      if c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
-    | _ => c.app
+  let replacement := match e with
+    | .setMarked _ _ _ (some _) | .insertText _ (some _) => true
+    | _ => picked.any (·.2)
+  let t := if replacement && c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
   let switched := t.slot != s.app.slot
   let r := if switched then cancelPress r else r
   let t := if r.ui.pressed.any (·.claim == 26) then t else { t with basis := (0, none), preview := none }
@@ -260,6 +268,13 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .key k _ => [Key.home, .finish, .left, .right].contains k
     | _ => false
   let t := syncBar t (applyFocus effects ui).focus picker discover (dismiss || completion)
+  let pointing := match picked with
+    | some (sel, true) => if liveBar t && t.notice == .ready then some sel else none
+    | _ =>
+      if !liveBar t || t.barSerial != s.app.barSerial || s.ui.windowFocused != ui.windowFocused ||
+          acts.any (fun a => match a with | .edit _ .copy => false | .edit .. | .blur .. => true | _ => false)
+        then none else s.app.pointing
+  let t := { t with pointing }
   -- Undo/Redo can restore different selections and widths on any page.
   let restored := t.doc.revision != s.app.doc.revision && (t.notice == .undone || t.notice == .redone)
   let ui := if switched then

@@ -116,4 +116,33 @@ def huge := send launch #[.insertText ("=" ++ nines)]
   (Frame.ofLaid huge.ui huge.laid).ax.any fun a =>
     a.label == "Apply formula" && a.value == ("Result   " ++ nines)
 
+-- Repeated grid gestures retarget the last pick until an edit, caret
+-- action, change of focus or composition closes that span.
+def ninetyNine := send (click launch ⟨16,3⟩) #[.paste "99"]
+def pickA (leadIn : String) := click (send ninetyNine #[.insertText leadIn]) ⟨16,1⟩
+def pickB (leadIn : String) := click (pickA leadIn) ⟨16,9⟩
+def againAt (s : Screen) (k : Nat) :=
+  let p := (Grid.rect s ⟨16,k⟩).center
+  send s #[.pointerDown p .primary 2 {}, .pointerUp p .primary {}]
+#guard ["=", "=SUM("].all fun leadIn =>
+  let again := againAt (pickB leadIn) 17
+  source (pickB leadIn) == leadIn ++ "A2" && source again == leadIn ++ "A3" &&
+    again.app.book == ninetyNine.app.book && (cancel again).app.book == ninetyNine.app.book
+#guard source (click (click overRef ⟨16,3⟩) ⟨16,9⟩) == "=SUM(A2)"
+#guard [16,20].all fun id =>
+  let bad := send ninetyNine #[.insertText "=SU"]
+  let kept := click bad ⟨id,1⟩
+  (choices bad.app).length == 1 && !shows bad "Apply formula" &&
+    source kept == "=SU" && kept.app.inField && kept.app.book == ninetyNine.app.book
+#guard ((finish (pickB "=SUM(")).app.page.get ⟨0,2⟩).source == "=SUM(A2"
+#guard ((send (finish (pickB "=")) #[.undo]).app.page.get ⟨0,2⟩).source == "99"
+#guard [send (pickA "=") #[.key .left {}, .key .right {}],
+    send (pickA "=") #[.windowFocus false, .windowFocus true]].all fun s =>
+  ((click s ⟨16,9⟩).app.page.get ⟨0,2⟩).source == "=A1"
+def pickMark := send (pickA "=SUM(") #[.setMarked "ひ" 1 0 none]
+#guard let kept := click pickMark ⟨16,9⟩
+  kept.app.field == pickMark.app.field && kept.app.book == ninetyNine.app.book
+def pickNext := send (click (cancel (pickA "=")) ⟨16,5⟩) #[.insertText "=A1"]
+#guard ((click pickNext ⟨16,9⟩).app.page.get ⟨0,4⟩).source == "=A1"
+
 end Sheet.Desktop.Tests.FormulaBar

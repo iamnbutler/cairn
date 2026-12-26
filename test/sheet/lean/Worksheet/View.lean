@@ -222,9 +222,9 @@ def formulaTools (metrics : TextMetrics) (s : Model) (ui : UI) (margin : Nat) (w
     | none => []
     | some sel => [label (rangeName sel ++ " → " ++ address s.page.selection.origin) 12 600 blue]
   let row (content : List Node) (value : String) : Node :=
-    let actions := if !liveBar s then [] else
-      [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70,
-       barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60 value]
+    let actions := if !currentBar s then [] else
+      [barButton ui (barRef s 41 0) "Cancel" "Cancel formula" false 70] ++
+      if mayApply s then [barButton ui (barRef s 41 1) "Apply" "Apply formula" true 60 value] else []
     .box { axis := .row, width := .fill, height := .fixed toolsHeight, gap := 6, align := .center,
            padding := ⟨0,margin,6,margin⟩ } none <|
       (if color == red then [] else buttons) ++
@@ -392,6 +392,14 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
 def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
+  -- A live drag previews its extent while the original replacement span
+  -- remains available until release.
+  let drag : Option Selection := do
+    let some ⟨16, k⟩ := ui.pressed | none
+    let some ⟨16, j⟩ := ui.hover | none
+    guard (picking s)
+    return ⟨← position k, ← position j⟩
+  let s := { s with pointing := drag.orElse fun _ => s.pointing }
   let sel := s.page.selection
   let cols := List.finRange colCount
   let selected := fun c => sel.contains ⟨sel.origin.row, c⟩

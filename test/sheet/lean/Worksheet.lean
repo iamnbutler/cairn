@@ -608,7 +608,7 @@ move ^40 completeFunction (s : Model) (k : Nat) "Complete a function" in ^1 wher
 move ^41 finishFormula (s : Model) (k : Nat) "Apply or cancel a formula" in ^1 where
   does "Finish the current formula entry."
   sees "Apply submits the shared draft. Cancel restores the original input selection."
-  enabled := currentBar s && k / 8 == s.barSerial && (k % 8 == 0 || (k % 8 == 1 && s.field.marked.isNone))
+  enabled := currentBar s && k / 8 == s.barSerial && (k % 8 == 0 || (k % 8 == 1 && mayApply s))
   on press
     emit := focusEditor (closeBar s (k % 8 == 1))
     post t := if k % 8 == 1 then t = submit s else

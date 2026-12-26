@@ -280,11 +280,11 @@ enum ToolbarCheck {
             func center(_ n: AxNode) -> Point {
                 Point(x: n.rect.x + n.rect.w/2, y: n.rect.y + n.rect.h/2)
             }
-            func mouse(_ kind: NSEvent.EventType, _ p: Point) {
+            func mouse(_ kind: NSEvent.EventType, _ p: Point, clicks: Int = 1) {
                 let local = NSPoint(x: CGFloat(p.x), y: CGFloat(p.y))
                 let e = NSEvent.mouseEvent(with: kind, location: view.convert(local, to: nil),
                     modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                    context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!
                 switch kind {
                 case .leftMouseDown: view.mouseDown(with: e)
                 case .leftMouseDragged: view.mouseDragged(with: e)
@@ -317,6 +317,40 @@ enum ToolbarCheck {
                 return n
             }
             try enabled(39, "Formula…", true)
+            try click(16, 3)
+            try paste("99")
+            try input("=")
+            try tap(node(16, 1))
+            try tap(node(16, 9))
+            try draft("=A2")
+            try esc()
+            try require(try node(16, 3).value == "99", "pick Cancel wrote C1")
+            try input("=SU")
+            try require(!shown("Apply formula"), "Apply competing with SUM")
+            try tap(node(16, 1))
+            try draft("=SU")
+            try tap(offer())
+            try tap(node(16, 1))
+            try tap(node(16, 9))
+            try draft("=SUM(A2")
+            let again = try center(node(16, 17))
+            mouse(.leftMouseDown, again, clicks: 2)
+            mouse(.leftMouseUp, again, clicks: 2)
+            try settle()
+            try draft("=SUM(A3")
+            let first = try center(node(16, 1))
+            mouse(.leftMouseDown, again)
+            mouse(.leftMouseDragged, first)
+            mouse(.leftMouseUp, first)
+            try settle()
+            try draft("=SUM(A3:A1")
+            try input(")")
+            try confirm()
+            try require(try node(16, 3).value == "0", "retargeted result")
+            try once { try key("z") }
+            try require(try node(16, 3).value == "99", "retarget needs multiple worksheet Undos")
+            try once { try key("z") }
+            try click(16, 1)
             try paste("1\t2")
             for split in [true, false] {
                 if split {
