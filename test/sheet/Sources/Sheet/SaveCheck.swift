@@ -433,14 +433,22 @@ enum SaveCheck {
         try shown("Table   1 of 2")
         try inspector(49, 4)
         try shown("Dots")
-        try shown("-5")
+        func west(_ amount: String) throws {
+            let paired = "West, B2, -$" + amount + ".00, exact -" + amount
+            guard let point = frame.ax.first(where: { $0.value == paired && $0.control == nil }) else {
+                throw Failure("missing chart category " + paired)
+            }
+            try require(frame.ax.contains { $0.label == "-$" + amount + ".00" && $0.rect.x > point.rect.x &&
+                abs($0.rect.y - point.rect.y) <= 1 && $0.rect.w > 0 }, "missing formatted chart result")
+        }
+        try west("5")
         try click(16, 33)
         try step(.paste("7"))
         try require(try cells()[9] == "-$7.00", "disk formula did not recalculate")
-        try shown("-7")
+        try west("7")
         try shown("14")
         try choose(31)
-        try shown("-5")
+        try west("5")
         try click(16, 10)
         try inspector(49, 1)
         for i: UInt32 in [3, 5, 15] {

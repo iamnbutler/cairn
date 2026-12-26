@@ -11,11 +11,35 @@ From the repository root with the pinned Lean toolchain, Xcode and Metal install
 only the run target below shows a window.
 
 ```sh
+make -C test/sheet app
+make -C test/sheet app-check
 make -C test/sheet build
 make -C test/sheet run
 make -C test/sheet native
 make -C test/sheet check
 ```
+
+**app** produces the local, ad hoc signed `test/sheet/build/Worksheet.app`.
+No installer, account or network service is required. **app-check** builds it,
+verifies the metadata, signature, icon and runtime paths, then copies it out
+of the tree. It runs the bundle executable directly with `--app-check` in a
+private temporary home. This mode prohibits activation, keeps windows offscreen
+and uses private pasteboards. It inspects configured Open and Save panels and
+injects the choices. It does not test Finder, register a handler or present a
+dialog. Full-window images in `test/sheet/build/app-check/` combine AppKit's
+offscreen window cache and the matching Metal content at 1× and 2×. They include
+synthetic main and inactive window states. Each window follows its own appearance.
+The regular debug CLI and check targets still use the source fixtures.
+For the bundled executable's historical fixture replays, run from `test/sheet`.
+The GUI and `app-check` require no checkout at runtime.
+
+**Try it.** Start Worksheet with the local bundle. Click C3, type `=2+3`
+and press Return. Choose **File → New from Sample** in the bundled app to
+open a separate unsaved workbook. Change C2 and watch D2 and D6 update.
+Select A1:D5 and try **Insert → Chart**, then cycle the series in Items.
+Save under a fresh `.sheet` name, close and reopen. The first document stays
+open. The sample is ordinary editable content and the bundled original is
+never the Save destination. File → New always opens a blank workbook.
 
 ## Sheets and cells
 
@@ -34,6 +58,8 @@ make -C test/sheet check
   Pan and window presentation stay in the session.
 - Click a cell, drag a rectangle in any direction, or extend it with Shift and
   the arrow keys. The top-left corner is the write origin and appears in the bar.
+  **Edit → Select All** (⌘A) selects A1:H16 on the active grid. In an
+  editor it selects text and leaves the cell selection alone.
   Arrows move from the focus end. Drag headings to select rows or columns.
   Tab moves in reading order. With the inspector open, Tab at H16 or Shift-Tab
   at A1 transfers focus to Gridlines without submitting, in every panel.
@@ -119,7 +145,7 @@ make -C test/sheet check
   `Workbook.Action.paste` remain strict.
 - For an optional example, paste [values.tsv](values.tsv) into A1. The dates,
   headings and row 15 formulas are ordinary editable cells. Try replacing D6:E7
-  with a 2 × 2 rectangle, then Undo. Nothing in the app inserts sample content.
+  with a 2 × 2 rectangle, then Undo. New workbooks contain no sample content.
   Select a label to see **Type  Text**. For a range, Count includes all nonempty
   sources. The inspector breaks mixed selections down into numbers, text,
   errors and blank results. A formula referencing a blank cell, for instance,
@@ -165,6 +191,11 @@ Use the series button to cycle, the direction button to switch rows
 and columns and the type button to switch bars and dots. The first column
 (or first row) supplies text labels when available. Coordinates identify
 other points. When no text categories are available the heading is **Cell**.
+If a year changes format or leaves the detected sequence, the addresses
+replace those category labels. A text series title such as Distance stays
+beside **Cell**. Amounts follow cell formatting. Accessibility pairs the
+category with its cell and result. Choose a **###** result and press ⌘C to
+copy its exact value.
 Every mark uses the committed rational result and a common
 scale spanning the series and zero. A hollow mark means zero. A label,
 a blank result or an error has no numeric mark. Changes to referenced
@@ -192,7 +223,9 @@ return to the selection summary. Negative amounts display the ASCII minus before
 layout. It keeps compact type and insets until the amount fits at the larger
 size. Hash marks indicate numeric overflow. Select the cell to see its
 source or inspect the full value through accessibility. The inspector and
-footer measure complete signed numbers in their display font. When a number
+footer measure complete signed numbers in their display font. A sum that
+needs more than a third of the window uses the footer's exact Copy control
+to leave room for counts and errors. When a number
 really overflows, select the hash button and use ⌘C to copy its full accessible
 value. This focus is read-only. Escape or Tab returns to the editor with
 your draft and selection intact. Click a cell to paste there.
@@ -227,10 +260,12 @@ filename and the edited indicator, including uncommitted entries. Use View → C
 rearrange or remove items and ⌥⌘T to toggle the toolbar. The app now uses
 `Worksheet.WorkbookCommands.v5` because the new commands have different claim ids.
 AppKit keeps the old saved layout separate. A fresh layout starts with icons.
+Hover a button to see its command and shortcut, when available.
 
 | Command | Key | Claim |
 | --- | --- | --- |
 | File → New | ⌘N | ^57 |
+| File → New from Sample | | native, unbound v4 bootstrap |
 | File → Open… | ⌘O | ^58 |
 | File → Open Recent | | native |
 | File → Save or Retry | ⌘S | ^59 |
@@ -238,6 +273,7 @@ AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 | File → Reopen or Recheck | ⌘R | ^61 |
 | File → Close | ⌘W | native, Lean close vote |
 | Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32, draft ^38 or proposal cancel ^41 |
+| Edit → Select All | ⌘A | ^16 in grid mode, text selection in an editor |
 | Edit → Clear Contents | Delete in grid mode | ^30 |
 | Insert → Formula… | ⇧⌘F | ^39 |
 | Choose function | ↑, ↓, Tab or Return | ^40 |
@@ -417,10 +453,10 @@ They do not run a live modal dialog or drive VoiceOver.
 
 ### File type and limits
 
-Use **.sheet**. For packaging, export **com.iamnbutler.worksheet.sheet**
+Use **.sheet**. The bundled application exports **com.iamnbutler.worksheet.sheet**
 in `UTExportedTypeDeclarations`, conforming to `public.data`, with
 `public.filename-extension` set to `sheet` in `UTTypeTagSpecification`.
-List the identifier in `CFBundleDocumentTypes` under `LSItemContentTypes`
+It lists the identifier in `CFBundleDocumentTypes` under `LSItemContentTypes`
 with role Editor and handler rank Owner. The unbundled executable resolves
 the extension dynamically when the exported type is absent.
 

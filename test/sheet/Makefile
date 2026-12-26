@@ -11,6 +11,19 @@ build: lean
 	rm -f .build/debug/Sheet
 	swift build
 
+.PHONY: app app-check
+app: lean
+	mkdir -p build
+	cd lean && ../../../bin/cairn-link --out ../.cairn/lib/libsheet.a
+	rm -f .build/release/Sheet
+	# Keep compiler diagnostics and legacy CLI fixture lookup independent of the lane.
+	swift build -c release --product Sheet -Xcc "-ffile-prefix-map=$(abspath ../..)=." \
+		-Xswiftc -DWORKSHEET_BUNDLE
+	python3 package.py build
+
+app-check: app
+	python3 package.py check
+
 run: build
 	.build/debug/Sheet
 

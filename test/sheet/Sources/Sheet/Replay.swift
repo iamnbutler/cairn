@@ -3,8 +3,14 @@ import CairnHost
 import Foundation
 import Synchronization
 
+// Only the historical fixture replays need a package directory. The
+// bundled executable must never reach back into the compiler's worktree.
+#if WORKSHEET_BUNDLE
+let sheetPackage = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+#else
 let sheetPackage = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+#endif
 
 /// The deterministic toolbar trace numbers *user operations*, not leases.
 /// Keep those ordinals outside the app and check actual typed commands.

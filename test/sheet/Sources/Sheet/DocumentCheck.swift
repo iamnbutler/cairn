@@ -49,7 +49,7 @@ import CairnRender
     }
     func input(_ events: Event...) throws { engine.send(events); try drain() }
     func shortcut(_ letter: String, shift: Bool = false, line: Int = #line) throws {
-        let codes: [String: UInt16] = ["s": 1, "n": 45, "o": 31, "w": 13, "z": 6, "r": 15]
+        let codes: [String: UInt16] = ["a": 0, "s": 1, "n": 45, "o": 31, "w": 13, "z": 6, "r": 15]
         let char = shift ? letter.uppercased() : letter
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.command,.shift] : .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
@@ -64,7 +64,7 @@ import CairnRender
     func snap(_ name: String) throws {
         try drain()
         try ToolbarCheck.capture(window, shown, "document-" + name)
-        let url = sheetPackage.appendingPathComponent("build/toolbar-check/document-\(name)-1x.png")
+        let url = ToolbarCheck.captureDirectory.appendingPathComponent("document-\(name)-1x.png")
         try Renderer().image(shown, scale: 1).writePNG(to: url)
     }
     func click(_ claim: UInt32, _ key: UInt32 = 0) throws {
@@ -76,17 +76,17 @@ import CairnRender
 }
 
 @MainActor final class DocumentCheck {
-    private let choices = Choices()
-    private let host: DocumentCoordinator
-    private let dir: URL
-    private let check = SaveCheck.require
+    let choices = Choices()
+    let host: DocumentCoordinator
+    let dir: URL
+    let check = SaveCheck.require
     private init(_ config: CairnDocumentApp.Config, _ dir: URL) {
         self.dir = dir
         host = DocumentCoordinator(offscreen: config, presentation: choices)
         NSApp.delegate = host
     }
 
-    static func run(_ app: LeanApp, _ size: Size) -> Int32 {
+    static func run(_ app: LeanApp, _ size: Size, packaged: Bool = false) -> Int32 {
         NSApplication.shared.setActivationPolicy(.prohibited)
         do {
             try SaveCheck.require(NSApp.activationPolicy() == .prohibited, "activation")
@@ -94,7 +94,13 @@ import CairnRender
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                      attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: dir) }
-            try DocumentCheck(worksheet(app, size), dir).exercise()
+            let config = worksheet(app, size)
+            if packaged {
+                try DocumentCheck(config, dir).review(config)
+                print("worksheet app PASS")
+            } else {
+                try DocumentCheck(config, dir).exercise()
+            }
             print("worksheet documents PASS")
             return 0
         } catch {
@@ -103,16 +109,17 @@ import CairnRender
         }
     }
 
-    private func focus(_ d: DocumentWindow) throws {
+    func focus(_ d: DocumentWindow) throws {
         if let old = host.main, old !== d {
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: old.window)
             old.window.resignMain()
         }
+        d.window.becomeMain()
         host.select(d)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: d.window)
         try check(d.window.makeFirstResponder(d.view) && host.main === d, "main responder")
     }
-    private func installed(_ known: [DocumentWindow]) throws -> DocumentWindow {
+    func installed(_ known: [DocumentWindow]) throws -> DocumentWindow {
         var next: DocumentWindow?
         try pump("missing window") {
             next = self.host.documents.values.first { d in d.window != nil && !known.contains { $0 === d } }
@@ -123,17 +130,17 @@ import CairnRender
         try d.drain()
         return d
     }
-    private func picker(_ d: DocumentWindow, save: Bool = true) throws -> (URL?) -> Void {
+    func picker(_ d: DocumentWindow, save: Bool = true) throws -> (URL?) -> Void {
         try pump("picker") { self.choices.picks[d.key] != nil }
         let (suggestion, answer) = choices.picks.removeValue(forKey: d.key)!
         try check(save == (suggestion != nil) && (!save || suggestion!.hasSuffix(".sheet")), "panel suggestion")
         return answer
     }
-    private func question(_ d: DocumentWindow) throws -> (DocumentChoice?) -> Void {
+    func question(_ d: DocumentWindow) throws -> (DocumentChoice?) -> Void {
         try pump("close question") { self.choices.questions[d.key] != nil }
         return choices.questions.removeValue(forKey: d.key)!
     }
-    private func item(_ title: String, in heading: String = "File") throws -> NSMenuItem {
+    func item(_ title: String, in heading: String = "File") throws -> NSMenuItem {
         let m = NSApp.mainMenu!.items.first { $0.submenu?.title == heading }?.submenu
         m?.update()
         guard let item = m?.item(withTitle: title) else {
@@ -141,19 +148,20 @@ import CairnRender
         }
         return item
     }
-    private func choose(_ title: String, in heading: String = "File") throws {
+    func choose(_ title: String, in heading: String = "File") throws {
         let it = try item(title, in: heading)
         try check(it.isEnabled, "disabled \(title)")
         it.menu!.performActionForItem(at: it.menu!.index(of: it))
     }
 
-    private func exercise() throws {
+    func exercise() throws {
         host.newDocument()
         let a = try installed([])
         try check(a.window.title == "Untitled" && !a.window.isDocumentEdited, "new state")
         try SaveCheck.neutral(a.shown)
         try a.click(16, 19)
         try a.snap("blank")
+        try selectAll(a)
         try a.shortcut("n", shift: true)
         try a.drain()
         try check(host.documents.count == 1 && a.has("Sheet 2"), "Insert Sheet created a document")
@@ -222,6 +230,40 @@ import CairnRender
         try check(a.has("File exists · Choose a new name") && a.has("Current file unchanged") &&
                   !a.has("All changes saved"), "missing or contradictory conflict feedback")
         try a.snap("conflict")
+        try a.toolbar(11)
+        try a.drain()
+        try choose("Save As…")
+        try picker(a)(x)
+        try a.drain()
+        try check(a.has("Current file unchanged") && a.has("File exists · Choose a new name"), "hidden conflict")
+        try a.snap("conflict-closed")
+        try a.input(.paste("18"))
+        try choose("Save As…")
+        try picker(a)(x)
+        try a.drain()
+        try check(a.has("Unsaved changes") && a.has("File exists · Choose a new name") &&
+                  !a.has("All changes saved") && a.window.isDocumentEdited, "dirty conflict")
+        try a.snap("conflict-dirty")
+        try a.toolbar(11)
+        try a.drain()
+        try check(!a.has("All changes saved") && a.has("File exists · Choose a new name"), "visible dirty conflict")
+        try a.snap("conflict-dirty-info")
+        try choose("Save As…")
+        try picker(a)(nil)
+        try a.drain()
+        try check(a.has("Save cancelled") && a.cell(10) == "18" && a.window.representedURL == copy, "cancel")
+        let retry = dir.appendingPathComponent("Retry.sheet")
+        try choose("Save As…")
+        try picker(a)(retry)
+        try a.drain()
+        try check(try a.window.representedURL == retry && !a.window.isDocumentEdited &&
+                  Data(contentsOf: retry) != bytes && Data(contentsOf: x) == original &&
+                  Data(contentsOf: copy) == bytes, "retry or existing file changed")
+        try a.shortcut("z")
+        try a.drain()
+        try a.shortcut("s")
+        try a.drain()
+        try check(a.cell(10) == "12" && !a.window.isDocumentEdited, "restore original value")
         try a.shortcut("o")
         let duplicateChoice = try picker(a, save: false)
         a.window.performClose(nil)

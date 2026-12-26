@@ -146,7 +146,7 @@ enum ToolbarCheck {
             m.update()
             let entry = m.items[index]
             toolbar.validateVisibleItems()
-            try require(b.image != nil && !slot.isHidden && slot.label == label && slot.toolTip == label &&
+            try require(b.image != nil && !slot.isHidden && slot.label == label && slot.toolTip?.hasPrefix(label) == true && b.toolTip == slot.toolTip &&
                         slot.paletteLabel == label && b.accessibilityLabel() == label &&
                         b.isEnabled == expected && slot.isEnabled == expected &&
                         entry.title == label && entry.isEnabled == expected &&
@@ -166,6 +166,8 @@ enum ToolbarCheck {
         try enabled(32, "Redo", false)
         try enabled(59, "Save", true)
         try enabled(61, "Reopen", false)
+        try require(try button(31).toolTip == "Undo (⌘Z)" && button(59).toolTip == "Save (⌘S)" &&
+                    button(39).toolTip == "Formula… (⇧⌘F)", "shortcut discoverability")
         let emptyHistory = engine.lastSeq
         try key("z", enabled: false)
         try key("Z", enabled: false)
@@ -440,7 +442,7 @@ enum ToolbarCheck {
             func chartText(_ label: String) -> Bool {
                 frame.draws.contains { draw in
                     guard case let .text(p, _, _, text) = draw else { return false }
-                    return p.x >= frame.size.w - 272 && p.y < frame.size.h - 37 && text == label
+                    return p.x >= frame.size.w - max(332, min(416, frame.size.w * 28 / 100)) + 16 && p.y < frame.size.h - 37 && text == label
                 }
             }
             let original = bars()
@@ -1178,7 +1180,7 @@ enum ToolbarCheck {
             try require(width > 0 && label.rect.w + 1 >= width &&
                         label.rect.x + width <= frame.size.w - 16, "clipped inspector guidance \(text)")
         }
-        try checkGuidance("Save to disk")
+        try require(!shown("Save to disk") && shown("Not saved"), "redundant new file guidance")
         try capture(window, frame, "blank-minimum")
         try resize(size)
         func clearEnabled(_ enabled: Bool) throws {
@@ -1984,9 +1986,16 @@ enum ToolbarCheck {
 
     /// The never-shown window cache includes titlebar controls but omits
     /// CAMetalLayer. Save the two sources alongside the same-frame composite.
+    static var captureDirectory: URL {
+        if let path = ProcessInfo.processInfo.environment["WORKSHEET_CAPTURES"] {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return sheetPackage.appendingPathComponent("build/toolbar-check")
+    }
+
     static func capture(_ window: NSWindow, _ frame: Frame, _ name: String) throws {
         guard let root = window.contentView?.superview else { throw SaveCheck.Failure("missing frame view") }
-        let out = sheetPackage.appendingPathComponent("build/toolbar-check")
+        let out = captureDirectory
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         func save(_ bitmap: NSBitmapImageRep, _ suffix: String) throws {
             guard let data = bitmap.representation(using: .png, properties: [:]) else {
@@ -2007,15 +2016,22 @@ enum ToolbarCheck {
         try save(NSBitmapImageRep(cgImage: strip), "titlebar")
         context.cgContext.draw(image.cgImage(), in: window.contentLayoutRect)
         try save(bitmap, "combined")
-        if name.hasPrefix("document-recovery-") {
-            guard let single = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(root.bounds.width),
-                pixelsHigh: Int(root.bounds.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-                let graphics = NSGraphicsContext(bitmapImageRep: single) else { throw SaveCheck.Failure("1x cache") }
-            root.cacheDisplay(in: root.bounds, to: single)
-            let content = try Renderer().image(frame, scale: 1)
-            graphics.cgContext.draw(content.cgImage(), in: window.contentLayoutRect)
-            try save(single, "combined-1x")
+        if name.hasPrefix("document-recovery-") || ProcessInfo.processInfo.environment["WORKSHEET_CAPTURES"] != nil {
+            let scale: CGFloat = window.backingScaleFactor == 2 ? 1 : 2
+            guard let other = NSBitmapImageRep(bitmapDataPlanes: nil,
+                pixelsWide: Int(root.bounds.width * scale), pixelsHigh: Int(root.bounds.height * scale),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+                throw SaveCheck.Failure("second scale")
+            }
+            other.size = root.bounds.size
+            root.cacheDisplay(in: root.bounds, to: other)
+            guard let graphics = NSGraphicsContext(bitmapImageRep: other) else {
+                throw SaveCheck.Failure("second scale context")
+            }
+            let render = try Renderer().image(frame, scale: Float(scale))
+            graphics.cgContext.draw(render.cgImage(), in: window.contentLayoutRect)
+            try save(other, "combined-\(Int(scale))x")
         }
     }
 }

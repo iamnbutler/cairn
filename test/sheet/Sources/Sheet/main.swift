@@ -14,9 +14,24 @@ let app = LeanApp(
     codec: FrameV1Codec())
 
 let size = Size(w: 944, h: 728)
+let worksheetType = "com.iamnbutler.worksheet.sheet"
 if CommandLine.arguments.contains("--recovery-check") ||
     CommandLine.arguments.first?.hasSuffix("/RecoveryChild") == true {
     exit(RecoveryCheck.run(app, size))
+}
+if CommandLine.arguments.dropFirst() == ["--sample-bytes"] {
+    LeanRuntime.enter(module: app.module)
+    let bytes = LeanRuntime.withBytes(worksheet_sample(0)) { Data($0) }
+    cairn_lean_thread_end()
+    guard !bytes.isEmpty else { exit(1) }
+    FileHandle.standardOutput.write(bytes)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst() == ["--app-check"] {
+    let env = ProcessInfo.processInfo.environment
+    guard env["WORKSHEET_OFFSCREEN"] == "1", env["WORKSHEET_CAPTURES"]?.hasPrefix("/") == true
+    else { exit(64) }
+    exit(DocumentCheck.run(app, size, packaged: true))
 }
 if let code = MapCapture.main(CommandLine.arguments, size: size, core: { ReplayCore(app) }) {
     exit(code)
@@ -26,8 +41,6 @@ if CommandLine.arguments.contains("--save-check") {
 }
 @MainActor
 func worksheetToolbar() -> NativeToolbar {
-    // The worksheet currently uses a light paper palette, including its tabs.
-    NSApplication.shared.appearance = NSAppearance(named: .aqua)
     return NativeToolbar(identifier: "Worksheet.WorkbookCommands.v5", items: [
         .command(.init(claim: 31), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 38), .init(claim: 41)]),
         .command(.init(claim: 32), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 38, key: 1)]),
@@ -54,10 +67,16 @@ func workbookLimits() -> DocumentLimits {
 func worksheet(_ app: LeanApp, _ size: Size, recovery: DocumentRecovery? = nil) -> CairnDocumentApp.Config {
     // A command-line build has no exported type declaration. Resolve the
     // extension dynamically there. A packaged app declares our own type.
-    let type = UTType("com.iamnbutler.worksheet.sheet") ?? UTType(filenameExtension: "sheet", conformingTo: .data)
+    let bundled = Bundle.main.bundleIdentifier == "com.iamnbutler.worksheet"
+    let type = bundled ? UTType(exportedAs: worksheetType, conformingTo: .data)
+                       : UTType(filenameExtension: "sheet", conformingTo: .data)
+    let sample = bundled ? Bundle.main.url(forResource: "Sample", withExtension: "sheet")
+        .flatMap { try? Data(contentsOf: $0) } : nil
     return .init(title: "Worksheet", size: size, app: app, limits: workbookLimits(),
                  toolbar: worksheetToolbar(), contentType: type,
-                 savePanelMessage: "Choose a new filename. Worksheet won’t replace an existing file.", recovery: recovery)
+                 savePanelMessage: "Choose a new filename. Worksheet won’t replace an existing file.",
+                 recovery: recovery, darkFrame: { worksheet_dark_frame($0) },
+                 template: sample.map { ("New from Sample", Array($0)) })
 }
 
 if CommandLine.arguments.contains("--document-check") {
@@ -80,4 +99,5 @@ if let option = unsupportedOption(CommandLine.arguments) {
     FileHandle.standardError.write(Data("Unknown Worksheet option \(option)\n".utf8))
     exit(64)
 }
+if ProcessInfo.processInfo.environment["WORKSHEET_OFFSCREEN"] != nil { exit(64) }
 CairnDocumentApp.main(worksheet(app, size, recovery: WorksheetRecovery.live()))
