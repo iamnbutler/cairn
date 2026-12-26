@@ -12,11 +12,13 @@ import UniformTypeIdentifiers
         let toolbar: NativeToolbar?
         let contentType: UTType?
         let untitled: String
+        let recovery: DocumentRecovery?
         let savePanelMessage: String?
 
         public init(title: String, size: Size, app: LeanApp, limits: DocumentLimits,
                     toolbar: NativeToolbar? = nil, contentType: UTType? = nil,
-                    untitled: String = "Untitled", savePanelMessage: String? = nil) {
+                    untitled: String = "Untitled", savePanelMessage: String? = nil,
+                    recovery: DocumentRecovery? = nil) {
             self.title = title
             self.size = size
             self.app = app
@@ -24,6 +26,7 @@ import UniformTypeIdentifiers
             self.toolbar = toolbar
             self.contentType = contentType
             self.untitled = untitled
+            self.recovery = recovery
             self.savePanelMessage = savePanelMessage
         }
     }
@@ -48,6 +51,8 @@ import UniformTypeIdentifiers
     var offscreen: Bool { board != nil }
     let menus: DocumentMenus
     let files = DocumentFiles()
+    let recovery: RecoveryStartup?
+    public private(set) var reviewingRecovery = false
     public private(set) var documents: [UInt64: DocumentWindow] = [:]
     public private(set) weak var main: DocumentWindow?
     public private(set) var quitCommitted = false
@@ -69,6 +74,7 @@ import UniformTypeIdentifiers
 
     fileprivate init(_ config: CairnDocumentApp.Config, presentation: DocumentPresentation, board: NSPasteboard?) {
         self.config = config
+        recovery = config.recovery.map { RecoveryStartup($0, limit: config.limits.recovery) }
         self.presentation = presentation
         self.board = board
         menus = DocumentMenus(config)
@@ -85,7 +91,16 @@ import UniformTypeIdentifiers
     public func applicationDidFinishLaunching(_ notification: Notification) {
         guard !launched else { return }
         launched = true
-        if nextID == 0 { newDocument() }
+        if let recovery {
+            reviewingRecovery = true
+            recovery.scan(app: config.app) { [weak self] slot, bytes in
+                self?.spawn(.recovered("", bytes), slot: slot)
+            } finished: { [weak self] in
+                guard let self else { return }
+                self.reviewingRecovery = false
+                if self.nextID == 0 { self.newDocument() }
+            }
+        } else if nextID == 0 { newDocument() }
     }
 
     public func application(_ application: NSApplication, open urls: [URL]) {
@@ -93,7 +108,7 @@ import UniformTypeIdentifiers
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if documents.isEmpty && launching.isEmpty { newDocument() }
+        if !reviewingRecovery && documents.isEmpty && launching.isEmpty { newDocument() }
         return true
     }
 
@@ -112,7 +127,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    func spawn(_ source: DocumentFiles.Source, reply: ((DocumentOutcome) -> Void)? = nil) {
+    func spawn(_ source: DocumentFiles.Source, slot: RecoverySlot? = nil, reply: ((DocumentOutcome) -> Void)? = nil) {
         guard !quitCommitted else { reply?(.failed(.busy)); return }
         if attempt?.scope == .application { abort() }
         var url: URL?
@@ -126,10 +141,10 @@ import UniformTypeIdentifiers
         nextID += 1
         let id = nextID
         launching[id] = Installation(url: url, replies: [reply])
-        launch(id, source: source)
+        launch(id, source: source, slot: slot)
     }
 
-    private func launch(_ id: UInt64, source: DocumentFiles.Source, retry: Bool = false) {
+    private func launch(_ id: UInt64, source: DocumentFiles.Source, slot: RecoverySlot? = nil, retry: Bool = false) {
         files.begin(id, source: source, limits: config.limits) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -145,7 +160,7 @@ import UniformTypeIdentifiers
             case .failure(let failure):
                 self.installed(id, .failed(failure))
             case .success(let seed):
-                let document = DocumentWindow(self, id: id, seed: seed) { [weak self] in
+                let document = DocumentWindow(self, id: id, seed: seed, slot: slot) { [weak self] in
                     self?.installed(id, $0)
                 }
                 self.documents[id] = document
@@ -231,7 +246,7 @@ import UniformTypeIdentifiers
 
     public func quit() {
         guard !quitCommitted else { return }
-        guard launching.isEmpty, picker == nil, documents.values.allSatisfy(\.ready) else {
+        guard !reviewingRecovery, launching.isEmpty, picker == nil, documents.values.allSatisfy(\.ready) else {
             guard quitNotice == nil else { return }
             let key = UUID()
             quitNotice = key
@@ -293,6 +308,12 @@ import UniformTypeIdentifiers
     func stopped(_ document: DocumentWindow) {
         let id = document.id
         guard retiring[id] === document else { return }
+        if document.committed, let writer = document.writer {
+            writer.finish { [weak self] in self?.release(id) }
+        } else { release(id) }
+    }
+
+    private func release(_ id: UInt64) {
         files.end(id) { [weak self] in
             guard let self else { return }
             self.retiring[id] = nil

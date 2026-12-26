@@ -311,3 +311,33 @@ struct LocalDocumentPath {
         return (snapshot, observed != nil && installedMetadata == (original ?? initial))
     }
 }
+
+extension LocalDocumentPath {
+    /// Recovery has stricter permissions than explicitly opened files. Pin
+    /// the store and its generation across read, replace and unlink.
+    static func requirePrivate(_ file: Handle, mode: mode_t) throws {
+        let info = try file.info()
+        guard info.st_uid == geteuid(), info.st_mode & 0o7777 == mode else { throw Failure.unsafe }
+        if let list = acl_get_fd(file.fd) {
+            acl_free(UnsafeMutableRawPointer(list))
+            throw Failure.unsafe
+        }
+        guard errno == ENOENT else { throw Failure.unsafe }
+    }
+
+    func privateSnapshot(in folder: Handle, matching expected: Snapshot?) throws -> Snapshot {
+        guard directory.id == folder.id else { throw Failure.changed }
+        try Self.requirePrivate(folder, mode: 0o700)
+        let id = try identity()
+        if let expected, expected.id != id { throw Failure.changed }
+        let current = try read(expected: id, verifying: expected?.bytes)
+        if let file = current.file { try Self.requirePrivate(file, mode: 0o600) }
+        return current
+    }
+
+    func removePrivate(in folder: Handle, matching expected: Snapshot) throws {
+        let pinned = try privateSnapshot(in: folder, matching: expected)
+        guard pinned.file != nil else { return }
+        guard unlinkat(directory.fd, name, 0) == 0 else { throw Failure.io(errno) }
+    }
+}

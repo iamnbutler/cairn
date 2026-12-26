@@ -13,6 +13,10 @@ import CairnRender
     let surfaces: SurfaceHost
     let sizer = WindowSizer()
     private weak var app: DocumentCoordinator?
+    let writer: RecoveryWriter?
+    private let restoring: Bool
+    /// Offscreen tests can hold delivery of a real successful install.
+    public var holdInstall: ((@escaping @MainActor () -> Void) -> Void)?
     private var opening: DocumentLease?
     private var installed: ((DocumentOutcome) -> Void)?
     private var acceptedURL: URL?
@@ -30,13 +34,15 @@ import CairnRender
     private var closed = false
     private var version = 0
 
-    init(_ app: DocumentCoordinator, id: UInt64, seed: DocumentBootstrap,
+    init(_ app: DocumentCoordinator, id: UInt64, seed: DocumentBootstrap, slot: RecoverySlot? = nil,
          installed: @escaping (DocumentOutcome) -> Void) {
         self.id = id
         self.app = app
         self.installed = installed
         if case let .open(_, observation) = seed { opening = observation.lease }
         let config = app.config
+        restoring = slot != nil
+        writer = app.recovery.map { RecoveryWriter($0, slot: slot) }
         let images = ImageStore()
         let world = World(devices: app.offscreen ? .inert : .live, images: images)
         // An ordinary file effect must not bypass another session's lease.
@@ -44,7 +50,8 @@ import CairnRender
         world.handlers = Self.handlers(world.handlers, offscreen: app.offscreen)
         let scale = HostView.percent(NSScreen.main?.backingScaleFactor ?? 2)
         let engine = Engine(size: config.size, scalePercent: scale, world: world,
-                            app: config.app, id: id, limits: config.limits, seed: seed)
+                            app: writer?.wrapping(config.app) ?? config.app,
+                            id: id, limits: config.limits, seed: seed)
         view = HostView(engine: engine, renderer: MetalRenderer(images: images),
                         size: WindowSizer.clamp(config.size))
         surfaces = SurfaceHost(engine: engine, mode: app.offscreen ? .detached : .live) {
@@ -133,8 +140,17 @@ import CairnRender
             app.presentation.noteRecent(url)
             app.menus.installRecent()
         }
+        if window == nil, restoring && (!output.edited || output.binding != nil || !output.requests.isEmpty) {
+            finishInstall(.failed(.unaccepted))
+            tearDown()
+            return
+        }
         if window == nil, opening == nil { install(app, output) }
         if let window {
+            if let writer {
+                let subtitle = writer.failed.withLock { $0 } ? "Recovery unavailable" : ""
+                if window.subtitle != subtitle { window.subtitle = subtitle }
+            }
             if window.representedURL != acceptedURL { window.representedURL = acceptedURL }
             if window.title != output.title { window.title = output.title }
             if window.isDocumentEdited != output.edited { window.isDocumentEdited = output.edited }
@@ -177,6 +193,11 @@ import CairnRender
                     self.candidates[old] = nil
                 default: break
                 }
+            }
+            if case .write = request.command, case .advanced = receipt.outcome,
+               self.app?.offscreen == true, let hold = self.holdInstall {
+                hold { [weak self] in self?.reply(request, receipt.outcome) }
+                return
             }
             self.reply(request, receipt.outcome)
             guard case let .file(op, l) = request.key.target, self.opening == l,
