@@ -15,6 +15,18 @@ decoder (docs/frame.md, "Corpus").
 
 open Cairn
 
+-- Out-of-domain endpoints must not wrap onto real scalars. Compare
+-- both encoders with literal bytes, independent of the decoder.
+private def spanBytes (a b : Nat) (ends : List UInt8) : Bool :=
+  let d := Draw.textColor a b ⟨12,34,56,255⟩
+  let expected := [7,0,0,0] ++ ends ++ [12,34,56,255]
+  Wire.Enc.draw d == expected && (Wire.Put.draw ByteArray.empty d).data.toList == expected
+
+#guard spanBytes 4294967296 4294967297 [255,255,255,255,255,255,255,255]
+#guard spanBytes 2 4294967300 [2,0,0,0,255,255,255,255]
+#guard spanBytes 4294967294 4294967295 [254,255,255,255,255,255,255,255]
+#guard spanBytes 2 4 [2,0,0,0,4,0,0,0]
+
 /-! ## A deterministic generator (SplitMix64) -/
 
 structure Rng where

@@ -242,7 +242,8 @@ A consecutive sequence of `textColor` draws applies only to an immediately
 following `text` on this canvas. Any other draw, skipped or empty text, or end
 of canvas discards the sequence. A range must satisfy
 `start < stop ≤ scalar count` or it is ignored. Later overrides win on overlap.
-Adjacent spans are independent. The host shapes the entire line once and
+Both encoders saturate endpoints above 4,294,967,295 at that value so
+an out-of-bounds override cannot wrap into the line. Adjacent spans are independent. The host shapes the entire line once and
 uses the color at each glyph’s source index. Color glyphs keep their own ink.
 Fields omit these records for placeholders and secure input.
 

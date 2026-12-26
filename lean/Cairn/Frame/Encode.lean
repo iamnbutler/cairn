@@ -393,7 +393,7 @@ def draw : Draw → List UInt8
       i32 (satI32 font.tracking) ++ color c ++ str s
   | .pushClip r => [2] ++ pad 3 ++ rect r
   | .popClip => [3] ++ pad 3
-  | .textColor a b c => [7] ++ pad 3 ++ u32 a ++ u32 b ++ color c
+  | .textColor a b c => [7] ++ pad 3 ++ u32 (satU32 a) ++ u32 (satU32 b) ++ color c
   | .paint r p => [4] ++ pad 3 ++ rect r ++ u64 p.origin ++ str p.shader ++ ints p.scalars ++
       intLists p.arrays
   | .shape r fill radius border corner shadow =>
@@ -1029,7 +1029,7 @@ theorem draw_enc {x : Draw} (h : fitsDraw x = true) (r : List UInt8) :
   | textColor a b c =>
     simp only [fitsDraw, Bool.and_eq_true, fu_iff] at h
     simp only [draw, Enc.draw, List.cons_append, List.nil_append, List.append_assoc, bind_apply,
-        byte_cons, skip_pad, u32_enc h.1, u32_enc h.2, color_enc, pure_apply]
+        byte_cons, skip_pad, satU32_of_fits h.1, satU32_of_fits h.2, u32_enc h.1, u32_enc h.2, color_enc, pure_apply]
   | image rc d src =>
     simp only [fitsDraw, Bool.and_eq_true, fs_iff] at h
     obtain ⟨⟨hr, hd⟩, hs⟩ := h
@@ -1630,7 +1630,7 @@ def draw (b : ByteArray) : Draw → ByteArray
       (satU32 font.weight)) (satI32 font.tracking)) c) s
   | .pushClip r => rect (pad (b.push 2) 3) r
   | .popClip => pad (b.push 3) 3
-  | .textColor a z c => color (u32 (u32 (pad (b.push 7) 3) a) z) c
+  | .textColor a z c => color (u32 (u32 (pad (b.push 7) 3) (satU32 a)) (satU32 z)) c
   | .paint r p =>
     intLists (ints (str (u64 (rect (pad (b.push 4) 3) r) p.origin) p.shader) p.scalars) p.arrays
   | .shape r fill radius border corner shadow =>
