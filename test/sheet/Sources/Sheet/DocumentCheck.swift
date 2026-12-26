@@ -228,7 +228,7 @@ import CairnRender
                 "rebound on conflict")
         }
         try check(a.has("File exists · Choose a new name") && a.has("Current file unchanged") &&
-                  !a.has("All changes saved"), "missing or contradictory conflict feedback")
+                  !a.has("Saved") && !a.has("All changes saved"), "missing or contradictory conflict feedback")
         try a.snap("conflict")
         try a.toolbar(11)
         try a.drain()
@@ -242,11 +242,11 @@ import CairnRender
         try picker(a)(x)
         try a.drain()
         try check(a.has("Unsaved changes") && a.has("File exists · Choose a new name") &&
-                  !a.has("All changes saved") && a.window.isDocumentEdited, "dirty conflict")
+                  !a.has("Saved") && !a.has("All changes saved") && a.window.isDocumentEdited, "dirty conflict")
         try a.snap("conflict-dirty")
         try a.toolbar(11)
         try a.drain()
-        try check(!a.has("All changes saved") && a.has("File exists · Choose a new name"), "visible dirty conflict")
+        try check(!a.has("Saved") && !a.has("All changes saved") && a.has("File exists · Choose a new name"), "visible dirty conflict")
         try a.snap("conflict-dirty-info")
         try choose("Save As…")
         try picker(a)(nil)

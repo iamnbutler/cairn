@@ -163,7 +163,7 @@ starts as a header if it contains a label. The same applies to a labeled
 corner followed by consecutive four-digit periods when the rows have text
 labels and the body has numeric data. Use **Header row** to
 include or exclude that row from the sums. Edit header cells directly.
-**Rename** opens the optional table name in the bar. Return accepts it,
+**Name Table…** or **Rename** opens the optional table name in the bar. Return accepts it,
 clearing it removes the name, and Escape cancels the draft. Toggle alternating
 rows and column totals independently. Explicit cell fills take precedence over
 bands. The Items panel shows exact numeric sums under the column labels or
@@ -217,7 +217,7 @@ the selection. General shows a terminating decimal with up to twelve places or
 the exact fraction. Decimal, dollar currency and percent show two places.
 An existing format, unchanged rename or unchanged width preserves Redo. Use the paintbrush, Format menu or Format panel to
 set alignment, bold, italic and fill. Each choice changes just that attribute
-in the selection. The first swatch clears fill. Use Inspector or Info to
+in the selection. The first swatch clears fill. Use Info to
 return to the selection summary. Negative amounts display the ASCII minus before the dollar sign, as in
 `-$0.20`. The grid uses the same Core Text advances and font settings as
 layout. It keeps compact type and insets until the amount fits at the larger

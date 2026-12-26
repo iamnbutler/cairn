@@ -218,8 +218,8 @@ def withoutLines := click pasted lines
 def closed := command withoutLines panel
 def toggle : Event := .surface 9 (.key (.char 'i') { command := true, option := true })
 def opened := send closed #[toggle]
-#guard shows pasted "Inspector" && shows pasted "480" && shows pasted "Minimum" && shows pasted "Maximum"
-#guard (find pasted.laid lines).isSome && (find closed.laid lines).isNone && !shows closed "Inspector"
+#guard shows pasted "Info" && shows pasted "480" && shows pasted "Minimum" && shows pasted "Maximum"
+#guard (find pasted.laid lines).isSome && (find closed.laid lines).isNone && !shows closed "Info"
 #guard withoutLines.app != pasted.app && withoutLines.app.book == pasted.app.book &&
   withoutLines.app.doc == pasted.app.doc && withoutLines.ui.focus == some (editor withoutLines.app)
 #guard closed.app != withoutLines.app && opened.app == withoutLines.app &&
@@ -236,7 +236,7 @@ def draftOpen := command draftClosed panel
 #guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
 #guard (command closed lines).app == closed.app
 #guard summary pasted.app == { count := 4, numbers := 4, sum := 480, low := some 69, high := some 188 }
-#guard summary edge.app == {} && shows edge "Empty"
+#guard summary edge.app == {} && !shows edge "Empty" && shows edge "Number Format"
 #guard summary (send launch #[.paste "0"]).app == { count := 1, numbers := 1, sum := 0, low := some 0, high := some 0 }
 
 -- Blank space and a checkbox must not interrupt composition between down and up.

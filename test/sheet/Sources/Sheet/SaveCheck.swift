@@ -103,8 +103,14 @@ enum SaveCheck {
             try require(try cells() == expected, "reopened values differ")
             let keys = frame.ax.filter { $0.selected && $0.control?.claim == 16 }.compactMap { $0.control?.key }
             try require(keys == selected, "selection differs: \(keys)")
-            try shown("Selected " + range) // includes anchor and focus in order
-            try shown("All changes saved")
+            if selected.count == 1 {
+                try require(frame.ax.contains { $0.label == "Value at " + range && $0.control?.claim == 25 },
+                            "editor did not track the saved cell")
+            } else {
+                try shown("Selected " + range) // includes anchor and focus in order
+            }
+            try shown("Saved")
+            try require(!frame.ax.contains { $0.label == "Document" }, "repeated save status")
         }
 
         // Hold the actual adapter receipt while the engine receives a close,
@@ -180,7 +186,7 @@ enum SaveCheck {
         try deliver(held)
         try require(try cells() == before && Data(contentsOf: file.url) == snapshot, "late success changed undo")
         try shown("Unsaved changes")
-        try shown("Save your edits")
+        try require(!frame.ax.contains { $0.label == "Save your edits" }, "redundant save prompt")
         try capture("undo")
         try choose(59)
         let right = try execute(2)
@@ -192,7 +198,7 @@ enum SaveCheck {
         try deliver(right)
         try checkFinished()
         try shown("Saved")
-        try shown("All changes saved")
+        try require(command(59)?.enabled == false, "clean book writable after receipt")
         try capture("saved")
         try click(16, 1)
         try choose(61)
@@ -217,7 +223,7 @@ enum SaveCheck {
         try capture("failed")
         try choose(59)
         try deliver(execute(5))
-        try shown("All changes saved")
+        try shown("Saved")
         try require(try Data(contentsOf: file.url) == snapshot, "retry did not restore the first snapshot")
 
         // Fresh session only after the write finished AND its success reached the app.
@@ -266,7 +272,7 @@ enum SaveCheck {
         }
         func unverified(_ status: String) throws {
             try shown(status)
-            try require(!frame.ax.contains { $0.label == "All changes saved" }, "\(status) allowed close")
+            try require(!frame.ax.contains { $0.label == "Saved" || $0.label == "All changes saved" }, "\(status) allowed close")
             try require(try cells() == before && command(59)?.enabled == false, "\(status) lost A or enabled Save")
             try shown("Reopen to check")
         }
@@ -282,7 +288,7 @@ enum SaveCheck {
         func saveEdit(_ id: UInt32) throws {
             try choose(59)
             try deliver(execute(id))
-            try shown("All changes saved")
+            try shown("Saved")
             try shown("Pasted D6")
             try require(try cells() == edited, "save changed paste")
             try read(id + 1)
@@ -365,7 +371,7 @@ enum SaveCheck {
         try step(.paste("7"))
         try choose(59)
         try deliver(execute(5))
-        try shown("All changes saved")
+        try shown("Saved")
         var editedB = pasted
         editedB[43] = "7"
         editedB[115] = "1750"
@@ -482,7 +488,7 @@ enum SaveCheck {
             [key.id - 1, key.id + 1].map { .reply(.init(session: key.session, id: $0, target: key.target), answer) })
         try shown("Saving…")
         try require(try cells()[0] == "5" && command(59)?.enabled == false && command(61)?.enabled == false &&
-                    !frame.ax.contains { $0.label == "All changes saved" }, "lost callback reported saved")
+                    !frame.ax.contains { $0.label == "Saved" || $0.label == "All changes saved" }, "lost callback reported saved")
         print("worksheet · reversed duplicate and lost disk callback kept edits live")
         print("worksheet replay PASS · held undo, stale success, retry, reopen 128 cells + D6:E7, invalid read")
     }

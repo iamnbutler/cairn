@@ -196,7 +196,7 @@ enum ToolbarCheck {
             try require(try node(25, 86).label == "Value at D6" && frame.textInput?.text == "145" &&
                         shown("Pasted D6:E7") && (open ? shown("Count") && shown("Sum") && shown("4") &&
                         !shown("Count  4") && !shown("Sum  480") : shown("Count  4") && shown("Sum  480")), "selection and totals")
-            try require(shown("Inspector") == open && (lines != nil) == open && (!open ||
+            try require(shown("Info") == open && (lines != nil) == open && (!open ||
                         (lines?.role == .checkbox && shown("69") && shown("188") && shown("480") && shown("Minimum") && shown("Maximum"))),
                         "inspector details or AX")
         }
@@ -440,9 +440,12 @@ enum ToolbarCheck {
                 }
             }
             func chartText(_ label: String) -> Bool {
-                frame.draws.contains { draw in
-                    guard case let .text(p, _, _, text) = draw else { return false }
-                    return p.x >= frame.size.w - max(332, min(416, frame.size.w * 28 / 100)) + 16 && p.y < frame.size.h - 37 && text == label
+                guard let left = try? control(49, 0).rect.x else { return false }
+                return frame.draws.contains { draw in
+                    guard case let .text(p, font, _, text) = draw, text == label else { return false }
+                    let ink = TextSystem.shared.shape(font, text)
+                    return p.x >= left && p.x + ink.width <= frame.size.w - 16 &&
+                        p.y + ink.descent < frame.size.h - 37
                 }
             }
             let original = bars()
@@ -1178,7 +1181,8 @@ enum ToolbarCheck {
                   }).first else { throw SaveCheck.Failure("missing guidance \(text)") }
             let width = TextSystem.shared.shape(font, text).offsets.last ?? 0
             try require(width > 0 && label.rect.w + 1 >= width &&
-                        label.rect.x + width <= frame.size.w - 16, "clipped inspector guidance \(text)")
+                        label.rect.x + width <= frame.size.w - 16 && label.rect.y >= frame.size.h - 36 &&
+                        !shown("Save your edits"), "clipped footer guidance \(text)")
         }
         try require(!shown("Save to disk") && shown("Not saved"), "redundant new file guidance")
         try capture(window, frame, "blank-minimum")
@@ -1231,7 +1235,7 @@ enum ToolbarCheck {
         try capture(window, frame, "numbers")
         try resize(minimum)
         try require(!shown("######") && shown("126807"), "six-digit values hidden")
-        try checkGuidance("Save your edits")
+        try checkGuidance("Unsaved changes")
         try capture(window, frame, "numbers-minimum")
         // A real negative six-digit value and a nine-digit sum fit without
         // clipping the sign or substituting an overflow marker in the inspector.
@@ -1256,7 +1260,7 @@ enum ToolbarCheck {
             }
         }
         try require(checked == details, "missing inspector details \(checked)")
-        try checkGuidance("Save your edits")
+        try checkGuidance("Unsaved changes")
         try once { try key("z") }
         try resize(size)
         let filled = frame.ax.filter { $0.control?.claim == 16 }
@@ -1450,7 +1454,7 @@ enum ToolbarCheck {
                     frame.ax.filter(\.selected).map(\.label) == ["B3"],
                     "stale AX press over draft, selected \(frame.ax.filter(\.selected).map(\.label))")
         print("toolbar · stale checkbox and cell AX presses rejected while closing inspector")
-        try require(try frame.textInput?.text == "67" && !shown("Inspector") && node(25, 34).label == "B3", "lost draft")
+        try require(try frame.textInput?.text == "67" && !shown("Info") && node(25, 34).label == "B3", "lost draft")
         try once { try menu("^11") }
         try require(try node(12).checked == false, "draft reset gridlines")
         try require(try element("^12").accessibilityPerformPress(), "fresh AX retry")
@@ -1546,13 +1550,13 @@ enum ToolbarCheck {
         try require(pendingCaret == frame.textInput && shown("Saved"), "pending acknowledgement lost caret")
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
         try settle()
-        try require(shown("Saved") && shown("All changes saved"), "selection dirtied a saved file")
+        try require(shown("Saved") && !shown("Document"), "selection dirtied a saved file")
         try enabled(59, "Save", false)
         try enabled(61, "Reopen", true)
         try once { try menu("^61") }
         try require(try request(7) == .read, "File Reopen")
         try settle([.reply(id: 7, .bytes(snapshot))])
-        try require(value() == "511" && shown("All changes saved"), "File Reopen did not replace cells")
+        try require(value() == "511" && shown("Saved"), "File Reopen did not replace cells")
         try settle([.key(.right, Mods())])
         try require(try node(16, 19).selected, "reopen left arrows in field")
         try click(16, 18)
@@ -1955,8 +1959,13 @@ enum ToolbarCheck {
             for h: Int32 in [580, 639, 640, 728] {
                 try resize(Size(w: 864, h: h))
                 let required = ["Count", "Text", "Numbers", "Errors", "Blank results", "Numeric sum",
-                                "123456789011", "All changes saved"]
-                try require(required.allSatisfy(shown), "missing mixed selection details at \(h)")
+                                "123456789011"]
+                try require(shown("Saved") && !shown("Document") && required.allSatisfy(shown) &&
+                            frame.draws.contains { draw in
+                                guard case let .text(p, font, _, text) = draw, text == "Saved" else { return false }
+                                let ink = TextSystem.shared.shape(font, text)
+                                return p.y - ink.ascent >= h - 36 && p.y + ink.descent <= h
+                            }, "missing mixed selection details at \(h)")
                 for text in required {
                     let inside = frame.draws.contains { draw in
                         guard case let .text(p, font, _, str) = draw, str == text, p.x > 650 else { return false }

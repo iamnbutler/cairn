@@ -23,7 +23,10 @@ def Geometry.left (g : Geometry) (c : Fin colCount) := (g.columns.toList.take c.
 
 def geometry (s : Model) (size : Size) : Geometry :=
   let width := size.w.toNat
-  let side := if s.visiblePanel == .objects then min 416 (max 332 (width * 28 / 100))
+  -- At minimum width reserve six full columns, the gutter and the
+  -- final grip. End and Home then leave no clipped amount at either edge.
+  let itemMinimum := 864 - (6 * 74 + 5 + 36 + 2 * 12 + 1)
+  let side := if s.visiblePanel == .objects then min 416 (max itemMinimum (width * 28 / 100))
               else min 252 (max 204 (width * 22 / 100))
   let available := if s.inspector then width - side - 1 else width
   let margin := if available < 800 then 12 else if available < 1100 then 16 else 22

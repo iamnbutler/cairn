@@ -630,8 +630,8 @@ def panelTabs (m : TextMetrics) (s : Model) (ui : UI) (width : Nat) : Node :=
   let tab := fun i name =>
     chip ui (contextual s 49 i) name name (s.visiblePanel == [Panel.info,.format,.objects][i]?.getD .info)
       true false (if textWidth m name 12 650 > slot then 11 else 12)
-  let items := if s.page.objects.isEmpty then [tab 0 "Inspector", tab 1 "Format"]
-    else [tab 0 "Info", tab 1 "Format", tab 2 "Items"]
+  let items := [tab 0 "Info", tab 1 "Format"] ++
+    (if s.page.objects.isEmpty then [] else [tab 2 "Items"])
   .box { width := .fill, height := .fixed 49, justify := .center } none [
     rowOf 27 3 items ]
 
@@ -792,10 +792,11 @@ def tableBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (t : Wo
       match s.value p with | .error _ => true | _ => false
   let heading := rowOf 18 5 ([label "Numeric sums" 13 650 ink] ++
     if errors then [.box { width := .fill } none [], label "Excl. errors" 11 500 muted] else [])
-  let title := if t.name.isEmpty then "Untitled table" else t.name
-  [rowOf 28 6 [
-      .box { width := .fixed 165 } none [label (fitLabel m title 165 15 650) 15 650 ink],
-      chip ui (contextual s 53 0) "Rename" ("Rename " ++ title) false (canName s)],
+  let name := if t.name.isEmpty then
+      [chip ui (contextual s 53 0) "Name Table…" "Name Table" false (canName s)]
+    else [.box { width := .fixed 165 } none [label (fitLabel m t.name 165 15 650) 15 650 ink],
+      chip ui (contextual s 53 0) "Rename" ("Rename " ++ t.name) false (canName s)]
+  [rowOf 28 6 name,
     .box { width := .fill } none [
       toggle 1 "Header row" t.header, toggle 2 "Alternating rows" t.stripes,
       toggle 3 "Column totals" t.totals]] ++
@@ -824,9 +825,11 @@ def objectInspector (m : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : W
   let remove := rowOf 27 5 [chip ui (contextual s 51 0) ("Remove " ++ kind) ("Remove " ++ kind)
     false (objectPanel s) true]
   let hint := if !objectsReady s then "Finish editing first"
-    else if n == Workbook.maxObjects then "Sheet limit · 8 items" else "Source cells stay intact"
+    else if n == Workbook.maxObjects then "Sheet limit · 8 items" else ""
   fittedPanel m ui width 8 ([panelTabs m s ui width, title, line] ++ body ++
-    [.box { height := .fill } none [], line, rowOf 16 0 [label hint 12 450 muted], remove, line, displayOptions m s ui true])
+    [.box { height := .fill } none [], line] ++
+    (if hint.isEmpty then [] else [rowOf 16 0 [label hint 12 450 muted]]) ++
+    [remove, line, displayOptions m s ui true])
 
 def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   if s.generation ≥ 16777216 then
@@ -857,16 +860,19 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
   let extrema := if sel.anchor == sel.focus then [] else [
     stat metrics s ui available "Minimum" ((a.low.map number).getD "—") (some 1),
     stat metrics s ui available "Maximum" ((a.high.map number).getD "—") (some 2) ]
+  let showDetails := sel.anchor != sel.focus || s.editing || !(w.get p).source.isEmpty
+  -- The footer already reports ordinary progress. Preserve additional
+  -- guidance when a picker message or file warning takes its place.
+  let routine := s.verified && s.files.message.isEmpty && (fileStatus s).2 != red
   let panel (spacing : Nat) (more : List Node) : Node :=
     .box { width := .fixed width, height := .fill, background := some wash,
-           padding := ⟨0, 16, 10, 16⟩, gap := spacing, clip := true } none [
-      panelTabs metrics s ui width,
+           padding := ⟨0, 16, 10, 16⟩, gap := spacing, clip := true } none <|
+      [panelTabs metrics s ui width] ++ (if !showDetails then [] else [
       .box { width := .fill, gap := 4 } none (
         .box { width := .fill, axis := .row, justify := .stretch, align := .center } none
           (label title 13 650 ink :: if sel.anchor == sel.focus then []
             else [label (rangeName sel) addressSize 600 (if ui.windowFocused then accent else muted)])
-        :: (stats ++ more)),
-      line, numberChoices s ui,
+        :: (stats ++ more)), line]) ++ [numberChoices s ui,
       line, .box { width := .fill, gap := 4 } none [
         label "Display" 13 650 ink,
         if s.reuse.isSome then label (freezeSummary s) 13 500 muted
@@ -874,7 +880,7 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
           (freezeTitle s) (s.frozenRows > 0),
         displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
       .box { height := .fill } none [],
-      if (guidance s).isEmpty then .box {} none [] else
+      if routine || (guidance s).isEmpty then .box {} none [] else
         .box { width := .fill, gap := 7 } none [
           line, label "Document" 13 650 ink,
           label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
@@ -890,7 +896,9 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
 def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
   let (message, kind) := feedback s
-  let selection := if kind == red then "Selected " ++ rangeName s.page.selection else message
+  let selection := if kind == red || s.notice == .ready || s.notice == .updated then
+      if s.page.selection.anchor == s.page.selection.focus then "" else "Selected " ++ rangeName s.page.selection
+    else message
   let inInspector := s.inspector && s.visiblePanel == .info && s.canClose && s.files.binding.isSome
   let warning := if color != red || inInspector then [] else
     let detail := if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes"
@@ -901,7 +909,8 @@ def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
     .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
            background := some wash, gap } none <|
       [label state 12 550 color] ++ warning ++
-      [label whereText 12 450 muted, .box { width := .fill } none []] ++ details
+      (if whereText.isEmpty then [] else [label whereText 12 450 muted]) ++
+      [.box { width := .fill } none []] ++ details
   if (s.inspector && s.visiblePanel == .info) || s.page.selection.anchor == s.page.selection.focus then bar selection 10 [] else
   let count := label ("Count  " ++ toString a.count) 12 500 muted
   let mixed := a.count != a.numbers

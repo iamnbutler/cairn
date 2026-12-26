@@ -118,7 +118,8 @@ extension DocumentCheck {
         let a = try installed([])
         try SaveCheck.neutral(a.shown)
         try check(a.shown.ax.filter { $0.control?.claim == 16 }.allSatisfy { $0.value.isEmpty } &&
-                  a.has("Sheet 1") && !a.window.isDocumentEdited && a.window.title == "Untitled",
+                  a.has("Sheet 1") && a.has("Info") && !a.has("Empty") && !a.has("Selected A1") &&
+                  !a.has("Document") && !a.window.isDocumentEdited && a.window.title == "Untitled",
                   "startup must be blank")
         try check(try item("Quit Worksheet", in: "Worksheet").keyEquivalent == "q" &&
                   item("Close").keyEquivalent == "w" && item("Open…").keyEquivalent == "o", "native commands")
@@ -196,6 +197,7 @@ extension DocumentCheck {
         for _ in 1...4 { try read.input(.key(.down, Mods(shift: true))) }
         try read.toolbar(46)
         try read.drain()
+        try check(read.has("Name Table") && read.has("Info"), "table naming or panel switch")
         try read.pair("insert")
         try read.toolbar(47)
         try read.drain()
@@ -233,7 +235,10 @@ extension DocumentCheck {
         try a.input(.scroll(wheel, dx: -5000, dy: 0), .key(.finish, Mods(command: true)))
         try a.drain()
         let edge = try GridCheck.element(a.view, "^16#128").accessibilityFrame()
-        try check(edge.width == 74 && edge.height == 26, "H16 clipped \(edge)")
+        let c = try GridCheck.element(a.view, "^16#3").accessibilityFrame()
+        try check(edge.width == 74 && edge.height == 26 && c.width == 74 &&
+                  a.shown.ax.first { $0.control == .init(claim: 16, key: 2) }?.rect.w == 0,
+                  "expected six full columns C:H, got \(c), \(edge)")
         try a.input(.insertText("=B3+B2"))
         try check(a.shown.textInput?.rect.w == 74, "H16 editor clipped")
         try a.pair("edit-edge")

@@ -118,7 +118,7 @@ def again := command late redoRef
 #guard writes second 2 base.app.book.current && stale.app == second.app && !stale.app.canClose
 #guard app.receive second.app (.reply 1 .done) == (second.app, []) &&
   app.receive second.app (.reply 2 (.bytes .empty)) == (second.app, [])
-#guard saved.app.canClose && shows saved "Saved" && shows saved "All changes saved"
+#guard saved.app.canClose && shows saved "Saved" && !shows saved "Document"
 #guard !canSave saved.app && canReopen saved.app
 
 -- Real codec, all cells and directed corners. A read clears history only on success.
@@ -191,7 +191,7 @@ def blocked (s : Model) : Bool :=
   let localEdit := send rs #[.paste "7"]
   rs.app.doc == saved.app.doc && rs.app.book == saved.app.book && rs.app.field == saved.app.field &&
     rs.app.source == .stored bytesA && blocked rs.app && shows rs "Reopen to check" &&
-    !shows rs "All changes saved" &&
+    !shows rs "Saved" && !shows rs "All changes saved" &&
     blocked localEdit.app && canReopen localEdit.app
 def recovered := send (command (refused (.bytes foreign)) reopenRef) #[.reply 4 (.bytes bytesB)]
 #guard recovered.app.book == { current := reverse } && recovered.app.canClose &&

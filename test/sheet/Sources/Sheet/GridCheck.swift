@@ -767,7 +767,7 @@ enum GridCheck {
             for open in [true, false] {
                 let a = try cell(1).rect
                 let h = try cell(128).rect
-                try require(has("Inspector") == open && a.h == (size.h < 620 ? 26 : 28) && h.h == a.h && h.y - a.y == 15 * a.h &&
+                try require(has("Info") == open && a.h == (size.h < 620 ? 26 : 28) && h.h == a.h && h.y - a.y == 15 * a.h &&
                             a.w >= 74 && a.w <= 154 && h.w == a.w && h.x == a.x + 7 * a.w, "grid density")
                 print("grid", size, "inspector", open, "first/last", a, h)
                 for j in UInt32(0)..<16 {
