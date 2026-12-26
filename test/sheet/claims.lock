@@ -25,16 +25,16 @@
 23	move	retired	f8f859bfae2b83a9	Undo or redo the shared draft
 24	move	active	d0d7ed74b428c3bd	New Sheet
 25	move	active	f204e4090344e710	Edit in place or paste cells
-26	move	active	d23b61541cdf6815	Resize a column
-27	move	active	5cdd899b78496d5f	Freeze or unfreeze the first row
-28	move	active	c763a30954d255da	Adjust the focused column
+26	move	active	b99729326fa2e398	Resize a column
+27	move	active	8b667597a78f9337	Freeze or unfreeze the first row
+28	move	active	a3ea5695438ffd53	Adjust the focused column
 29	move	active	6279f85849da3ec2	Save the worksheet
-30	move	active	4bd9eff2899b5fd5	Clear contents
+30	move	active	9c493d5542e73085	Clear contents
 31	move	active	32c1625abdbb61bc	Undo a write
 32	move	active	c30aadb9d7ef8ba2	Redo a write
 33	move	active	5bdc0488bd291a53	Manage active sheet
 34	move	active	6547b535bdfb4fec	Edit sheet name
 35	move	active	7e741cdec59347cd	Switch sheets
-36	move	active	fb014683b5f9dfe2	Format selected cells
+36	move	active	2fbf7bedc4af3fdf	Format selected cells
 37	move	active	145b73f9d79aa583	Reopen the worksheet
 38	move	active	6c0b4ad24922c25d	Undo or redo the shared draft

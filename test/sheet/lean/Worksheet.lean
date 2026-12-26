@@ -285,6 +285,78 @@ move ^12 toggleGridlines (s : Model) "Show or hide gridlines" in ^1 where
 def canClear (s : Model) : Bool :=
   !s.editing && (summary s).count != 0
 
+-- The live no-op guard compares whole books. Check its equality semantics,
+-- including every nested source, style, selection and metadata field.
+deriving instance ReflBEq for Pos, Selection, Workbook.Align, Workbook.Fill, Workbook.NumberFormat,
+  Workbook.Style, Workbook.Cell, Workbook.Page, Workbook.Snapshot, Workbook.Book
+deriving instance LawfulBEq for Pos, Selection, Workbook.Align, Workbook.Fill, Workbook.NumberFormat,
+  Workbook.Style, Workbook.Cell, Workbook.Page, Workbook.Snapshot, Workbook.Book
+
+/-- The only allowed write is replacement of this exact page, including
+history eviction, clearing Redo and advancing the document. A failed check
+or an equal candidate leaves both stacks and the document alone. -/
+def checkedWrite (s t : Model) (page : Workbook.Page) : Prop :=
+  let b := s.book.current.replace page
+  match b.check with
+  | .error _ => sameDocument s t
+  | .ok _ =>
+    if b = s.book.current then sameDocument s t else
+      t.book = ⟨b, s.book.current.toSnapshot :: s.book.past.take (historyLimit - 1), []⟩ ∧
+      t.doc = s.doc.edit b ∧ (Workbook.update t.book .undo).state.current = s.book.current
+
+theorem change_exact (s : Model) (a : Workbook.Action) (page : Workbook.Page)
+    (write : s.book.apply a = s.book.commit (.ok (s.book.current.replace page)))
+    (commit : committed s a = true)
+    (updated : (Workbook.update s.book a).error = none → (perform s a).notice = .updated) :
+    checkedWrite s (changeBook s a) page := by
+  cases hc : (s.book.current.replace page).check with
+  | error e =>
+    have step : Workbook.update s.book a = ⟨s.book, some e⟩ := by
+      simp only [Workbook.update, write, Workbook.State.commit, hc]
+    simp only [checkedWrite, hc, changeBook]
+    split
+    · exact ⟨rfl, rfl⟩
+    · simp only [sameDocument, perform, step, Option.isNone_some, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte, and_self]
+  | ok u =>
+    have step : Workbook.update s.book a = ⟨⟨s.book.current.replace page,
+        s.book.current.toSnapshot :: s.book.past.take (historyLimit - 1), []⟩, none⟩ := by
+      simp only [Workbook.update, write, Workbook.State.commit, hc]
+    have notice := updated (by rw [step])
+    have current : (perform s a).book.current = s.book.current.replace page := by
+      simp only [perform, step]
+    simp only [checkedWrite, hc, changeBook, current, notice,
+      show (Notice.updated == Notice.updated) = true from rfl, Bool.and_true, beq_iff_eq]
+    split
+    · exact ⟨rfl,rfl⟩
+    · simp only [perform, step, commit, Option.isNone_none, Bool.and_self, ↓reduceIte]
+      exact ⟨trivial, trivial, rfl⟩
+
+def metadataWrite (s t : Model) (page : Workbook.Page) : Prop :=
+  t.field = s.field ∧ t.editing = s.editing ∧ t.inCell = s.inCell ∧ t.inField = s.inField ∧
+    t.naming = s.naming ∧ checkedWrite s t page
+
+theorem metadata_exact (s : Model) (a : Workbook.Action) (page : Workbook.Page)
+    (write : s.book.apply a = s.book.commit (.ok (s.book.current.replace page)))
+    (commit : committed s a = true)
+    (updated : (Workbook.update s.book a).error = none → (perform s a).notice = .updated) :
+    metadataWrite s (metadata s a) page :=
+  ⟨rfl, rfl, rfl, rfl, rfl, change_exact s a page write commit updated⟩
+
+def widthWrite (s t : Model) (c : Fin colCount) (w : Option Nat) : Prop :=
+  metadataWrite s t { s.page with widths := s.page.widths.set c.val w }
+
+theorem width_exact (s : Model) (c : Fin colCount) (w : Option Nat) :
+    widthWrite s (setWidth s c.val w) c w := by
+  simp only [setWidth, c.isLt, ↓reduceDIte, widthWrite]
+  apply metadata_exact _ _ _ rfl rfl
+  intro h; simp only [perform, h]
+
+theorem freeze_exact (s : Model) (rows : Nat) :
+    metadataWrite s (metadata s (.freeze rows)) { s.page with frozenRows := rows } := by
+  apply metadata_exact _ _ _ rfl rfl
+  intro h; simp only [perform, h]
+
 retire ^13 move "Clear contents" because "^30 uses durable workbook snapshots and preserves the page allocator."
 
 move ^30 clearContents (s : Model) (k : Nat) "Clear contents" in ^9 where
@@ -293,19 +365,11 @@ move ^30 clearContents (s : Model) (k : Nat) "Clear contents" in ^9 where
   enabled := canClear s && k == (scopedRef s clearRef).key
   on press
     emit := (clearCells s, [.focus (editor s)])
-    post t := t.book = s.book ∨
-      (t.book = (Workbook.update s.book .clear).state ∧
-       (Workbook.update t.book .undo).state.current.toSnapshot = s.book.current.toSnapshot)
+    post t := checkedWrite s t (s.page.mapSelected fun c => { c with source := "", legacyLabel := false })
     sound := by
       intro s k _
-      change (clearCells s).book = _ ∨ _
-      simp only [clearCells, changeBook, emit]
-      split
-      · exact Or.inl rfl
-      · cases h : (Workbook.update s.book .clear).error with
-        | some e => exact Or.inl (Workbook.rejected _ _ _ h)
-        | none => exact Or.inr ⟨rfl, Workbook.undo_write s.book .clear
-            (.ok (s.book.current.replace (s.page.mapSelected fun c => { c with source := "", legacyLabel := false }))) rfl h⟩
+      apply change_exact s .clear _ rfl rfl
+      intro h; simp only [perform, h]
 
 retire ^18 move "Resize a column" because "^26 uses durable workbook snapshots and preserves the page allocator."
 
@@ -315,15 +379,23 @@ move ^26 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
   enabled := k < colCount
   on doublePress
     apply := setWidth s k none
-    post t := t = setWidth s k none
-    sound := by intro s k _; rfl
+    post t := ∀ h : k < colCount, widthWrite s t ⟨k, h⟩ none
+    sound := by intro s k _ h; exact width_exact s ⟨k,h⟩ none
   on drag (d : Drag)
     apply := resizeColumn s k d
-    post t := d.released = false → t.book = s.book ∧ t.doc = s.doc ∧ t.field = s.field
+    post t := ∀ h : k < colCount,
+      let w := if d.dx = 0 then s.basis.2 else some (max 40 (min 640 ((s.basis.1 : Int) + d.dx).toNat))
+      if d.released then t.preview = none ∧ widthWrite s t ⟨k,h⟩ w
+      else t = { s with preview := some (⟨k,h⟩, w) }
     sound := by
       intro s k d _ h
-      simp only [apply, resizeColumn, h, Bool.false_eq_true, ↓reduceIte]
-      split <;> exact ⟨rfl,rfl,rfl⟩
+      simp only [apply, resizeColumn, beq_iff_eq, boundedWidth, Workbook.minWidth, Workbook.maxWidth]
+      split
+      · constructor
+        · simp only [setWidth, h, ↓reduceDIte, metadata, changeBook]
+          split <;> split <;> rfl
+        · exact width_exact { s with preview := none } ⟨k,h⟩ _
+      · rfl
 
 retire ^19 move "Freeze or unfreeze the first row" because "^27 uses durable workbook snapshots and preserves the page allocator."
 
@@ -333,12 +405,12 @@ move ^27 freeze (s : Model) (k : Nat) "Freeze or unfreeze the first row" in ^9 w
   enabled := k / 256 == s.slot && (k % 256 == 0 || (k % 256 == 1 && s.inspector))
   on press
     apply := metadata s (.freeze (if s.frozenRows == 0 then 1 else 0))
-    post t := t.field = s.field ∧ t.editing = s.editing
-    sound := by intro s k _; exact ⟨rfl, rfl⟩
+    post t := metadataWrite s t { s.page with frozenRows := if s.page.frozenRows == 0 then 1 else 0 }
+    sound := by intro s k _; exact freeze_exact s _
   on doublePress
     apply := metadata s (.freeze (if s.frozenRows == 0 then 1 else 0))
-    post t := t.field = s.field ∧ t.editing = s.editing
-    sound := by intro s k _; exact ⟨rfl, rfl⟩
+    post t := metadataWrite s t { s.page with frozenRows := if s.page.frozenRows == 0 then 1 else 0 }
+    sound := by intro s k _; exact freeze_exact s _
 
 move ^20 selectHeader (s : Model) (k : Nat) "Select rows or columns" in ^1 where
   does "Press a coordinate or drag along the headers."
@@ -380,10 +452,13 @@ move ^28 sizeSelected (s : Model) (k : Nat) "Adjust the focused column" in ^9 wh
   enabled := k / 256 == s.slot && k % 256 < 3
   on press
     apply := sizeCommand s (k % 256)
-    post t := t.field = s.field
+    post t := widthWrite s t s.page.selection.focus.col
+      (if k % 256 = 0 then none else
+        some (max 40 (min 640 ((s.basis.1 : Int) + if k % 256 = 1 then -12 else 12).toNat)))
     sound := by
       intro s k _
-      simp only [post, apply, sizeCommand, setWidth, Fin.isLt, ↓reduceDIte, metadata]
+      simp only [apply, sizeCommand, beq_iff_eq]
+      exact width_exact _ _ _
 
 theorem add_active (b : Workbook.State) (name : String)
     (ok : (Workbook.update b (.add name)).error = none) :
@@ -470,8 +545,13 @@ move ^36 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
   enabled := s.inspector && k / 256 == s.slot && k % 256 < formats.length
   on press
     emit := focusEditor (formatCells s (k % 256))
-    post t := t.field = s.field ∧ t.editing = s.editing
-    sound := by intro s k _; exact ⟨rfl, rfl⟩
+    post t := ∀ name fmt, formats[k % 256]? = some (name, fmt) →
+      metadataWrite s t (s.page.mapSelected fun c => { c with style.format := fmt })
+    sound := by
+      intro s k _ name fmt slot
+      simp only [emit, focusEditor, formatCells, slot, Option.getD_some]
+      apply metadata_exact _ _ _ rfl rfl
+      intro h; simp only [perform, h]
 
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
