@@ -1,6 +1,6 @@
 module
 
-public import Worksheet.Interaction
+public import Worksheet.Document
 
 @[expose] public section
 
@@ -10,15 +10,18 @@ open Cairn
 /-- Core Text metrics in the running app. -/
 def cfg : Runtime.Config := { metrics := TextMetrics.host }
 
+@[export worksheet_file_limit]
+def fileLimit (_ : UInt32) : UInt32 := Workbook.maxFileBytes.toUInt32
+
 @[export cairn_app_init]
-def appInit (w h scalePercent : UInt32) : Runtime.State Model :=
-  Runtime.initState (appFor cfg.metrics) cfg w h scalePercent
+def appInit (w h scalePercent : UInt32) : Document.Session Model :=
+  Runtime.initDocument (documentApp cfg) cfg w h scalePercent
 
 @[export cairn_app_step]
-def appStep (s : Runtime.State Model) (events : ByteArray) : Runtime.State Model :=
-  desktopBytes cfg s events
+def appStep (s : Document.Session Model) (events : ByteArray) : Document.Session Model :=
+  Client.step cfg s events
 
 @[export cairn_app_frame]
-def appFrame (s : Runtime.State Model) : ByteArray := Runtime.frameBytes Frame.boundary s
+def appFrame (s : Document.Session Model) : ByteArray := Runtime.documentFrameBytes Client.profile s
 
 end Sheet.Desktop

@@ -4,6 +4,7 @@ import CairnCapture
 import CairnFrame
 import CairnHost
 import Foundation
+import UniformTypeIdentifiers
 
 let app = LeanApp(
     module: runtime_initialize_sheet_Worksheet_Abi,
@@ -13,17 +14,17 @@ let app = LeanApp(
     codec: FrameV1Codec())
 
 let size = Size(w: 944, h: 728)
-if let code = MapCapture.main(CommandLine.arguments, size: size, core: { LeanCore(app) }) {
+if let code = MapCapture.main(CommandLine.arguments, size: size, core: { ReplayCore(app) }) {
     exit(code)
 }
 if CommandLine.arguments.contains("--save-check") {
     exit(SaveCheck.run(app: app, size: size))
 }
 @MainActor
-func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
+func worksheetToolbar() -> NativeToolbar {
     // The worksheet currently uses a light paper palette, including its tabs.
     NSApplication.shared.appearance = NSAppearance(named: .aqua)
-    let toolbar = NativeToolbar(identifier: "Worksheet.WorkbookCommands.v4", items: [
+    return NativeToolbar(identifier: "Worksheet.WorkbookCommands.v5", items: [
         .command(.init(claim: 31), symbol: "arrow.uturn.backward", alternatives: [.init(claim: 38), .init(claim: 41)]),
         .command(.init(claim: 32), symbol: "arrow.uturn.forward", alternatives: [.init(claim: 38, key: 1)]),
         .space, .command(.init(claim: 24), symbol: "plus.rectangle.on.rectangle", priority: .high),
@@ -31,18 +32,32 @@ func worksheet(_ app: LeanApp, _ size: Size, world: World) -> CairnApp.Config {
         .command(.init(claim: 47), symbol: "chart.bar", priority: .high),
         .command(.init(claim: 39), symbol: "function", priority: .high),
         .flexibleSpace, .space,
-        .command(.init(claim: 29), symbol: "square.and.arrow.down", priority: .high),
-        .command(.init(claim: 37), symbol: "arrow.clockwise", priority: .low),
+        .command(.init(claim: 59), symbol: "square.and.arrow.down", priority: .high),
+        .command(.init(claim: 61), symbol: "arrow.clockwise", priority: .low),
         .space, .command(.init(claim: 48), symbol: "paintbrush", priority: .high),
         .command(.init(claim: 11), symbol: "sidebar.right", priority: .high)
     ], queuedShortcuts: true, initialDisplayMode: .iconOnly,
        slotKeyMasks: [.init(claim: 46): 0, .init(claim: 47): 0,
                       .init(claim: 39): 0, .init(claim: 31): 7, .init(claim: 32): 255, .init(claim: 24): 255,
-                      .init(claim: 29): 255, .init(claim: 37): 255])
-    return CairnApp.Config(title: "Worksheet", size: size, toolbar: toolbar,
-                           makeWorld: { _ in world }) { LeanCore(app) }
+                      .init(claim: 59): 255, .init(claim: 61): 255])
 }
 
+func workbookLimits() -> DocumentLimits {
+    DocumentLimits(file: worksheet_file_limit(0), recovery: worksheet_file_limit(0))
+}
+
+@MainActor
+func worksheet(_ app: LeanApp, _ size: Size) -> CairnDocumentApp.Config {
+    // A command-line build has no exported type declaration. Resolve the
+    // extension dynamically there. A packaged app declares our own type.
+    let type = UTType("com.iamnbutler.worksheet.sheet") ?? UTType(filenameExtension: "sheet", conformingTo: .data)
+    return .init(title: "Worksheet", size: size, app: app, limits: workbookLimits(),
+                 toolbar: worksheetToolbar(), contentType: type)
+}
+
+if CommandLine.arguments.contains("--document-check") {
+    exit(DocumentCheck.run(app, size))
+}
 if CommandLine.arguments.contains("--grid-check") {
     exit(GridCheck.run(app: app, size: size))
 }
@@ -60,12 +75,4 @@ if let option = unsupportedOption(CommandLine.arguments) {
     FileHandle.standardError.write(Data("Unknown Worksheet option \(option)\n".utf8))
     exit(64)
 }
-do {
-    let file = try DemoFile(in: DemoFile.package.appendingPathComponent(".worksheet"))
-    MainActor.assumeIsolated {
-        CairnApp.main(worksheet(app, size, world: file.world()))
-    }
-} catch {
-    print("Cannot open the private worksheet directory. Check permissions or close the other instance.")
-    exit(1)
-}
+CairnDocumentApp.main(worksheet(app, size))

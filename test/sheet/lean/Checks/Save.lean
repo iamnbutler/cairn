@@ -9,7 +9,7 @@ namespace Sheet.Desktop.Tests.Save
 open Cairn
 
 /-- The actual enabled Save handler sends an exact, decodable snapshot. -/
-theorem save_dispatch (s : Model) (enabled : canSave s = true)
+theorem save_dispatch (s : Model) (legacy : s.files.native = false) (enabled : canSave s = true)
     (fresh : s.doc.nextTicket ≤ s.nextReq) :
     ∀ bytes, Workbook.encode s.book.current = .ok bytes →
     (app.update s (.press (scopedRef s saveRef))).2 =
@@ -18,7 +18,7 @@ theorem save_dispatch (s : Model) (enabled : canSave s = true)
   intro bytes enc
   have route : app.update s (.press (scopedRef s saveRef)) = saveWorksheet.press.emit s (scopedRef s saveRef).key := by
     change (if saveWorksheet.enabled s (scopedRef s saveRef).key then saveWorksheet.press.emit s (scopedRef s saveRef).key else (s, [])) = _
-    exact ite_eq_left (by simp only [saveWorksheet.enabled, enabled, BEq.rfl, Bool.and_true])
+    exact ite_eq_left (by simp only [saveWorksheet.enabled, saveEnabled, legacy, Bool.not_false, ↓reduceIte, enabled, BEq.rfl, Bool.and_true])
   simp only [canSave, idle, DocumentSave.dirty, DocumentSave.pending, Bool.and_eq_true,
     Bool.not_eq_true', Option.isSome_eq_false_iff, Option.isNone_iff_eq_none,
     decide_eq_true_eq] at enabled
@@ -29,7 +29,7 @@ theorem save_dispatch (s : Model) (enabled : canSave s = true)
     rw [DocumentSave.save, dite_eq_left ok]
     exact List.cons_ne_nil _ _
   rw [route]
-  simp only [saveWorksheet.press.emit, saveFile, enc, issue]
+  simp only [saveWorksheet.press.emit, requestSave, legacy, Bool.false_eq_true, ↓reduceIte, saveFile, enc, issue]
   exact ⟨congrArg (List.cons (Effect.focus (editor s)))
     ((snapshot s).save_snapshot (fun _ => bytes) s.nextReq sent).2.2.2.2.2, Workbook.decode_encode _ _ enc⟩
 
@@ -85,7 +85,7 @@ theorem refused_bytes (s : Model) (bytes : ByteArray)
   · change t.canClose = false
     simp only [Model.canClose, kept.2, Bool.and_false]
   · change (if saveWorksheet.enabled t (scopedRef t saveRef).key then saveWorksheet.press.emit t (scopedRef t saveRef).key else (t, [])) = (t, [])
-    simp only [saveWorksheet.enabled, canSave, kept.2, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    simp only [saveWorksheet.enabled, saveEnabled, canSave, kept.2, ite_self, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 def boot := send launch #[.clock {}]
 def fresh := send boot #[.reply 0 (.failed .notFound "new file")]

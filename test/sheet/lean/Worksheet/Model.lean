@@ -1,7 +1,7 @@
 module
 
 public import Cairn
-public import Sheet.Workbook
+public import Worksheet.Files
 
 /-! The sheet owns all data and history. The file session and draft live outside the undo stacks. -/
 
@@ -24,12 +24,12 @@ def clearRef : ControlRef := ⟨30, 0⟩
 def undoRef : ControlRef := ⟨31, 0⟩
 def redoRef : ControlRef := ⟨32, 0⟩
 
-def saveRef : ControlRef := ⟨29, 0⟩
-def reopenRef : ControlRef := ⟨37, 0⟩
+def saveRef : ControlRef := ⟨59, 0⟩
+def reopenRef : ControlRef := ⟨61, 0⟩
 def inspectorRef : ControlRef := ⟨11, 0⟩
 def gridlinesRef : ControlRef := ⟨12, 0⟩
 
--- A logical name. Only the demo host chooses the containing directory.
+-- Logical path for the pure single-file regression traces only.
 def fileName := "bakery.sheet"
 
 inductive Source where
@@ -130,6 +130,7 @@ structure Model where
   highlighted : Nat := 0
   offerNames : Bool := false
   pointing : Option Selection := none
+  files : Files := {}
 deriving BEq, Repr
 
 def Model.page (s : Model) := s.book.current.active
@@ -293,6 +294,36 @@ def receive (s : Model) : Msg → Model × List Effect
         else ({ s with doc, fileNotice := .writeFailed }, [])
       | none => (s, [])
   | _ => (s, [])
+
+def Model.draft (s : Model) : Draft :=
+  ⟨s.doc.revision, editor s, s.field.textString, s.field.marked, s.page.selection, s.editing, s.reuse⟩
+
+def saveEnabled (s : Model) : Bool :=
+  if !s.files.native then canSave s else
+    s.files.idle && !s.editing && s.verified && (s.doc.dirty || s.files.lease.isNone)
+
+def reopenEnabled (s : Model) : Bool :=
+  if !s.files.native then canReopen s else
+    s.files.idle && !s.editing && s.files.lease.isSome && (!s.doc.dirty || !s.verified) &&
+      s.nextSlot + Workbook.maxPages ≤ 16777216
+
+def saveAsEnabled (s : Model) : Bool := s.files.native && s.files.idle && !s.editing
+
+def requestSave (s : Model) (copy : Bool) : Model × List Effect :=
+  if s.files.native then
+    ({ s with files := s.files.freeze copy none s.doc.revision s.book.current, fileNotice := .none }, [])
+  else
+    let (t, es) := saveFile s
+    (t, .focus (editor s) :: es)
+
+def requestRead (s : Model) : Model × List Effect :=
+  if s.files.native then
+    let l := s.files.lease.getD 0
+    let job := if s.doc.dirty && !s.files.different then Document.Command.recheck l else .reread l
+    ({ s with files := { s.files.enqueue job with message := "" }, verified := false, fileNotice := .none }, [])
+  else
+    let (t, es) := readFile s
+    (t, .focus (editor s) :: es)
 
 def committed (s : Model) (a : Workbook.Action) : Bool :=
   match a with

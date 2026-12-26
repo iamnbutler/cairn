@@ -29,6 +29,8 @@ def check_link():
 def check_audit():
     theorems = report("audit.json")["theorems"]
     for name in ("Sheet.Codec.decode_encode", "Sheet.Workbook.decode_encode", "Sheet.Workbook.decode_checked", "Sheet.Checks.Codec.fixture_roundtrip",
+                 "Sheet.Desktop.Client.consent_required", "Sheet.Desktop.Client.late_dirty",
+                 "Sheet.Desktop.Files.enqueue_order", "Sheet.Desktop.Files.freeze_snapshot",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
                  "Sheet.Desktop.copyAmount_effect", "Sheet.Desktop.objects_exact", "Sheet.Desktop.context_fits", "Sheet.Desktop.Scale.inside",
@@ -117,7 +119,7 @@ def check_fuzz():
 def check_walk(result):
     require(result["mode"] == "runtime" and result["sequences"] == 10 and result["stepsRun"] == 400
             and result["failingSequences"] == 0, "incomplete runtime fuzz run")
-    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^43", "^44", "^20", "^21", "^45", "^37", "^38", "^24", "^29", "^33", "^56", "^35", "^46", "^47", "^48", "^49", "^50", "^51", "^52", "^53", "^54", "^55", "^39", "^40", "^41"):
+    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^43", "^44", "^20", "^21", "^45", "^61", "^38", "^24", "^59", "^60", "^57", "^58", "^33", "^56", "^35", "^46", "^47", "^48", "^49", "^50", "^51", "^52", "^53", "^54", "^55", "^39", "^40", "^41"):
         checks = result["claims"][ref]["checks"]
         require(checks["presence"] == 410, f"{ref} missing initial or step presence checks")
         if ref in ("^31", "^32"):

@@ -39,6 +39,10 @@ capture: build
 	python3 check.py capture
 
 native: build
+	mkdir -p build
+	.build/debug/Sheet --document-check >build/document.log || { cat build/document.log; exit 1; }
+	cat build/document.log
+	@grep -qx "worksheet documents PASS" build/document.log
 	python3 check.py link
 	mkdir -p build
 	.build/debug/Sheet --save-check >build/save.log || { cat build/save.log; exit 1; }

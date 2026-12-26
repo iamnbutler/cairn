@@ -5,7 +5,7 @@ import CairnRender
 import Synchronization
 
 /// Observe only the separate, untimed pass, after engine coalescing.
-private final class GridTrace: BoundaryCodec {
+final class GridTrace: BoundaryCodec {
     let events = Mutex<[Event]>([])
     let base: any BoundaryCodec
 
@@ -62,8 +62,10 @@ enum GridCheck {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let world = World(devices: .inert)
         world.holdRequests()
-        let config = worksheet(app, size, world: world)
-        let engine = Engine(size: size, scalePercent: 200, world: config.makeWorld(true), makeCore: config.makeCore)
+        let config = CairnApp.Config(title: "Worksheet", size: size, toolbar: worksheetToolbar()) {
+            ReplayCore(app)
+        }
+        let engine = Engine(size: size, scalePercent: 200, world: world, makeCore: config.makeCore)
         let view = HostView(engine: engine, renderer: config.makeRenderer(),
                             size: NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
         let board = NSPasteboard(name: .init("cairn.grid.\(UUID().uuidString)"))
@@ -87,7 +89,7 @@ enum GridCheck {
             frame = p.frame
             try require(!window.isVisible && !window.isKeyWindow, "window shown")
         }
-        try settle([.reply(id: 0, .failed(.notFound, "new"))])
+        try settle()
         func node(_ claim: UInt32, _ key: UInt32 = 0) throws -> AxNode {
             guard let n = frame.ax.first(where: { $0.control == .init(claim: claim, key: key) }) else {
                 throw SaveCheck.Failure("missing ^\(claim)#\(key)")
@@ -317,7 +319,7 @@ enum GridCheck {
         func snapshot(_ name: String, small: Bool = false) throws {
             try ToolbarCheck.capture(window, frame, name)
             if small {
-                let url = DemoFile.package.appendingPathComponent("build/toolbar-check/\(name)-1x.png")
+                let url = sheetPackage.appendingPathComponent("build/toolbar-check/\(name)-1x.png")
                 try Renderer().image(frame, scale: 1).writePNG(to: url)
             }
         }
@@ -1013,7 +1015,7 @@ enum GridCheck {
         // AppKit may let an IME consume a click. Exercise the pointer records
         // that reach Lean after a native explicit mark of the same digit.
         func documentCommands(_ enabled: Bool) throws {
-            for id in ["^29", "^30"] {
+            for id in ["^59", "^30"] {
                 guard let (m, i) = surfaces.bar?.find(id) else { throw SaveCheck.Failure("missing \(id)") }
                 m.update()
                 try require(m.items[i].isEnabled == enabled, "\(id) during composition")

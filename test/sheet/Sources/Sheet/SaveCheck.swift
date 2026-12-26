@@ -17,7 +17,7 @@ enum SaveCheck {
     }
 
     static func fixture() throws -> String {
-        try String(contentsOf: DemoFile.package.appendingPathComponent("values.tsv"), encoding: .utf8)
+        try String(contentsOf: sheetPackage.appendingPathComponent("values.tsv"), encoding: .utf8)
     }
 
     /// Check actual frame data also after reopening arbitrary v1 bytes.
@@ -25,7 +25,7 @@ enum SaveCheck {
         let forbidden = ["Bread", "Pastries", "Cakes", "Coffee", "Tea", "Retail", "Catering",
                          "Refunds", "Total", "Net sales", "Oct", "Receipt", "Day total", "Column total"]
         try require(frame.ax.allSatisfy { n in
-            !forbidden.contains(n.label) && !["Bakery", "USD", "$", "October 2026", DemoFile.name].contains {
+            !forbidden.contains(n.label) && !["Bakery", "USD", "$", "October 2026", "bakery.sheet"].contains {
                 n.label.contains($0) || n.value.contains($0)
             }
         }, "sample label or private storage in worksheet")
@@ -41,7 +41,7 @@ enum SaveCheck {
         let thread = Thread {
             defer { done.signal() }
             do {
-                try replay(LeanCore(app), size)
+                try replay(app, size)
                 status.withLock { $0 = 0 }
             } catch {
                 print("worksheet replay failed: \(error)")
@@ -49,32 +49,25 @@ enum SaveCheck {
         }
         thread.stackSize = 64 << 20
         thread.start()
-        done.wait()
+        while done.wait(timeout: .now()) != .success { RunLoop.current.run(until: Date().addingTimeInterval(0.002)) }
         return status.withLock { $0 }
     }
 
-    static func replay(_ core: LeanCore, _ size: Size) throws {
-        let output = DemoFile.package.appendingPathComponent("build/save-check")
+    static func replay(_ app: LeanApp, _ size: Size) throws {
+        let output = sheetPackage.appendingPathComponent("build/save-check")
         let fm = FileManager.default
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         let scratch = output.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: scratch) }
-        let file = try DemoFile(in: scratch)
-        try require((try? DemoFile(in: scratch)) == nil, "second writer admitted")
+        try projection(app, size)
+        try aggregate(app, size)
+        let file = DiskReplay(app, size, scratch)
+        defer { try? file.end() }
         let renderer = try Renderer()
-        let world = file.world()
-        let inbox = Mutex<[Event]>([])
-        let ready = DispatchSemaphore(value: 0)
-        world.send = { events in
-            inbox.withLock { $0.append(contentsOf: events) }
-            ready.signal()
-        }
-        var frame = Frame(size: size, draws: [])
-        func step(_ events: Event...) throws {
-            core.step(events)
-            frame = try core.frame()
-        }
+        var frame: Frame { file.frame.frame }
+        func step(_ events: Event...) throws { try file.step(events.map(DocumentEvent.input)) }
+        func deliver(_ reply: DocumentEvent) throws { try file.step([reply]) }
         func control(_ claim: UInt32, _ key: UInt32 = 0) -> AxNode? {
             frame.ax.first { $0.control == ControlRef(claim: claim, key: key) }
         }
@@ -114,37 +107,9 @@ enum SaveCheck {
             try shown("All changes saved")
         }
 
-        // Hold the callback after disk I/O. Nothing reaches Lean until step(reply).
-        func execute(_ id: UInt32) throws -> Event {
-            let requests = frame.effects.filter { if case .request = $0 { true } else { false } }
-            guard requests.count == 1, case .request(id, let request) = requests[0] else {
-                throw Failure("expected one request with id \(id)")
-            }
-            world.run(requests, [])
-            try require(ready.wait(timeout: .now() + 10) == .success, "file callback timeout")
-            let events = inbox.withLock { queue in defer { queue.removeAll() }; return queue }
-            guard events.count == 1, case .reply(id, let reply) = events[0], world.unanswered.isEmpty else {
-                throw Failure("unsettled or mismatched callback \(id)")
-            }
-            switch (request, reply) {
-            case let (.writeFile(_, data), .done), let (.readFile(_), .bytes(data)):
-                try require(try Data(contentsOf: file.url) == Data(data), "disk bytes differ for \(id)")
-                print("worksheet \(id) · \(request.kindCode == 1 ? "wrote" : "read") \(data.count) bytes")
-            case (_, .failed(let fault, _)): print("worksheet \(id) · \(fault)")
-            default: throw Failure("unexpected file response")
-            }
-            return events[0]
-        }
-        func start() throws {
-            try require(world.unanswered.isEmpty && inbox.withLock { $0.isEmpty }, "restart with outstanding work")
-            world.reset()
-            core.start(size: size, scalePercent: 200)
-            try step(.clock(HostClock.now()))
-            try require(command(29)?.enabled == false, "save available before first read")
-            try step(execute(0))
-        }
-
-        try start()
+        func execute(_ id: UInt32) throws -> DocumentEvent { try file.execute(id) }
+        func start() throws { try file.start() }
+        try file.start(new: true)
         try shown("Not saved")
         try neutral(frame)
         try require(try cells().allSatisfy(\.isEmpty) && control(16, 1)?.selected == true, "new worksheet")
@@ -168,59 +133,59 @@ enum SaveCheck {
         try shown("480")
         try shown("Count")
         try shown("4")
-        try choose(29)
+        try choose(59)
         let held = try execute(1)
         let snapshot = try Data(contentsOf: file.url)
         try shown("Saving…")
         try capture("saving")
         try choose(31)
-        try require(try cells() == before && command(37)?.enabled == false && command(29)?.enabled == false, "pending undo")
-        try step(held)
+        try require(try cells() == before && command(61)?.enabled == false && command(59)?.enabled == false, "pending undo")
+        try deliver(held)
         try require(try cells() == before && Data(contentsOf: file.url) == snapshot, "late success changed undo")
         try shown("Unsaved changes")
         try shown("Save your edits")
         try capture("undo")
-        try choose(29)
+        try choose(59)
         let right = try execute(2)
         let original = try Data(contentsOf: file.url)
         try require(original != snapshot, "second save kept the paste")
-        try step(held)
+        try deliver(held)
         try shown("Saving…")
-        try step(right)
+        try deliver(right)
         try shown("Saved")
         try shown("All changes saved")
         try capture("saved")
         try click(16, 1)
-        try choose(37)
-        try step(execute(3))
+        try choose(61)
+        try deliver(execute(3))
         try verify(before, [44], "D6")
 
         // Deny creation of the host's temporary file in our own directory.
         try step(block)
-        try choose(29)
+        try choose(59)
         try require(chmod(scratch.path, 0o500) == 0, "chmod")
         defer { chmod(scratch.path, 0o700) }
         let failure = try execute(4)
         try require(chmod(scratch.path, 0o700) == 0, "restore permissions")
-        try step(failure)
+        try deliver(failure)
         try shown("Save failed · Retry")
-        try require(try cells() == pasted && command(29)?.label == "Retry", "retry state")
+        try require(try cells() == pasted && command(59)?.label == "Retry", "retry state")
         try capture("failed")
-        try choose(29)
-        try step(execute(5))
+        try choose(59)
+        try deliver(execute(5))
         try shown("All changes saved")
         try require(try Data(contentsOf: file.url) == snapshot, "retry did not restore the first snapshot")
 
         // Fresh session only after the write finished AND its success reached the app.
         try start()
         try verify(pasted, [44, 45, 52, 53], "D6:E7")
-        try require(command(29)?.enabled == false, "clean file can be overwritten by starter")
+        try require(command(59)?.enabled == false, "clean file can be overwritten by starter")
         try capture("reopened")
         try Data([1, 0]).write(to: file.url, options: .atomic) // truncated v1
-        try choose(37)
+        try choose(61)
         let corrupt = try execute(1)
         try step(.insertText("987"))
-        try step(corrupt)
+        try deliver(corrupt)
         try shown("Invalid file")
         try shown("Editing")
         try require(frame.textInput?.text == "987", "read discarded draft")
@@ -228,16 +193,14 @@ enum SaveCheck {
         try step(.key(.escape, Mods()))
         try require(try cells() == pasted, "read discarded cells")
         try start()
-        try shown("Invalid file")
-        try require(command(29)?.enabled == false, "corrupt file writable at launch")
+        try require(file.frame.binding == nil && command(59)?.enabled == false, "corrupt file writable at launch")
         try require(try Data(contentsOf: file.url) == Data([1, 0]), "invalid file overwritten")
         try fm.removeItem(at: file.url)
         let sentinel = scratch.appendingPathComponent("unrelated")
         try snapshot.write(to: sentinel)
         try fm.createSymbolicLink(at: file.url, withDestinationURL: sentinel)
-        try start()
-        try shown("Read failed")
-        try require(command(29)?.enabled == false, "symlink writable at launch")
+        do { try start(); throw Failure("accepted symlink") }
+        catch DocumentFailure.unsafe {}
         try require(try Data(contentsOf: sentinel) == snapshot, "symlink target changed")
         try fm.removeItem(at: file.url)
 
@@ -247,18 +210,20 @@ enum SaveCheck {
             try start()
             try verify(before, [44], "D6")
         }
-        func read(_ id: UInt32, expecting fault: Fault? = nil) throws {
-            try choose(37)
+        func read(_ id: UInt32, expecting fault: DocumentFailure? = nil) throws {
+            try choose(61)
             let event = try execute(id)
             if let fault {
-                guard case .reply(_, .failed(fault, _)) = event else { throw Failure("expected \(fault)") }
+                if fault == .io(ENOENT), case .reply(_, .observed(let o)) = event, o.bytes == nil { }
+                else if case .reply(_, .failed(fault)) = event { }
+                else { throw Failure("expected \(fault), got \(event)") }
             }
-            try step(event)
+            try deliver(event)
         }
         func unverified(_ status: String) throws {
             try shown(status)
             try require(!frame.ax.contains { $0.label == "All changes saved" }, "\(status) allowed close")
-            try require(try cells() == before && command(29)?.enabled == false, "\(status) lost A or enabled Save")
+            try require(try cells() == before && command(59)?.enabled == false, "\(status) lost A or enabled Save")
             try shown("Reopen to check")
         }
         var edited = before
@@ -266,13 +231,13 @@ enum SaveCheck {
         edited[115] = "1667"
         func protected(_ data: Data) throws {
             try require(try cells() == edited && command(31)?.enabled == true, "lost paste or undo")
-            try require(command(29)?.enabled == false && command(37)?.label == "Recheck", "unseen data writable")
+            try require(command(59)?.enabled == false && command(61)?.label == "Recheck", "unseen data writable")
             try require(try Data(contentsOf: file.url) == data, "unseen data changed")
             try shown("Unsaved changes")
         }
         func saveEdit(_ id: UInt32) throws {
-            try choose(29)
-            try step(execute(id))
+            try choose(59)
+            try deliver(execute(id))
             try shown("All changes saved")
             try shown("Pasted D6")
             try require(try cells() == edited, "save changed paste")
@@ -284,7 +249,7 @@ enum SaveCheck {
         let foreign = Data("unrelated notes\n".utf8)
         try foreign.write(to: file.url, options: .atomic)
         try read(1)
-        try unverified("Invalid file")
+        try unverified("Unsupported version · Try a newer app")
         try capture("unverified")
         try step(.paste("7"))
         try protected(foreign)
@@ -297,12 +262,13 @@ enum SaveCheck {
 
         try loadA()
         try snapshot.write(to: file.url, options: .atomic)
-        try choose(37)
+        try choose(61)
         let other = try execute(1)
-        try step(.reply(id: 0, .bytes(Array(snapshot))))
+        let stale = DocumentKey(session: file.frame.session, id: 1, target: .file(.reread, 2))
+        try deliver(.reply(stale, .observed(.init(lease: 200, bytes: Array(snapshot)))))
         try shown("Reading…")
         try step(.paste("7"))
-        try step(other)
+        try deliver(other)
         try shown("Reopen skipped")
         try protected(snapshot)
         try read(2)
@@ -314,10 +280,10 @@ enum SaveCheck {
         print("worksheet · held B protected through recheck, edited A recovered")
 
         try loadA()
-        try choose(37)
+        try choose(61)
         let unchanged = try execute(1)
         try step(.paste("7"))
-        try step(unchanged)
+        try deliver(unchanged)
         try saveEdit(2)
         print("worksheet · held unchanged A allowed save")
 
@@ -326,33 +292,35 @@ enum SaveCheck {
         try snapshot.write(to: file.url, options: .atomic)
         try step(.paste("7"))
         for id: UInt32 in [1, 2] {
-            try choose(29)
-            try step(execute(id))
+            try choose(id == 1 ? 59 : 61)
+            try deliver(execute(id))
             try require(try cells() == edited && Data(contentsOf: file.url) == snapshot, "unguarded write")
-            try shown("Save failed · Retry")
+            try shown("File changed · Use Save As")
+            try require(command(59)?.enabled == false, "unguarded Retry")
         }
         try original.write(to: file.url, options: .atomic)
-        try saveEdit(3)
+        try read(3)
+        try saveEdit(4)
         print("worksheet · external change without Reopen blocked Save and Retry")
 
         try loadA()
         try require(chmod(file.url.path, 0) == 0, "deny read")
-        try read(1, expecting: .denied)
+        try read(1, expecting: .io(EACCES))
         try require(chmod(file.url.path, 0o600) == 0, "restore read")
         try unverified("Read failed")
         try fm.removeItem(at: file.url)
-        try read(2, expecting: .notFound)
+        try read(2, expecting: .io(ENOENT))
         try unverified("Read failed")
         try fm.createSymbolicLink(at: file.url, withDestinationURL: sentinel)
-        try read(3, expecting: .denied)
+        try read(3, expecting: .unsafe)
         try unverified("Read failed")
         try fm.removeItem(at: file.url)
         try snapshot.write(to: file.url, options: .atomic)
         try read(4)
         try verify(pasted, [44, 45, 52, 53], "D6:E7")
         try step(.paste("7"))
-        try choose(29)
-        try step(execute(5))
+        try choose(59)
+        try deliver(execute(5))
         try shown("All changes saved")
         var editedB = pasted
         editedB[43] = "7"
@@ -368,8 +336,8 @@ enum SaveCheck {
         try step(.paste("0.1\t0.2\t=D1+E1\t-0.20\t=1+"))
         let migrated = try cells()
         try require(migrated.prefix(7) == ["-1", "0", "", "0.1", "0.2", "0.3", "-0.2"], "migration \(migrated.prefix(8))")
-        try choose(29)
-        try step(execute(1))
+        try choose(59)
+        try deliver(execute(1))
         try start()
         try require(try cells() == migrated, "v4 reload after migration")
         try click(16, 7)
@@ -378,19 +346,18 @@ enum SaveCheck {
         try require(frame.textInput?.text == "=1+", "lost invalid formula")
         try click(16, 1)
         try step(.paste("1"))
-        try choose(29)
+        try choose(59)
         let earlier = try execute(1)
-        try step(earlier)
+        try deliver(earlier)
         try step(.paste("2"))
-        try choose(29)
+        try choose(59)
         let later = try execute(2)
-        try step(later, .paste("3"), earlier)
+        try file.step([later, .input(.paste("3")), earlier])
         try shown("Unsaved changes")
-        try require(try cells()[0] == "3" && command(29)?.enabled == true, "reversed duplicate saved an edit")
+        try require(try cells()[0] == "3" && command(59)?.enabled == true, "reversed duplicate saved an edit")
         try Data(repeating: 0, count: 524_289).write(to: file.url, options: .atomic)
-        try start()
-        try shown("Read failed")
-        try require(command(29)?.enabled == false, "overwrite after oversized read")
+        do { try start(); throw Failure("accepted overwrite after oversized read") }
+        catch DocumentFailure.tooLarge {}
         print("worksheet · v1 signed, zero and blank migrated with decimals and formula, oversized read blocked")
         // A new core opens the bytes from the real confined file service.
         // This also checks the table and chart have no dependency on editor state.
@@ -412,8 +379,8 @@ enum SaveCheck {
         try inspector(50, 3)
         try inspector(50, 5)
         try inspector(50, 15)
-        try choose(29)
-        try step(execute(1))
+        try choose(59)
+        try deliver(execute(1))
         let v4 = try Data(contentsOf: file.url)
         try require(v4.first == 4, "object file version")
         try start()
@@ -437,16 +404,32 @@ enum SaveCheck {
                 $0.checked == true }, "lost style \(i) on disk")
         }
         print("worksheet · private v4 disk restart kept table, chart, style, formula and live dependency")
+        let v3 = try Data(contentsOf: sheetPackage.appendingPathComponent("amounts.sheet"))
+        try require(v3.first == 3, "expected live-book v3 fixture")
+        for (data, value) in [(versionTwo(), "12"), (v3, "$123.45")] {
+            try data.write(to: file.url, options: .atomic)
+            try start()
+            try require(try cells()[0] == value && Data(contentsOf: file.url) == data, "migration on open")
+            try click(16, 1)
+            try step(.paste("17"))
+            try choose(59)
+            try deliver(execute(1))
+            try start()
+            try require(try Data(contentsOf: file.url).first == 4 && cells()[0].contains("17"), "migration on save")
+        }
+        try file.creationRace()
+        print("worksheet · v2 and live-book v3 migrated only on Save, destination race preserved draft")
         // Lose a successful disk callback entirely. Neither an old completion
         // nor a future id can retire the missing ticket or start a competing save.
         try v1.write(to: file.url, options: .atomic)
         try start()
         try step(.paste("4"))
-        try choose(29)
-        _ = try execute(1)
-        try step(.paste("5"), .clock(HostClock.now()), .reply(id: 0, .done), .reply(id: 2, .done))
+        try choose(59)
+        guard case let .reply(key, answer) = try execute(1) else { throw Failure("write receipt") }
+        try file.step([.input(.paste("5")), .input(.clock(HostClock.now()))] +
+            [key.id - 1, key.id + 1].map { .reply(.init(session: key.session, id: $0, target: key.target), answer) })
         try shown("Saving…")
-        try require(try cells()[0] == "5" && command(29)?.enabled == false && command(37)?.enabled == false &&
+        try require(try cells()[0] == "5" && command(59)?.enabled == false && command(61)?.enabled == false &&
                     !frame.ax.contains { $0.label == "All changes saved" }, "lost callback reported saved")
         print("worksheet · reversed duplicate and lost disk callback kept edits live")
         print("worksheet replay PASS · held undo, stale success, retry, reopen 128 cells + D6:E7, invalid read")

@@ -187,32 +187,9 @@ move ^32 redoWrite (s : Model) (k : Nat) "Redo a write" in ^1 where
 
 retire ^7 move "Save the worksheet" because "^29 uses durable workbook snapshots and preserves the page allocator."
 
-move ^29 saveWorksheet (s : Model) (k : Nat) "Save the worksheet" in ^1 where
-  does "Press Save after committing the entry."
-  sees "The request records the current revision and selection. The sheet stays editable."
-  enabled := canSave s && k == (scopedRef s saveRef).key
-  on press
-    emit := let (t, es) := saveFile s; (t, .focus (editor s) :: es)
-    post t := t.book = s.book ∧ ((saveFile s).2 ≠ [] →
-      ∃ bytes, (saveFile s).2 = [.request s.nextReq (.writeFile s.doc.path bytes)] ∧
-        Workbook.decode bytes = .ok s.book.current)
-    sound := by
-      intro s k _
-      refine ⟨?_, save_roundtrip s⟩
-      change (saveFile s).1.book = _
-      unfold saveFile
-      split <;> rfl
-
+retire ^29 move "Save the worksheet" because "^59 saves by lease or first destination, never by path."
 retire ^8 move "Reopen the worksheet" because "^37 reserves fresh control identities on each import."
-
-move ^37 reopenWorksheet (s : Model) (k : Nat) "Reopen the worksheet" in ^1 where
-  does "Press Reopen on a clean sheet or Recheck to verify the file while keeping edits."
-  sees "Wait for the file without changing the current sheet."
-  enabled := canReopen s && k == (scopedRef s reopenRef).key
-  on press
-    emit := let (t, es) := readFile s; (t, .focus (editor s) :: es)
-    post t := t.book = s.book ∧ t.reading = some s.nextReq ∧ t.nextReq = s.nextReq + 1
-    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
+retire ^37 move "Reopen the worksheet" because "^61 rechecks or rereads the accepted reservation."
 
 place ^9 menuBarPlace "Worksheet commands" in ^1 where
   does "File and Edit commands in the menu bar and window toolbar."
@@ -751,6 +728,87 @@ move ^55 copyAmount (s : Model) (k : Nat) "Select and copy full amount" in ^1 wh
     post t := t = s
     sound := by intro s k op _; rfl
 
+move ^57 newDocument (s : Model) (k : Nat) "New document" in ^9 where
+  does "Choose New to create a separate workbook."
+  sees "The current document and entry remain here."
+  enabled := s.files.native && s.files.available && k == 0
+  on press
+    emit := ({ s with files := s.files.enqueue .new }, [])
+    post t := t.book = s.book ∧ t.field = s.field ∧ t.files = s.files.enqueue .new
+    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
+
+move ^58 openDocument (s : Model) (k : Nat) "Open document" in ^9 where
+  does "Choose Open to pick another workbook."
+  sees "The current document and entry remain here while the other file is validated."
+  enabled := s.files.native && s.files.available && k == 0
+  on press
+    emit := ({ s with files := s.files.enqueue .open }, [])
+    post t := t.book = s.book ∧ t.field = s.field ∧ t.files = s.files.enqueue .open
+    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
+
+def captured (s t : Model) (copy : Bool) : Prop :=
+  t.book = s.book ∧ (s.files.native = true →
+    t.files = s.files.freeze copy none s.doc.revision s.book.current ∧
+    ∀ bytes, Workbook.encode s.book.current = .ok bytes →
+      t.files.saving = some ⟨s.doc.revision, bytes, none, none, false⟩ ∧ Workbook.decode bytes = .ok s.book.current ∧
+      (s.files.idle → s.files.issuedOnce t.files (s.files.saveCommand copy none bytes)))
+
+theorem capture_save (s : Model) (copy : Bool) : captured s (requestSave s copy).1 copy := by
+  unfold captured requestSave
+  split
+  · exact ⟨rfl, fun _ => ⟨rfl, fun b => Files.freeze_snapshot _ _ _ _ _ b⟩⟩
+  · rename_i h
+    refine ⟨?_, fun hn => (h hn).elim⟩
+    change (saveFile s).1.book = _
+    unfold saveFile
+    split <;> rfl
+
+move ^59 saveWorksheet (s : Model) (k : Nat) "Save workbook" in ^9 where
+  does "Save committed edits to this document, choosing a location on first save."
+  sees "The snapshot includes this revision and selection. Later edits remain live."
+  enabled := saveEnabled s && k == (scopedRef s saveRef).key
+  on press
+    emit := requestSave s false
+    post t := captured s t false
+    sound := by intro s k _; exact capture_save s false
+
+move ^60 saveAs (s : Model) (k : Nat) "Save As" in ^9 where
+  does "Choose another location even when the workbook is clean."
+  sees "The old binding remains until promotion."
+  enabled := saveAsEnabled s && k == (scopedRef s ⟨60,0⟩).key
+  on press
+    emit := requestSave s true
+    post t := captured s t true ∧ t.files.binding = s.files.binding
+    sound := by
+      intro s k ok
+      refine ⟨capture_save s true, ?_⟩
+      simp only [enabled, saveAsEnabled, Bool.and_eq_true] at ok
+      simp only [emit, requestSave, ok.1.1.1, ↓reduceIte]
+      unfold Files.freeze; split
+      · rfl
+      · unfold Files.enqueue; by_cases h : s.files.next ≥ 2^64 <;> simp only [h, ↓reduceIte]
+
+move ^61 reopenWorksheet (s : Model) (k : Nat) "Reopen workbook" in ^9 where
+  does "Reopen a clean document or recheck the original file while keeping edits."
+  sees "Keep the workbook and field until a matching reply."
+  enabled := reopenEnabled s && k == (scopedRef s reopenRef).key
+  on press
+    emit := requestRead s
+    post t := t.book = s.book ∧ t.field = s.field ∧
+      (s.files.native = true → t.verified = false ∧ ∃ l, s.files.lease = some l ∧
+        s.files.issuedOnce t.files (if s.doc.dirty && !s.files.different then .recheck l else .reread l))
+    sound := by
+      intro s k ok
+      unfold post emit requestRead
+      cases hn : s.files.native
+      · exact ⟨rfl, rfl, fun h => by contradiction⟩
+      · simp only [enabled, reopenEnabled, hn, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true, Option.isSome_iff_exists] at ok
+        obtain ⟨l, hl⟩ := ok.1.1.1.2
+        refine ⟨rfl, rfl, fun _ => ⟨rfl, l, hl, ?_⟩⟩
+        simp only [hl, Option.getD_some, ↓reduceIte]
+        exact s.files.enqueue_exact _ ok.1.1.1.1.1
+
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
@@ -908,9 +966,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
           · exact perform_bound _ h
         · exact field_bound _ _ h)
       (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
-    (Move.all_cons (saveWorksheet.preserves _ fun s _ _ h => by
-      change bounded (saveFile s).1
-      unfold saveFile; split <;> exact h)
     (Move.all_cons (clearContents.preserves _ fun _ _ _ h => change_bound .clear h)
     (Move.all_cons (undoWrite.preserves _ fun _ _ _ h => perform_bound .undo h)
     (Move.all_cons (redoWrite.preserves _ fun _ _ _ h => perform_bound .redo h)
@@ -922,7 +977,6 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       all_goals first | exact sheet_bound _ _ h | (split; exact h; exact sheet_bound _ _ h))
     (Move.all_cons (switchSheet.preserves _ (fun s k _ => activate_bound s k)
       (fun s k _ h => rename_bound _ (activate_bound s k h)))
-    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ _ h => h)
     (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp (k % 256)) h)
     (Move.all_cons (insertFormula.preserves _ fun s _ _ h => by
       change bounded (beginFormula s)
@@ -965,7 +1019,18 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
       unfold editField; dsimp only; split
       · exact h
       · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
-      Move.all_nil)))))))))))))))))))))))))))))))
+    (Move.all_cons (newDocument.preserves _ fun _ _ _ h => h)
+    (Move.all_cons (openDocument.preserves _ fun _ _ _ h => h)
+    (Move.all_cons (saveWorksheet.preserves _ fun s _ _ h => by
+      change bounded (requestSave s false).1
+      unfold bounded; rw [(capture_save s false).1]; exact h)
+    (Move.all_cons (saveAs.preserves _ fun s _ _ h => by
+      change bounded (requestSave s true).1
+      unfold bounded; rw [(capture_save s true).1]; exact h)
+    (Move.all_cons (reopenWorksheet.preserves _ fun s _ _ h => by
+      change bounded (requestRead s).1
+      unfold requestRead; split <;> exact h)
+      Move.all_nil))))))))))))))))))))))))))))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -975,9 +1040,14 @@ is absent from the current menu and is rejected by the runtime. -/
 def commands (s : Model) (readOnly : Bool) : List MenuItem :=
   let cmd := scopedRef s
   let insert := fun id => if s.generation < 16777216 then contextual s id 0 else ⟨id,0⟩
-  [ .submenu "File" none [
-      .button (cmd saveRef) (saveLabel s) (canSave s) (some { key := .char 's' }),
-      .button (cmd reopenRef) (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
+  [ .submenu "File" none ([
+      .button ⟨57,0⟩ "New" (s.files.native && s.files.available) (some { key := .char 'n' }),
+      .button ⟨58,0⟩ "Open…" (s.files.native && s.files.available) (some { key := .char 'o' }),
+      .separator,
+      .button (cmd saveRef) (saveLabel s) (saveEnabled s) (some { key := .char 's' }),
+      .button (cmd ⟨60,0⟩) "Save As…" (saveAsEnabled s)
+        (some { key := .char 's', mods := { command := true, shift := true } }),
+      .button (cmd reopenRef) (reopenLabel s) (reopenEnabled s) (some { key := .char 'r' }) ]),
     .submenu "Edit" none [
       .button (if undoProposal s then barRef s 41 0 else cmd (if draftAvailable s 0 then ⟨38, 0⟩ else undoRef)) "Undo"
         (!readOnly && (undoProposal s || draftAvailable s 0 || canUndo s)) (some { key := .char 'z' }),

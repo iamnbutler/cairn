@@ -1,4 +1,5 @@
 import Sheet
+import Checks.Document
 import Checks.Codec
 import Checks.Desktop
 import Checks.Grid

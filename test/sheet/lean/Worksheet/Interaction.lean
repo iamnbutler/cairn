@@ -336,7 +336,8 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
 
 /-- Delegate world events unchanged, cancelling capture on a document switch. -/
 def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × List Effect :=
-  let app := appFor cfg.metrics
+  let base := appFor cfg.metrics
+  let app := if s.app.files.native then { base with initEffects := [], receive := fun m _ => (m, []) } else base
   let e := localEvent s event
   match e with
   | .clock .. | .subEvent .. => Runtime.step app cfg s e

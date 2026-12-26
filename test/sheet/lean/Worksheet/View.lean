@@ -137,7 +137,13 @@ def saveLabel (s : Model) := if s.fileNotice == .writeFailed then "Retry" else "
 def reopenLabel (s : Model) := if !s.verified && !replaceable s then "Recheck" else "Reopen"
 
 def fileStatus (s : Model) : String × Color :=
-  if s.doc.pending then ("Saving…", muted) else
+  if s.doc.pending || s.files.saving.isSome then ("Saving…", muted) else
+  if s.files.outbox.any (·.command == .open) && s.files.message.isEmpty then ("Opening…", muted) else
+  if s.files.loading.isSome || s.files.outbox.any (fun r => match r.command with
+    | .reread _ | .recheck _ => true | _ => false) then ("Reading…", muted) else
+  if !s.files.message.isEmpty then
+    (s.files.message, if ["Save cancelled", "Close cancelled", "Open cancelled", "Already open"].contains s.files.message then muted else red)
+  else
   if s.reading.isSome then ("Reading…", muted) else
   if !decide (Wire.FitsU32 s.nextReq) then ("File limit reached", red) else
   match s.fileNotice with
@@ -146,19 +152,19 @@ def fileStatus (s : Model) : String × Color :=
   | .invalid => ("Invalid file", red)
   | .kept => ("Reopen skipped", red)
   | .none =>
-    if s.source == .newFile && s.doc.revision == 1 && !s.editing then ("Not saved", muted)
+    if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) && !s.editing then ("Not saved", muted)
     else if s.doc.dirty then ("Unsaved changes", accent)
     else if s.editing then ("Unsaved entry", accent)
     else ("Saved", muted)
 
 def guidance (s : Model) : String :=
   if s.editing then "Return to apply · Esc to cancel"
-  else if s.doc.pending then "Save in progress"
+  else if s.doc.pending || s.files.saving.isSome then "Save in progress"
   else if s.reading.isSome then "Checking file…"
   else if !decide (Wire.FitsU32 s.nextReq) then "Save unavailable"
   else if !s.verified then
     if replaceable s then "Reopen to check" else "Recheck to save"
-  else if s.source == .newFile && s.doc.revision == 1 then "Save to disk"
+  else if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) then "Save to disk"
   else if s.canClose then "All changes saved"
   else "Save your edits"
 
@@ -854,7 +860,7 @@ def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
   let (message, kind) := feedback s
   let selection := if kind == red then "Selected " ++ rangeName s.page.selection else message
-  let warning := if color != red then [] else
+  let warning := if color != red || (s.files.native && !s.doc.dirty && !s.editing && s.verified) then [] else
     [label (if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes" else "Save blocked") 12 500 muted]
   let bar (whereText : String) (gap : Nat) (details : List Node) : Node :=
     .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,

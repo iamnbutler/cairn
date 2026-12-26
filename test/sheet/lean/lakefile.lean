@@ -14,14 +14,14 @@ lean_lib Sheet where
 
 @[default_target]
 lean_lib Worksheet where
-  roots := #[`Worksheet.Model, `Worksheet.Objects, `Worksheet.FormulaBar, `Worksheet.Grid, `Worksheet.View, `Worksheet,
-             `Worksheet.Interaction, `Worksheet.Abi]
+  roots := #[`Worksheet.Files, `Worksheet.Model, `Worksheet.Objects, `Worksheet.FormulaBar, `Worksheet.Grid, `Worksheet.View, `Worksheet,
+             `Worksheet.Interaction, `Worksheet.Document, `Worksheet.Abi]
   defaultFacets := #[LeanLib.staticFacet]
 
 /-- Build examples separately so an app importing Sheet never links test data. -/
 @[default_target]
 lean_lib Checks where
-  roots := #[`Checks, `Checks.Objects, `Checks.Codec, `Checks.Desktop, `Checks.Formula, `Checks.FormulaBar, `Checks.Grid, `Checks.Live, `Checks.Save, `Checks.Workbook]
+  roots := #[`Checks, `Checks.Document, `Checks.Objects, `Checks.Codec, `Checks.Desktop, `Checks.Formula, `Checks.FormulaBar, `Checks.Grid, `Checks.Live, `Checks.Save, `Checks.Workbook]
 
 @[default_target]
 lean_exe fuzz where

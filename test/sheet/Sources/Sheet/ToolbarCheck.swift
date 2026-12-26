@@ -29,8 +29,11 @@ enum ToolbarCheck {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let world = World(devices: .inert)
         world.holdRequests()
-        let config = worksheet(app, size, world: world)
-        let engine = Engine(size: size, scalePercent: 200, world: config.makeWorld(true), makeCore: config.makeCore)
+        let mailbox = ReplayMailbox()
+        let config = CairnApp.Config(title: "Worksheet", size: size, toolbar: worksheetToolbar()) {
+            ReplayCore(app, mailbox: mailbox)
+        }
+        let engine = Engine(size: size, scalePercent: 200, world: world, makeCore: config.makeCore)
         let view = HostView(engine: engine, renderer: config.makeRenderer(),
                             size: NSSize(width: CGFloat(size.w), height: CGFloat(size.h)))
         let board = NSPasteboard(name: .init("cairn.grid.\(UUID().uuidString)"))
@@ -63,7 +66,7 @@ enum ToolbarCheck {
             frame = p.frame
             window.contentView?.superview?.layoutSubtreeIfNeeded()
         }
-        try settle([.reply(id: 0, .failed(.notFound, "new"))])
+        try settle()
         guard let main = surfaces.bar?.main else { throw SaveCheck.Failure("menu bar") }
         func item(_ claim: UInt32) throws -> NSToolbarItem {
             guard let item = toolbar.items.first(where: { $0.itemIdentifier.rawValue == "^\(claim)" }) else {
@@ -126,13 +129,13 @@ enum ToolbarCheck {
             return frame.ax[i + 1].label
         }
         func shown(_ text: String) -> Bool { frame.ax.contains { $0.label == text } }
-        func request(_ id: UInt32) throws -> Request {
-            guard let field = frame.textInput?.control, field.claim == 25,
-                  frame.effects.count == 2, frame.effects[0] == .focus(field),
-                  case .request(id, let request) = frame.effects[1] else {
-                throw SaveCheck.Failure("expected only request \(id), got \(frame.effects)")
-            }
-            return request
+        func request(_ id: Int) throws -> ReplayMailbox.Operation {
+            let ops = mailbox.requests.withLock { $0 }
+            guard ops.count == id, let op = ops.last, frame.effects.allSatisfy({
+                if case let .focus(field) = $0 { return field == frame.textInput?.control }
+                return false
+            }) else { throw SaveCheck.Failure("expected document operation \(id), got \(ops.count)") }
+            return op
         }
         func enabled(_ claim: UInt32, _ label: String, _ expected: Bool) throws {
             let slot = try item(claim)
@@ -161,14 +164,14 @@ enum ToolbarCheck {
         try require(surfaces.bar?.barCount == 7 && shown("Not saved"), "bootstrap")
         try enabled(31, "Undo", false)
         try enabled(32, "Redo", false)
-        try enabled(29, "Save", true)
-        try enabled(37, "Reopen", false)
+        try enabled(59, "Save", true)
+        try enabled(61, "Reopen", false)
         let emptyHistory = engine.lastSeq
         try key("z", enabled: false)
         try key("Z", enabled: false)
         try require(engine.lastSeq == emptyHistory, "disabled Edit shortcut fell through")
         let undo = try button(31)
-        let save = try button(29)
+        let save = try button(59)
         func node(_ claim: UInt32, _ key: UInt32 = 0) throws -> AxNode {
             guard let n = frame.ax.first(where: { $0.control == .init(claim: claim, key: key) }) else {
                 throw SaveCheck.Failure("missing canvas control ^\(claim)#\(key)")
@@ -254,7 +257,7 @@ enum ToolbarCheck {
             try require((pixel(d6.x + d6.w - 1, d6.y + 5) != paper) == lines &&
                         (pixel(d6.x + 5, d6.y + d6.h - 1) != paper) == lines, "rules within selection")
             if scale == 1 {
-                try image.writePNG(to: DemoFile.package.appendingPathComponent("build/toolbar-check/range-1x.png"))
+                try image.writePNG(to: sheetPackage.appendingPathComponent("build/toolbar-check/range-1x.png"))
             }
         }
         try enabled(11, "Hide Inspector", true)
@@ -460,7 +463,7 @@ enum ToolbarCheck {
             try require(shown("Dots") && bars().isEmpty, "chart type")
             try resize(minimum)
             try snap("chart-small")
-            try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
+            try Renderer().image(frame, scale: 1).writePNG(to: sheetPackage.appendingPathComponent(
                 "build/toolbar-check/chart-small-1x.png"))
             try settle([.windowFocus(false)])
             try snap("chart-inactive")
@@ -510,13 +513,13 @@ enum ToolbarCheck {
             try once { try press(32) }
             try click(35, 1)
             try require(shown("Dots"), "original page lost chart")
-            try once { try press(29) }
-            guard case .writeFile(DemoFile.name, let disk) = try request(1), disk.first == 4
+            try once { try press(59) }
+            guard case .write(let disk) = try request(1), disk.first == 4
                 else { throw SaveCheck.Failure("missing v4") }
             try settle([.reply(id: 1, .done)])
             try click(35, 0)
-            try once { try press(37) }
-            try require(try request(2) == .readFile(path: DemoFile.name), "v4 read")
+            try once { try press(61) }
+            try require(try request(2) == .read, "v4 read")
             try settle([.reply(id: 2, .bytes(disk))])
             try require(try shown("Dots") && node(16, 10).value == "$37.00", "reopened object and style")
             try click(16, 11)
@@ -735,12 +738,12 @@ enum ToolbarCheck {
             try click(16, 3)
             try draft(authored)
             try once { try key("s") }
-            guard case .writeFile(DemoFile.name, let bytes) = try request(1), bytes.first == 4 else {
+            guard case .write(let bytes) = try request(1), bytes.first == 4 else {
                 throw SaveCheck.Failure("v4 write")
             }
             try settle([.reply(id: 1, .done)])
             try once { try key("r") }
-            try require(try request(2) == .readFile(path: DemoFile.name), "reopen request")
+            try require(try request(2) == .read, "reopen request")
             try settle([.reply(id: 2, .bytes(bytes))])
             try require(try node(16, 3).value == "14.5", "reopened result")
             try draft(authored)
@@ -812,8 +815,8 @@ enum ToolbarCheck {
             try draft("=")
             try settle([.key(.backspace, Mods())])
             try draft("")
-            try enabled(29, "Save", false)
-            try enabled(37, "Reopen", false)
+            try enabled(59, "Save", false)
+            try enabled(61, "Reopen", false)
             try enabled(32, "Redo", false)
             try settle([.undo])
             try draft("=")
@@ -1027,7 +1030,7 @@ enum ToolbarCheck {
             try require(shown("Result   22"), "minimum result preview")
             try snap("small")
             try settle([.scale(percent: 100)])
-            try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
+            try Renderer().image(frame, scale: 1).writePNG(to: sheetPackage.appendingPathComponent(
                 "build/toolbar-check/formula-small-1x.png"))
             try esc()
             // Inspect the actual draw and clip, independently of its AX value.
@@ -1292,7 +1295,7 @@ enum ToolbarCheck {
         try require(frame.textInput?.text == "511" && frame.textInput?.selection.start == 3, "caret after click")
         try enabled(31, "Undo", true)
         try enabled(32, "Redo", true)
-        try enabled(29, "Save", true)
+        try enabled(59, "Save", true)
         try clearEnabled(true)
         view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
         try settle()
@@ -1305,7 +1308,7 @@ enum ToolbarCheck {
         try require(try node(16, 1).selected && node(16, 1).value == "511", "shift-left at grid edge")
         try enabled(31, "Undo", true)
         try enabled(32, "Redo", true)
-        try enabled(29, "Save", true)
+        try enabled(59, "Save", true)
         try clearEnabled(true)
         try clickBar()
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
@@ -1461,7 +1464,7 @@ enum ToolbarCheck {
         try require(try button(31) === undo && undo.accessibilityIdentifier() == "^38", "draft slot")
         try settle([.menuSelect(place: 9, .init(claim: 10)), .menuSelect(place: 9, .init(claim: 10, key: 1))])
         try require(frame.effects.isEmpty && frame.textInput?.text == "67" && value() == "511", "retired history")
-        try enabled(29, "Save", false)
+        try enabled(59, "Save", false)
         for stale in [heldOverflow, heldUndo] {
             try once { surfaces.bar?.choose(stale) }
             try require(frame.textInput?.text == "67" && value() == "511", "held item retargeted")
@@ -1479,22 +1482,22 @@ enum ToolbarCheck {
         print("toolbar · click, Edit and ⌘Z/⇧⌘Z dispatched once, draft took priority")
 
         try clickBar()
-        try enabled(29, "Save", true)
+        try enabled(59, "Save", true)
         // Deliver ⌘S, then press the still-enabled native button before applying
         // its resulting frame. The runtime must reject this stale menuSelect.
         let seq = engine.lastSeq
         try key("s")
         guard let pending = engine.wait(through: seq + 1)?.frame else { throw SaveCheck.Failure("⌘S") }
         frame = pending
-        guard case .writeFile(DemoFile.name, let snapshot) = try request(1) else {
+        guard case .write(let snapshot) = try request(1) else {
             throw SaveCheck.Failure("expected write")
         }
         try require(engine.lastSeq == seq + 1 && surfaces.bar?.lastSeq == seq + 1 && shown("Saving…"),
                     "one ⌘S")
-        try once { try press(29) }
+        try once { try press(59) }
         try require(frame.ax == pending.ax && frame.effects.isEmpty && shown("Saving…"), "stale Save")
-        try enabled(29, "Save", false)
-        try enabled(37, "Reopen", false)
+        try enabled(59, "Save", false)
+        try enabled(61, "Reopen", false)
         let blocked = engine.lastSeq
         save.performClick(nil)
         try key("s", enabled: false)
@@ -1506,32 +1509,32 @@ enum ToolbarCheck {
         try settle([.reply(id: 1, .done)])
         try require(value() == "328" && shown("Unsaved changes"), "late write")
         try once { try press(32) }
-        try once { try menu("^29") }
-        try require(try request(2) == .writeFile(path: DemoFile.name, data: snapshot), "File Save")
+        try once { try menu("^59") }
+        try require(try request(2) == .write(snapshot), "File Save")
         try settle([.reply(id: 2, .failed(.denied, "held"))])
-        try enabled(29, "Retry", true)
-        try require(try button(29) === save, "rebuilt Save")
+        try enabled(59, "Retry", true)
+        try require(try button(59) === save, "rebuilt Save")
         try capture(window, frame, "retry")
-        try once { try press(29) }
-        try require(try request(3) == .writeFile(path: DemoFile.name, data: snapshot), "toolbar Retry")
+        try once { try press(59) }
+        try require(try request(3) == .write(snapshot), "toolbar Retry")
         try settle([.reply(id: 3, .done)])
-        try enabled(29, "Save", false)
-        try enabled(37, "Reopen", true)
+        try enabled(59, "Save", false)
+        try enabled(61, "Reopen", true)
         try capture(window, frame, "saved")
         print("toolbar · ⌘S, stale and disabled Save, held Undo, File Save and toolbar Retry")
 
         try once { try key("r") }
-        try require(try request(4) == .readFile(path: DemoFile.name), "⌘R")
+        try require(try request(4) == .read, "⌘R")
         try settle([.paste("79"), .reply(id: 4, .bytes([1, 0]))])
-        try enabled(37, "Recheck", true)
+        try enabled(61, "Recheck", true)
         try capture(window, frame, "recheck")
-        try once { try press(37) }
-        try require(try request(5) == .readFile(path: DemoFile.name), "toolbar Recheck")
+        try once { try press(61) }
+        try require(try request(5) == .recheck, "toolbar Recheck")
         try settle([.reply(id: 5, .bytes(snapshot))])
         try require(value() == "79", "recheck replaced live edits")
-        try enabled(29, "Save", true)
-        try once { try press(29) }
-        guard case .writeFile(DemoFile.name, let latest) = try request(6) else {
+        try enabled(59, "Save", true)
+        try once { try press(59) }
+        guard case .write(let latest) = try request(6) else {
             throw SaveCheck.Failure("toolbar Save")
         }
         try require(latest != snapshot, "missing new revision")
@@ -1542,10 +1545,10 @@ enum ToolbarCheck {
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
         try settle()
         try require(shown("Saved") && shown("All changes saved"), "selection dirtied a saved file")
-        try enabled(29, "Save", false)
-        try enabled(37, "Reopen", true)
-        try once { try menu("^37") }
-        try require(try request(7) == .readFile(path: DemoFile.name), "File Reopen")
+        try enabled(59, "Save", false)
+        try enabled(61, "Reopen", true)
+        try once { try menu("^61") }
+        try require(try request(7) == .read, "File Reopen")
         try settle([.reply(id: 7, .bytes(snapshot))])
         try require(value() == "511" && shown("All changes saved"), "File Reopen did not replace cells")
         try settle([.key(.right, Mods())])
@@ -1649,32 +1652,20 @@ enum ToolbarCheck {
         try require(engine.lastSeq == staleSeq + 3, "missing stale menu, button or AX press")
         try settle()
         try require(value() == "511" && frame.textInput?.text == "6", "stale sheet Undo changed the draft")
-        try enabled(29, "Save", false)
+        try enabled(59, "Save", false)
         type("\r", code: 36)
         try singleKey("s")
         try settle()
-        // The host can publish Return and Save together or separately. In the
-        // former case the frame includes Return's focus on this same field.
-        func returnSave(_ effects: [Effect], _ field: ControlRef) -> [UInt8]? {
-            guard field.claim == 25, let write = effects.last,
-                  case .request(8, .writeFile(DemoFile.name, let bytes)) = write else { return nil }
-            let f = Effect.focus(field)
-            return effects == [f, write] || effects == [f, f, write] ? bytes : nil
-        }
-        guard let current = frame.textInput?.control, let fresh = returnSave(frame.effects, current) else {
+        // Return's only optional effect is focus on this same editor.
+        // Save lives in the ordered typed outbox, never in ordinary effects.
+        guard frame.textInput?.control.claim == 25, frame.effects.count <= 1,
+              case let .write(fresh) = try request(8) else {
             throw SaveCheck.Failure("fast Save")
         }
-        let focus = Effect.focus(current)
-        let write = Effect.request(id: 8, .writeFile(path: DemoFile.name, data: fresh))
-        try require(returnSave([focus, write], current) == fresh &&
-                    returnSave([focus, focus, write], current) == fresh &&
-                    returnSave([focus, write, write], current) == nil &&
-                    returnSave([.focus(.init(claim: 25, key: current.key ^ 1)), focus, write], current) == nil,
-                    "Return and Save effect contract")
         try require(value() == "6" && shown("Saving…"), "fast Save missed the commit")
         try settle([.reply(id: 8, .done)])
-        try once { try menu("^37") }
-        try require(try request(9) == .readFile(path: DemoFile.name), "extra write after Return")
+        try once { try menu("^61") }
+        try require(try request(9) == .read, "extra write after Return")
         try settle([.reply(id: 9, .bytes(fresh))])
         try require(value() == "6", "fast Save wrote stale bytes")
         try require(view.shadowDivergences.isEmpty, "rapid input diverged")
@@ -1748,15 +1739,15 @@ enum ToolbarCheck {
             try checkActive("Sheet 2")
             try click(35, tab("Materials"))
             try checkActive("Materials")
-            try once { try press(29) }
-            guard case .writeFile(DemoFile.name, let bytes) = try request(10), bytes.first == 4
+            try once { try press(59) }
+            guard case .write(let bytes) = try request(10), bytes.first == 4
             else { throw SaveCheck.Failure("missing v4 snapshot") }
             try settle([.reply(id: 8, .done)])
             try require(shown("Saving…"), "stale save completion")
             try settle([.reply(id: 10, .done)])
             try click(35, tab("Sheet 1"))
-            try once { try press(37) }
-            try require(try request(11) == .readFile(path: DemoFile.name), "Reopen all sheets")
+            try once { try press(61) }
+            try require(try request(11) == .read, "Reopen all sheets")
             try settle([.reply(id: 11, .bytes(bytes)), .pointerExit])
             try checkActive("Materials")
             try require(try node(16, 36).value == "$59.80" && frame.textInput?.text == "=SUM(D2:D4)" &&
@@ -1764,7 +1755,7 @@ enum ToolbarCheck {
             try capture(window, frame, "workbook-reopened")
             try resize(minimum)
             try capture(window, frame, "workbook-small")
-            try Renderer().image(frame, scale: 1).writePNG(to: DemoFile.package.appendingPathComponent(
+            try Renderer().image(frame, scale: 1).writePNG(to: sheetPackage.appendingPathComponent(
                 "build/toolbar-check/workbook-small-1x.png"))
             try settle([.windowFocus(false)])
             try capture(window, frame, "workbook-inactive")
@@ -1816,12 +1807,12 @@ enum ToolbarCheck {
         // amounts.sheet was encoded by Sheet.Workbook. Rows 1–4 use regular,
         // bold italic, bold and italic tabular amounts. Read through File → Reopen.
         func money() throws {
-            try once { try press(29) }
-            guard case .writeFile = try request(12) else { throw SaveCheck.Failure("money Save") }
+            try once { try press(59) }
+            guard case .write = try request(12) else { throw SaveCheck.Failure("money Save") }
             try settle([.reply(id: 12, .done)])
-            let bytes = try Data(contentsOf: DemoFile.package.appendingPathComponent("amounts.sheet"))
-            try once { try press(37) }
-            try require(try request(13) == .readFile(path: DemoFile.name), "money Reopen")
+            let bytes = try Data(contentsOf: sheetPackage.appendingPathComponent("amounts.sheet"))
+            try once { try press(61) }
+            try require(try request(13) == .read, "money Reopen")
             try settle([.reply(id: 13, .bytes(Array(bytes))), .pointerExit])
             let amounts = ["$123.45", "$1234.50", "-$0.20", "-$1234.50", "$100000.00"]
             for windowSize in [minimum, size] {
@@ -1873,7 +1864,7 @@ enum ToolbarCheck {
                     let name = "amounts-\(windowSize.w)-\(scale)x"
                     if scale == 2 { try capture(window, frame, name) }
                     else {
-                        try image.writePNG(to: DemoFile.package.appendingPathComponent("build/toolbar-check/\(name).png"))
+                        try image.writePNG(to: sheetPackage.appendingPathComponent("build/toolbar-check/\(name).png"))
                     }
                     print("toolbar · \(name) verified 20 formatted runs, \(overflow) true overflows")
                 }
@@ -1938,13 +1929,13 @@ enum ToolbarCheck {
                         "=1/0\t=Z1\t=1+\t\t\t\t\t"] +
                        Array(repeating: String(repeating: "\t", count: 7), count: 13)
             try paste(rows.joined(separator: "\n") + "\n")
-            try once { try press(29) }
-            guard case .writeFile(DemoFile.name, let mixedFile) = try request(14) else {
+            try once { try press(59) }
+            guard case .write(let mixedFile) = try request(14) else {
                 throw SaveCheck.Failure("mixed Save")
             }
             try settle([.reply(id: 14, .failed(.denied, "held")), .pointerExit])
             try resize(minimum)
-            try enabled(29, "Retry", true)
+            try enabled(59, "Retry", true)
             try once { try press(11) }
             for text in ["Save failed · Retry", "Unsaved changes", "Blank results  2", "Errors  3",
                          "Numeric sum  123456789011"] {
@@ -1956,8 +1947,8 @@ enum ToolbarCheck {
             }
             try capture(window, frame, "mixed-denied")
             try once { try press(11) }
-            try once { try press(29) }
-            try require(try request(15) == .writeFile(path: DemoFile.name, data: mixedFile), "mixed Retry")
+            try once { try press(59) }
+            try require(try request(15) == .write(mixedFile), "mixed Retry")
             try settle([.reply(id: 15, .done), .pointerExit])
             for h: Int32 in [580, 639, 640, 728] {
                 try resize(Size(w: 864, h: h))
@@ -1995,7 +1986,7 @@ enum ToolbarCheck {
     /// CAMetalLayer. Save the two sources alongside the same-frame composite.
     static func capture(_ window: NSWindow, _ frame: Frame, _ name: String) throws {
         guard let root = window.contentView?.superview else { throw SaveCheck.Failure("missing frame view") }
-        let out = DemoFile.package.appendingPathComponent("build/toolbar-check")
+        let out = sheetPackage.appendingPathComponent("build/toolbar-check")
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         func save(_ bitmap: NSBitmapImageRep, _ suffix: String) throws {
             guard let data = bitmap.representation(using: .png, properties: [:]) else {

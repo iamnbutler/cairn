@@ -1,7 +1,7 @@
 # Local workbook
 
-This Mac app edits one checked [workbook](../../docs/workbook.md). It opens on a
-blank Sheet 1 if no private file exists. Each of up to 16 sheets has its own 16 × 8
+Each Mac window edits an independent [workbook](../../docs/workbook.md).
+New starts at A1 on a blank Sheet 1. Each of up to 16 sheets has its own 16 × 8
 grid, selection, widths and frozen rows. The grid, formula bar, inspector, native
 commands and file requests all use the same Lean state.
 
@@ -222,15 +222,21 @@ over the grid. Gridlines, inspector visibility and row spacing survive Reopen.
 
 ## Native commands and identities
 
-The native titlebar shows **Untitled**. Use View → Customize Toolbar… to
+The native titlebar shows **Untitled** until the file is bound. It tracks the
+filename and the edited indicator, including uncommitted entries. Use View → Customize Toolbar… to
 rearrange or remove items and ⌥⌘T to toggle the toolbar. The app now uses
-`Worksheet.WorkbookCommands.v4` because the new commands have different claim ids.
+`Worksheet.WorkbookCommands.v5` because the new commands have different claim ids.
 AppKit keeps the old saved layout separate. A fresh layout starts with icons.
 
 | Command | Key | Claim |
 | --- | --- | --- |
-| File → Save or Retry | ⌘S | ^29 |
-| File → Reopen or Recheck | ⌘R | ^37 |
+| File → New | ⌘N | ^57 |
+| File → Open… | ⌘O | ^58 |
+| File → Open Recent | | native |
+| File → Save or Retry | ⌘S | ^59 |
+| File → Save As… | ⇧⌘S | ^60 |
+| File → Reopen or Recheck | ⌘R | ^61 |
+| File → Close | ⌘W | native, Lean close vote |
 | Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32, draft ^38 or proposal cancel ^41 |
 | Edit → Clear Contents | Delete in grid mode | ^30 |
 | Insert → Formula… | ⇧⌘F | ^39 |
@@ -280,56 +286,97 @@ has a fresh serial tied to the editor role, slot, origin, source, directed cell
 selection, mark and caret. Moving away and returning to identical text
 invalidates previous buttons. Color spans use the matching
 [frame reader](../../docs/frame.md) and one shaped string per field.
-For queued shortcuts [desktopBytes](lean/Worksheet/Interaction.lean) resolves
-the command after preceding events. A retained menu or overflow item keeps
+For queued shortcuts the [document batch](../../lean/Cairn/Document.lean)
+resolves the command once, after preceding events. It calls the same
+[focusedStep](lean/Worksheet/Interaction.lean) used by desktopBytes. A retained menu or overflow item keeps
 its original target. The same adapter cancels held selection and resize gestures
 when changing sheets or replacing the book.
 
-## Save and reopen
+## Document windows
 
-- On the first clock the app requests `bakery.sheet`. The host confines it to
-  `test/sheet/.worksheet/` in this checkout. A missing file leaves a blank
-  worksheet at A1 marked **Not saved**. The first write to cells changes
-  that to **Unsaved changes**. A successful current save shows **Saved**. A valid file opens automatically. An invalid or
-  unreadable file at launch stays protected. Reopen retries a read.
-- Press Return to commit a draft or Esc to discard it. **Save** writes the current
-  book, including every source, style, width, freeze count, directed selection,
-  name, page id, active id and allocator. Navigation alone leaves dirty status
-  unchanged. Every committed write, Undo or Redo starts a new revision, even
-  when it restores identical bytes. History is local to the session.
-- Editing during **Saving…** is allowed. A success acknowledges just the revision
-  sent. Save again for newer edits. **Retry** after a failed write saves the latest
-  committed book. No write overlaps another read or write.
-- **Reopen** replaces a clean sheet or untouched initial sheet and clears history.
-  A live draft or a commit before the reply prevents replacement. Invalid, missing
-  or unreadable files after a load block Save and the close indication. A skipped
-  read of different bytes does the same. All preserve cells, history, selection
-  and draft. A clean sheet can explicitly Reopen a valid file again.
-- With local edits, **Recheck** only verifies the file. Commit or cancel any draft
-  first. Save becomes available when the exact bytes last opened or successfully
-  written are back in place. An unchanged read racing an edit already satisfies
-  that check. If the initial read raced edits before any file was accepted, only
-  confirmed absence permits a first save. Preserve the other file separately
-  before restoring anything. If the baseline cannot be restored, local edits
-  remain in memory only. The demo has no merge or Save As.
-- **All changes saved** in the inspector requires `DocumentSave.canClose`, no draft, no pending read
-  and a verified file. This reflects the last completed operation. The app
-  does not intercept Quit or window close. Wait for writes before closing or
-  restarting. `Engine.restart` drops old replies and cannot cancel filesystem work
-  already running. Missing replies leave requests pending.
+File commands use the main document. Toolbar buttons belong to their own
+window. **New** opens a blank document. **Insert → Sheet** adds a page to
+the current one. **Open…**, Open Recent and Finder validate a workbook in
+a separate session before installing a window. Opening an owned file brings
+its window forward. Only accepted opens and successful bindings enter system
+recents. A cancelled panel leaves the current workbook and draft intact.
 
-Lean retains the accepted bytes independently of both undo and the host's latest
-read. The private directory is locked to one demo process. The host rejects links
-and compares the file again before every write, including Retry. If it changed
-without a Reopen, restore the original before retrying. This assumes a trusted
-checkout and no external writer racing the comparison and atomic replacement.
-There is no continuous file monitoring, crash recovery or file picker.
-The [checked codec](../../docs/workbook.md) imports bounded v1, v2 and v3 files
-and writes v4. The host rejects files above 512 KiB before reading them. The
-codec checks lengths, tags and the Adler-32 payload checksum on v2 through v4.
-An encode failure never dispatches a write. A failed import leaves the current
-document, draft and both stacks intact. Replacing the book clears the old
-calculation cache, capture, scroll offsets and command identity context.
+- Press Return to commit a draft or Escape to cancel it. **Save** freezes
+  the current revision, directed selection, raw cell sources, formatting,
+  table and chart descriptors, page order and allocator. Editing can continue
+  while it writes. Navigation alone does not dirty the file. Each committed
+  change, Undo or Redo starts a new revision. A late success acknowledges
+  only the revision sent. History belongs to that window.
+- First Save and **Save As…** ask for a **new name**, even for a clean
+  workbook. If a chosen file exists, choose a different name. To update the
+  current file use ordinary Save. The previous binding, title and recent
+  item stay in place through staging and writing. Only the matching promotion
+  installs the new binding. A failure after writing can leave a separate file
+  on disk. If a save is unconfirmed, inspect the file and save to a new name.
+- **Reopen** replaces a clean book and clears history. An intervening draft
+  or commit prevents replacement. Failed or skipped reads preserve the grid,
+  entry and both stacks. **Recheck** with edits requires the exact accepted
+  bytes to be back in place. After an external change use Save As to keep
+  your work separately. There is no automatic merge.
+- **Close** and **Quit** offer Save, Don’t Save and Cancel for unsaved
+  work. Save can commit a valid live entry. Finish marked text, incomplete
+  proposals and invalid names first. A changed or refused entry withdraws
+  consent. If an operation was already pending, finish it and close again.
+  A provisional discard during Quit changes no data. The windows stay open
+  if any participant cancels. A published save can still complete.
+  No automatic discard, crash recovery or continuous file monitoring is
+  provided. Future recovery storage must wait for a committed close or a
+  matching acknowledgement of the same content before retiring a draft.
+
+### File type and limits
+
+Use **.sheet**. For packaging, export **com.iamnbutler.worksheet.sheet**
+in `UTExportedTypeDeclarations`, conforming to `public.data`, with
+`public.filename-extension` set to `sheet` in `UTTypeTagSpecification`.
+List the identifier in `CFBundleDocumentTypes` under `LSItemContentTypes`
+with role Editor and handler rank Owner. The unbundled executable resolves
+the extension dynamically when the exported type is absent.
+
+Use File → Open… for an old `bakery.sheet` (⇧⌘G can reach the old
+`test/sheet/.worksheet/` directory). The [checked codec](../../docs/workbook.md)
+imports v1 integers as ordinary editable cells, v2 and v3 with legacy meanings,
+and v4 including tables and charts. Only explicit saves write v4. The
+524,288-byte file limit comes from `Workbook.maxFileBytes`. Oversize content,
+invalid input and unsupported versions confer no write authority. Failed
+encoding issues no write.
+
+Use a local APFS folder you control. New files start private (0600 without
+an extended ACL). Replacement checks the existing owner's permissions,
+ACL, metadata and exact baseline. Avoid shared, synced or network folders.
+The [shared file service](../../docs/local-document-files.md) reserves both
+directory/name and file identities across atomic replacement. Competing
+creation is exclusive. External writers racing the final comparison and
+rename cannot be excluded. A name or displayed path never grants access.
+
+### Execution and bounds
+
+[Files](lean/Worksheet/Files.lean) allocates increasing requests independently
+of workbook history. [Client](lean/Worksheet/Document.lean) checks the exact
+live key after document World admission. It records raw entry, editor identity,
+selection, proposal, mark and revision separately from the saved snapshot.
+A previewed draft cannot acknowledge a different edit at the same revision.
+The linked app exports [only the document profile](lean/Worksheet/Abi.lean).
+The old path machine remains a pure regression fixture for the original proofs
+and deterministic walks. Claims ^29 and ^37 retain their retired statements.
+The twelve other changed statement fingerprints come from the appended model
+field, with the same moves.
+
+There is one mutating operation, at most 64 outstanding user requests plus
+cleanup and continuations, and a 4,096-byte display name limit. Only one
+frozen write fits into a publication. The [transport](../../docs/documents.md)
+admits one clipboard writer per step. Quoting can double a 65,536-byte page
+plus delimiters. An exact selection sum can be much larger. For a conservative
+bound, 128 rationals with up to 16,384 bits per component (including the
+source-dependent budget) need at most 128 times that many bits plus seven
+for addition. Even the numerator and denominator together use under 1.3 MB
+of decimal text. Selection summaries can expose that full sum once in AX and
+once in Copy. Individual cells, table columns and chart amounts use fewer
+terms. The page, committed input, draft, frame and file limits apply together.
 
 ## Checks and evidence
 
@@ -355,6 +402,19 @@ checks row 16, the eighth column total and the removal action around both
 the 620- and 640-point height changes. The native save replay
 opens the v4 bytes in a restarted core with a private file service.
 
+[Checks.Document](lean/Checks/Document.lean) drives encoded batches, including
+stale panels, close vetoes and file replies immediately before a stale Edit.
+The audit checks request ordering, frozen bytes, late saves and required consent.
+`--document-check` drives real window coordinators, private boards, injected
+panels and recents, including two dirty windows during Quit. See `build/document.log`.
+The linked map, grid and toolbar replays project the same document session's
+ordinary frame. The projection preserves Lean menu and toolbar records, dropping the
+document envelope. Its detached window keeps the initial title. The toolbar
+trace supplies typed receipts for held operations. Native title changes,
+Open Recent, Close and the application delegate run in `--document-check`.
+The grid harness uses the ordinary view's full diagnostic while the live
+document test checks metadata-only diagnostics. Save replay compares projected
+frames, including menus and AX, directly against an independent linked session.
 The native replays link the same Lean archive as the app. See
 `build/save.log`, `build/toolbar.log`, `build/grid.log`, `build/clipboard-order.log`
 and `build/editor-identity.log`. They use scratch files, private pasteboards
@@ -366,8 +426,7 @@ hidden and overflow commands. Grid tests exercise AX, marked text, text
 selection, private clipboard ordering, a 400-move resize followed by two Undos
 and explicit vs implicit typing across tabs. The command replay opens the
 [checked v3 test fixture](amounts.sheet) to compare draw strings, bounds and
-ink at both scales for regular, bold italic, bold and italic amounts. The file
-is input to this test only. The replay also sweeps widths from 74 to 102 points and
+ink at both scales for regular, bold italic, bold and italic amounts. It also exercises v3 migration through a temporary copy. The replay also sweeps widths from 74 to 102 points and
 checks the mixed selection and document text at 580, 639, 640 and 728 points
 of window height.
 
