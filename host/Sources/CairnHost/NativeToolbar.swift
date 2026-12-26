@@ -22,6 +22,9 @@ public struct NativeToolbar: Sendable {
 
     public let identifier: String
     public let items: [Item]
+    /// Optional lookup masks indexed by the primary ref of a customization slot.
+    /// The menu record remains the sole source of the actual command identity.
+    public let slotKeyMasks: [ControlRef: UInt32]
 
     /// Pair with Runtime.stepBytesWithMenuKeys at the Lean boundary.
     public let queuedShortcuts: Bool
@@ -30,7 +33,9 @@ public struct NativeToolbar: Sendable {
     public let initialDisplayMode: NSToolbar.DisplayMode
 
     public init(identifier: String, items: [Item], queuedShortcuts: Bool = false,
-                initialDisplayMode: NSToolbar.DisplayMode = .iconAndLabel) {
+                initialDisplayMode: NSToolbar.DisplayMode = .iconAndLabel,
+                slotKeyMasks: [ControlRef: UInt32] = [:]) {
+        self.slotKeyMasks = slotKeyMasks
         self.initialDisplayMode = initialDisplayMode
         self.queuedShortcuts = queuedShortcuts
         self.identifier = identifier
@@ -108,6 +113,7 @@ final class ToolbarHost: NSObject, NSToolbarDelegate {
         let item = NSToolbarItem(itemIdentifier: id)
         let button = CommandButton()
         button.refs = [ref] + alternatives
+        button.mask = layout.slotKeyMasks[ref]
         button.bezelStyle = .toolbar
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.imagePosition = button.image == nil ? .noImage : .imageOnly
@@ -129,13 +135,28 @@ final class ToolbarHost: NSObject, NSToolbarDelegate {
 @MainActor
 private final class CommandButton: NSButton {
     var refs: [ControlRef] = []
+    var mask: UInt32?
+
+    private func index(in records: [MenuRecord]) -> Int? {
+        var match: Int?
+        for (i, record) in records.enumerated() where record.kind == .item {
+            guard let actual = record.control else { continue }
+            guard let mask else {
+                if refs.contains(actual) { return i }
+                continue
+            }
+            if refs.contains(where: { $0.claim == actual.claim && ($0.key & mask) == (actual.key & mask) }) {
+                guard match == nil else { return nil }
+                match = i
+            }
+        }
+        return match
+    }
     private weak var bar: MenuBarHost?
     private var record: MenuRecord?
 
     func update(_ item: NSToolbarItem, from bar: MenuBarHost?) {
-        guard let bar, let i = bar.records.firstIndex(where: {
-            $0.kind == .item && $0.control.map(refs.contains) == true
-        }) else {
+        guard let bar, let i = index(in: bar.records) else {
             guard !item.isHidden || record != nil else { return }
             self.bar = nil
             record = nil

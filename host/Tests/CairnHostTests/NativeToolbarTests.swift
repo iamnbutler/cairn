@@ -130,6 +130,42 @@ import Testing
         }
     }
 
+    @Test func contextualSlots() throws {
+        let undo = ControlRef(claim: 2), redo = ControlRef(claim: 3)
+        let exact = ControlRef(claim: 4)
+        let layout = NativeToolbar(identifier: "Slots", items: [
+            .command(undo, symbol: "arrow.left", alternatives: [.init(claim: 5)]),
+            .command(redo, symbol: "arrow.right", alternatives: [.init(claim: 5, key: 1)]),
+            .command(exact, symbol: "star")
+        ], slotKeyMasks: [undo: 255, redo: 255])
+        try withWindow(layout) { window, host, core, engine in
+            let toolbar = try #require(window.toolbar)
+            @MainActor func show(_ refs: [ControlRef], enabled: Bool = true) {
+                let items = refs.map { MenuRecord(kind: .item, label: $0.label,
+                    control: $0, parent: 0, enabled: enabled) }
+                host.apply(Frame(surfaces: [.init(kind: .menuBar, place: 50, status: .init(
+                    menu: [.init(kind: .submenu, label: "Edit")] + items))]))
+            }
+            let a = ControlRef(claim: 5, key: 256), b = ControlRef(claim: 5, key: 512)
+            show([a, .init(claim: 5, key: 257), .init(claim: 4, key: 256)])
+            let items = toolbar.items
+            let button = try #require(items[0].view as? NSButton)
+            let old = try #require(items[0].menuFormRepresentation)
+            #expect(button.accessibilityIdentifier() == a.label && items[2].isHidden)
+            #expect(items[1].menuFormRepresentation?.identifier?.rawValue == "^5#257")
+            show([b], enabled: false)
+            #expect(!button.isEnabled && items[1].isHidden && button.accessibilityIdentifier() == b.label)
+            show([b, a])
+            #expect(items[0].isHidden && !button.isEnabled)
+            show([b])
+            let bar = try #require(host.bar)
+            bar.choose(old)
+            button.performClick(nil)
+            _ = engine.wait(through: engine.lastSeq)
+            #expect(Array(core.events.suffix(2)) == [.menuSelect(place: 50, a), .menuSelect(place: 50, b)])
+        }
+    }
+
     @Test func followsRecordsAndCustomization() throws {
         let ref = ControlRef(claim: 70, key: 3)
         let layout = NativeToolbar(identifier: "Toggle", items: [

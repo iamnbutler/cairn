@@ -97,6 +97,12 @@ accessibility press, always names the displayed ref. The defaults are
 `queuedShortcuts: false` and `Runtime.stepBytes`. See [runtime](runtime.md)
 for the batch semantics.
 
+By default, toolbar slots look up exact refs. A layout can give a primary ref a
+`slotKeyMasks` entry. For that slot alone, lookup compares the claim and masked
+key of the primary or its alternatives. Zero or multiple matches hide and disable
+the slot. The button, accessibility identifier, overflow and event still use the
+complete menu ref. Lean must check that ref against the current menu at delivery.
+
 Use a stable identifier unique to the layout. AppKit shares layouts by identifier.
 Use `.space` and `.flexibleSpace` to separate groups. Each command takes an
 SF Symbol name and an optional AppKit visibility priority for overflow.
