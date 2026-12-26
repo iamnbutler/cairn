@@ -99,8 +99,12 @@ def checkConsent (s : Model) : Model :=
 
 def close (s : Model) (a : Attempt) : Model :=
   let t := withdraw s
-  if t.files.outbox.any (·.command == .open) then notify t "Finish opening before closing"
-  else if !t.files.outbox.isEmpty || t.files.starting then notify t "Wait for the file, then close again"
+  if t.files.saving.isSome || t.files.reading then
+    { t with fileNotice := if a.scope == .window then .retryClose else .retryQuit }
+  else if t.files.outbox.any (·.command == .open) then
+    notify t (if a.scope == .window then "Finish opening before closing" else "Finish opening before quitting")
+  else if !t.files.outbox.isEmpty || t.files.starting then
+    notify t (if a.scope == .window then "Wait for the file, then close again" else "Wait for the file, then quit again")
   else
     let u := { t with files.consent := some ⟨a, t.draft, false⟩ }
     if t.canClose then u else send u (.confirm a t.files.name)
@@ -264,6 +268,11 @@ def receiveFile (s : Model) (msg : Message) : Model × List Effect :=
     | .revoke _ => withdraw s
     | .abandoned l => send s (.release l)
     | .reply k o => reply s k o
+  -- Keep the notice through revoke, edits and intermediate lease changes.
+  -- Only a terminal result replaces progress with the actual outcome.
+  let t := if t.files.saving.isNone && !t.files.reading &&
+      (t.fileNotice == .retryClose || t.fileNotice == .retryQuit) then
+      { t with fileNotice := .none } else t
   followEditor s (t, [])
 
 def status (s : Model) : Status :=

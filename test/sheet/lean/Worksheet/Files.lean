@@ -79,6 +79,11 @@ theorem enqueue_order (f : Files) (c : Command) (fits : f.next < 2^64)
 def available (f : Files) :=
   !f.starting && f.consent.isNone && f.next < 2^64 - 1024 && f.outbox.length < 64
 
+def reading (f : Files) := f.loading.isSome || f.outbox.any fun r =>
+  match r.command with
+  | .reread _ | .recheck _ => true
+  | _ => false
+
 def busy (f : Files) := f.outbox.any fun r =>
   match r.command with
   | .open | .new => false

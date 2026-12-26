@@ -38,6 +38,7 @@ deriving BEq, Repr
 
 inductive FileNotice where
   | none | writeFailed | readFailed | invalid | kept
+  | retryClose | retryQuit
 deriving BEq, Repr
 
 inductive Notice where

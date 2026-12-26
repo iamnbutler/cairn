@@ -136,13 +136,20 @@ def saveLabel (s : Model) := if s.fileNotice == .writeFailed then "Retry" else "
 
 def reopenLabel (s : Model) := if !s.verified && !replaceable s then "Recheck" else "Reopen"
 
+def fileWarning (s : Model) :=
+  !s.files.message.isEmpty &&
+    !["Save cancelled", "Close cancelled", "Open cancelled", "Already open"].contains s.files.message
+
 def fileStatus (s : Model) : String × Color :=
-  if s.doc.pending || s.files.saving.isSome then ("Saving…", muted) else
+  let progress := fun (text : String) => match s.fileNotice with
+    | .retryClose => (text ++ " · Close again when done", accent)
+    | .retryQuit => (text ++ " · Quit again when done", accent)
+    | _ => (text, muted)
+  if s.doc.pending || s.files.saving.isSome then progress "Saving…" else
+  if s.files.reading then progress "Reading…" else
   if s.files.outbox.any (·.command == .open) && s.files.message.isEmpty then ("Opening…", muted) else
-  if s.files.loading.isSome || s.files.outbox.any (fun r => match r.command with
-    | .reread _ | .recheck _ => true | _ => false) then ("Reading…", muted) else
   if !s.files.message.isEmpty then
-    (s.files.message, if ["Save cancelled", "Close cancelled", "Open cancelled", "Already open"].contains s.files.message then muted else red)
+    (s.files.message, if fileWarning s then red else muted)
   else
   if s.reading.isSome then ("Reading…", muted) else
   if !decide (Wire.FitsU32 s.nextReq) then ("File limit reached", red) else
@@ -151,7 +158,7 @@ def fileStatus (s : Model) : String × Color :=
   | .readFailed => ("Read failed", red)
   | .invalid => ("Invalid file", red)
   | .kept => ("Reopen skipped", red)
-  | .none =>
+  | .none | .retryClose | .retryQuit =>
     if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) && !s.editing then ("Not saved", muted)
     else if s.doc.dirty then ("Unsaved changes", accent)
     else if s.editing then ("Unsaved entry", accent)
@@ -160,12 +167,13 @@ def fileStatus (s : Model) : String × Color :=
 def guidance (s : Model) : String :=
   if s.editing then "Return to apply · Esc to cancel"
   else if s.doc.pending || s.files.saving.isSome then "Save in progress"
-  else if s.reading.isSome then "Checking file…"
+  else if s.reading.isSome || s.files.reading then "Checking file…"
   else if !decide (Wire.FitsU32 s.nextReq) then "Save unavailable"
   else if !s.verified then
     if replaceable s then "Reopen to check" else "Recheck to save"
   else if s.source == .newFile && s.doc.revision == (if s.files.native then 0 else 1) then "Save to disk"
-  else if s.canClose then "All changes saved"
+  else if s.canClose then
+    if fileWarning s then "Current file unchanged" else "All changes saved"
   else "Save your edits"
 
 def feedback (s : Model) : String × Color :=
@@ -860,8 +868,12 @@ def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
   let (message, kind) := feedback s
   let selection := if kind == red then "Selected " ++ rangeName s.page.selection else message
-  let warning := if color != red || (s.files.native && !s.doc.dirty && !s.editing && s.verified) then [] else
-    [label (if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes" else "Save blocked") 12 500 muted]
+  let inInspector := s.inspector && s.visiblePanel == .info && s.canClose && s.files.binding.isSome
+  let warning := if color != red || inInspector then [] else
+    let detail := if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes"
+      else if !s.files.native || !s.verified then "Save blocked"
+      else if s.files.binding.isNone then "Not saved" else "Current file unchanged"
+    [label detail 12 500 muted]
   let bar (whereText : String) (gap : Nat) (details : List Node) : Node :=
     .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
            background := some wash, gap } none <|

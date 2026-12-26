@@ -107,6 +107,43 @@ enum SaveCheck {
             try shown("All changes saved")
         }
 
+        // Hold the actual adapter receipt while the engine receives a close,
+        // a revoke and a new application-wide attempt. Check the decoded frame,
+        // including all four renders per operation on failure.
+        var attempt: UInt64 = 0
+        var missing: [String] = []
+        func checkPending(_ progress: String, _ name: String) throws {
+            try step(.resize(.init(w: 864, h: 580)))
+            try shown(progress)
+            for inspector in [true, false] {
+                if !inspector { try choose(11) }
+                for quit in [false, true] {
+                    attempt += 1
+                    let key = DocumentAttempt(id: attempt, scope: quit ? .application : .window)
+                    let action = quit ? "Quit" : "Close"
+                    let expected = progress + " · " + action + " again when done"
+                    let shot = "pending-\(name)-\(action.lowercased())-" + (inspector ? "shown" : "hidden")
+                    func visible() -> Bool {
+                        frame.ax.contains { n in n.label == expected && n.rect.y > 540 &&
+                            n.rect.x >= 0 && n.rect.w > 0 && n.rect.x + n.rect.w <= 864 }
+                    }
+                    try file.step([.close(key)])
+                    try require(file.frame.vote?.decision == .decline && file.frame.requests.isEmpty,
+                                "pending file consent")
+                    let initial = visible()
+                    try file.step([.revoke(key)])
+                    try capture(shot)
+                    try require(file.frame.vote == nil, "vote after revoke")
+                    if !initial || !visible() { missing.append(shot) }
+                }
+            }
+            try choose(11)
+            try step(.resize(size))
+        }
+        func checkFinished() throws {
+            try require(!frame.ax.contains { $0.label.contains("again when done") }, "stale retry advice")
+        }
+
         func execute(_ id: UInt32) throws -> DocumentEvent { try file.execute(id) }
         func start() throws { try file.start() }
         try file.start(new: true)
@@ -151,13 +188,20 @@ enum SaveCheck {
         try require(original != snapshot, "second save kept the paste")
         try deliver(held)
         try shown("Saving…")
+        try checkPending("Saving…", "save")
         try deliver(right)
+        try checkFinished()
         try shown("Saved")
         try shown("All changes saved")
         try capture("saved")
         try click(16, 1)
         try choose(61)
-        try deliver(execute(3))
+        let heldRead = try execute(3)
+        try checkPending("Reading…", "read")
+        try deliver(heldRead)
+        try checkFinished()
+        try require(missing.isEmpty, "missing pending feedback " + missing.joined(separator: ", "))
+        print("worksheet · Close and Quit during bound write and read, shown and hidden inspector")
         try verify(before, [44], "D6")
 
         // Deny creation of the host's temporary file in our own directory.

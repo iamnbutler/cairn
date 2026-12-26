@@ -81,7 +81,9 @@ CairnDocumentApp.main(.init(
 ```
 
 Omit `toolbar` for an ordinary window and `contentType` for unrestricted
-panels. The app owns type registration. Keep using `CairnApp.main` for
+panels. An optional trailing `savePanelMessage` supplies guidance in
+NSSavePanel only. It defaults to nil and has no effect on Open, destination
+authorization or the presentation adapter. The app owns type registration. Keep using `CairnApp.main` for
 a single window or a tray app. Its codec, flags, capture and debug socket
 continue to use the original session path.
 

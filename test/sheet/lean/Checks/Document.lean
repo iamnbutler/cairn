@@ -216,4 +216,51 @@ def copying := run (run bound [copy]) [staged]
   s.requests == [⟨1,.releaseUnsupported 1⟩] && t.world.pending == s.world.pending &&
     u.world.pending.isEmpty && u.state.app.files.outbox.isEmpty && u.state.app.files.binding.isNone
 
+-- Inspect the actual minimum-size footer, through the encoded session.
+def footer (s : Session Model) (text : String) :=
+  (Runtime.documentOutput Client.profile s).frame.ax.any fun n =>
+    n.label == text && n.rect.nonempty && n.rect.y > 540 && n.rect.x ≥ 0 && n.rect.x + n.rect.w ≤ 864
+
+def waitForFile (write inspector : Bool) (a : Attempt) :=
+  let progress := if write then "Saving…" else "Reading…"
+  let label := progress ++ (if a.scope == .window then " · Close again when done" else " · Quit again when done")
+  let small := run bound [.input (.resize ⟨864,580⟩)]
+  let s := if inspector then small else run small [.input (.menuSelect 9 inspectorRef)]
+  let issued := run s (if write then [paste "11",save] else [.input (.menuSelect 9 reopenRef)])
+  let asked := run issued [.document (.close a)]
+  let revoked := run asked [.document (.revoke a)]
+  let edited := run revoked [paste "32"]
+  let fail := run edited [.document (.reply ⟨2,.file (if write then .write else .reread) 2⟩ (.failed (.io 5)))]
+  let ok := run edited [if write then success 2 .write 2 else
+    .document (.reply ⟨2,.file .reread 2⟩ (.observed ⟨3,(Workbook.encode opening).toOption⟩))]
+  let done := if write then ok else run ok [success 3 .recheck 3]
+  let clean := if write then run revoked [success 2 .write 2] else
+    let waiting := run revoked [.document (.reply ⟨2,.file .reread 2⟩ (.observed ⟨3,(Workbook.encode opening).toOption⟩))]
+    run waiting [success 3 .accept 3]
+  issued.state.app.inspector == inspector && footer issued progress &&
+    (Runtime.documentOutput Client.profile asked).vote == some (a,.decline) &&
+    asked.requests.isEmpty && (Runtime.documentOutput Client.profile revoked).vote.isNone &&
+    [asked,revoked,edited].all (footer · label) && (write || footer ok label) &&
+    footer clean "Saved" && footer done "Unsaved changes" &&
+    footer fail (if write then "Save failed · Retry" else "Read failed") &&
+    [done,fail].all (fun t => t.state.app.doc.dirty && (t.state.app.page.get ⟨0,0⟩).source == "32") &&
+    [done,fail,clean].all (fun t => !(footer t label) && t.state.app.files.consent.isNone &&
+      t.state.app.files.outbox.isEmpty && (run t [paste "44"]).state.app.doc.dirty)
+
+#guard [true,false].all fun inspector => [attempt,quit].all (waitForFile true inspector)
+#guard [true,false].all fun inspector => [attempt,quit].all (waitForFile false inspector)
+
+def refusedName (s : Session Model) (id : UInt64) (status : String) : Bool :=
+  let sent := run s [copy]
+  let t := run sent [.document (.reply ⟨id,.destination s.state.app.files.lease none⟩
+    (.staged "Busy.sheet" ⟨3,some ⟨#[1]⟩⟩))]
+  let u := run t [.document (.reply ⟨id+1,.file .release 3⟩ .released)]
+  let labels := (Runtime.documentOutput Client.profile u).frame.ax.toList.map (·.label)
+  labels.contains "File exists · Choose a new name" && labels.contains status &&
+    !labels.contains "All changes saved" && u.state.app.files.binding == s.state.app.files.binding &&
+    u.state.app.doc == s.state.app.doc
+
+#guard refusedName freshWindow 1 "Not saved" && refusedName bound 2 "Current file unchanged" &&
+  refusedName (run bound [paste "11"]) 2 "Unsaved changes"
+
 end Sheet.Desktop.Tests.Documents

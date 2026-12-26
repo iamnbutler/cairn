@@ -52,7 +52,8 @@ func worksheet(_ app: LeanApp, _ size: Size) -> CairnDocumentApp.Config {
     // extension dynamically there. A packaged app declares our own type.
     let type = UTType("com.iamnbutler.worksheet.sheet") ?? UTType(filenameExtension: "sheet", conformingTo: .data)
     return .init(title: "Worksheet", size: size, app: app, limits: workbookLimits(),
-                 toolbar: worksheetToolbar(), contentType: type)
+                 toolbar: worksheetToolbar(), contentType: type,
+                 savePanelMessage: "Choose a new filename. Worksheet won’t replace an existing file.")
 }
 
 if CommandLine.arguments.contains("--document-check") {

@@ -321,7 +321,8 @@ recents. A cancelled panel leaves the current workbook and draft intact.
 - **Close** and **Quit** offer Save, Don’t Save and Cancel for unsaved
   work. Save can commit a valid live entry. Finish marked text, incomplete
   proposals and invalid names first. A changed or refused entry withdraws
-  consent. If an operation was already pending, finish it and close again.
+  consent. During an existing read or save, the footer asks you to retry
+  Close or Quit when the operation finishes. It never closes automatically.
   A provisional discard during Quit changes no data. The windows stay open
   if any participant cancels. A published save can still complete.
   No automatic discard, crash recovery or continuous file monitoring is

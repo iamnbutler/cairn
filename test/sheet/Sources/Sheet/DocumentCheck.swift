@@ -188,7 +188,15 @@ import CairnRender
         try a.snap("inactive")
         try check(a.text == "12345" && a.window.isDocumentEdited && !b.window.isDocumentEdited, "lost draft")
         try b.shortcut("s", shift: true)
-        try picker(b)(nil)
+        let cancel = try picker(b)
+        host.quit()
+        try pump("Quit declined while choosing") {
+            self.host.attempt == nil && a.settled && b.view.shown?.throughSeq == b.engine.lastSeq
+        }
+        try ToolbarCheck.capture(b.window, b.shown, "document-blocked-quit")
+        try check(!a.committed && !b.committed && a.text == "12345" &&
+                  b.has("Saving… · Quit again when done"), "missing retry after Quit with pending Save As")
+        cancel(nil)
         try b.drain()
         try check(b.window.representedURL == y && b.has("Save cancelled") && a.text == "12345", "cancel retargeted")
         try focus(a)
@@ -211,7 +219,8 @@ import CairnRender
                 Data(contentsOf: y) == other && Data(contentsOf: copy) == bytes && choices.recentURLs.first == copy,
                 "rebound on conflict")
         }
-        try check(a.has("File exists · Choose a new name"), "missing conflict feedback")
+        try check(a.has("File exists · Choose a new name") && a.has("Current file unchanged") &&
+                  !a.has("All changes saved"), "missing or contradictory conflict feedback")
         try a.snap("conflict")
         try a.shortcut("o")
         let duplicateChoice = try picker(a, save: false)

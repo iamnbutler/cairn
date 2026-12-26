@@ -12,10 +12,11 @@ import UniformTypeIdentifiers
         let toolbar: NativeToolbar?
         let contentType: UTType?
         let untitled: String
+        let savePanelMessage: String?
 
         public init(title: String, size: Size, app: LeanApp, limits: DocumentLimits,
                     toolbar: NativeToolbar? = nil, contentType: UTType? = nil,
-                    untitled: String = "Untitled") {
+                    untitled: String = "Untitled", savePanelMessage: String? = nil) {
             self.title = title
             self.size = size
             self.app = app
@@ -23,13 +24,15 @@ import UniformTypeIdentifiers
             self.toolbar = toolbar
             self.contentType = contentType
             self.untitled = untitled
+            self.savePanelMessage = savePanelMessage
         }
     }
 
     public static func main(_ config: Config) -> Never {
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
-        let host = DocumentCoordinator(config, presentation: DocumentPanels(config.contentType), board: nil)
+        let panels = DocumentPanels(config.contentType, savePanelMessage: config.savePanelMessage)
+        let host = DocumentCoordinator(config, presentation: panels, board: nil)
         application.delegate = host
         withExtendedLifetime(host) { application.run() }
         exit(0)

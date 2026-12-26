@@ -20,7 +20,11 @@ import UniformTypeIdentifiers
 
 @MainActor final class DocumentPanels: NSObject, DocumentPresentation {
     let type: UTType?
-    init(_ type: UTType?) { self.type = type }
+    private let savePanelMessage: String?
+    init(_ type: UTType?, savePanelMessage: String? = nil) {
+        self.type = type
+        self.savePanelMessage = savePanelMessage
+    }
     var recentURLs: [URL] { NSDocumentController.shared.recentDocumentURLs }
     func noteRecent(_ url: URL) { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
 
@@ -30,6 +34,7 @@ import UniformTypeIdentifiers
         if let suggestion {
             panel = NSSavePanel()
             panel.nameFieldStringValue = suggestion
+            if let savePanelMessage { panel.message = savePanelMessage }
         } else {
             let open = NSOpenPanel()
             open.canChooseDirectories = false
