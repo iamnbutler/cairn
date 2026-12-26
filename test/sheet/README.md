@@ -75,9 +75,12 @@ make -C test/sheet check
   headings and row 15 formulas are ordinary editable cells. Try replacing D6:E7
   with a 2 × 2 rectangle, then Undo. Nothing in the app inserts sample content.
   Select a label to see **Type  Text**. For a range, Count includes all nonempty
-  sources. Mixed selections show how many numbers contribute to the summary,
-  with separate counts for text and errors. Sum, minimum and maximum ignore
-  text, blanks and errors. A formula in the grid can still propagate errors.
+  sources. The inspector breaks mixed selections down into numbers, text,
+  errors and blank results. A formula referencing a blank cell, for instance,
+  has a source and can be cleared. Only numbers contribute to the sum and
+  extrema. In small windows the inspector drops the extrema if needed, and
+  the collapsed footer prioritizes errors and the sum. A formula in the grid
+  can still propagate errors.
   Values keep their full precision when displayed with rounding.
 
 ## Layout and format
@@ -89,7 +92,8 @@ An existing format, unchanged rename or unchanged width preserves Redo. Stored
 alignment, weight, italic and fill also render. Only number formats have editing
 controls in this version. Negative amounts display the ASCII minus before the dollar sign, as in
 `-$0.20`. The grid uses the same Core Text advances and font settings as
-layout. Hash marks indicate numeric overflow. Select the cell to see its
+layout. It keeps compact type and insets until the amount fits at the larger
+size. Hash marks indicate numeric overflow. Select the cell to see its
 source or inspect the full value through accessibility.
 
 Drag a letter divider to preview a 40–640 point width. Release commits once,
@@ -222,7 +226,9 @@ selection, private clipboard ordering, a 400-move resize followed by two Undos
 and explicit vs implicit typing across tabs. The command replay opens the
 [checked v3 test fixture](amounts.sheet) to compare draw strings, bounds and
 ink at both scales for regular, bold italic, bold and italic amounts. The file
-is input to this test only.
+is input to this test only. The replay also sweeps widths from 74 to 102 points and
+checks the mixed selection and document text at 580, 639, 640 and 728 points
+of window height.
 
 See `build/toolbar-check/*-combined.png` for offscreen evidence. Capture combines
 the AppKit window's cached titlebar with the same frame rendered from Cairn

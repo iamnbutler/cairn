@@ -186,13 +186,18 @@ def clipped (text : String) (n : Nat) :=
 /-- Use the same font and integer advance as layout. A numeric run that
 cannot fit must never resemble a shorter, valid amount. Keep AX unabridged. -/
 def cellText (metrics : TextMetrics) (text : String) (style : Workbook.Style)
-    (numeric : Bool) (width : Nat) (color : Color) : Node :=
-  let font : Font := { size := if width < 88 then 13 else 14, tabular := true,
-                       weight := if style.bold then 700 else 400, italic := style.italic }
-  let budget := width - (if width < 88 then 10 else 14)
-  let str := if !numeric || (text.length ≤ budget && metrics.width font text ≤ (budget : Int)) then text
-    else if budget ≥ 36 then "###" else "##"
-  .text { font, color } str
+    (numeric : Bool) (width : Nat) (color : Color) : Nat × Node :=
+  let font (size : Nat) : Font :=
+    { size, tabular := true, weight := if style.bold then 700 else 400, italic := style.italic }
+  let fits (size inset : Nat) :=
+    let budget := width - 2 * inset
+    !numeric || (text.length ≤ budget && metrics.width (font size) text ≤ (budget : Int))
+  -- A wider column may prefer larger type, but never at the expense of
+  -- an amount which already fit with the compact font and padding.
+  if width ≥ 88 && fits 14 7 then (7, .text { font := font 14, color } text)
+  else
+    let str := if fits 13 5 then text else if width ≥ 46 then "###" else "##"
+    (5, .text { font := font 13, color } str)
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
@@ -234,6 +239,7 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
      if p.col == sel.origin.col then 2 else 0⟩
   let shade := if selected then stroke else if s.gridlines then rule else paper
   let color := match s.value p with | .error _ => red | _ => ink
+  let (inset, run) := cellText metrics value style numeric width color
   -- Keep interior rules inside the outline, without cutting through its corners.
   let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
   let face := if selected && s.gridlines then
@@ -248,8 +254,8 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
     (some { ref, label := address p, selected, drag := true,
             value })
     [fill, .box { width := .fill, height := .fill, align, justify := .center, clip := true,
-                  padding := if width < 88 then ⟨0,5,0,5⟩ else ⟨0,7,0,7⟩, border := if focus then some ⟨2, ink⟩ else none }
-      none (if value.isEmpty then [] else [cellText metrics value style numeric width color])]
+                  padding := ⟨0,inset,0,inset⟩, border := if focus then some ⟨2, ink⟩ else none }
+      none (if value.isEmpty then [] else [run])]
 
 def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
   let ref := headerRef k
@@ -305,7 +311,7 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
     (head :: pinned ++ [.box (ui.scrolling yAxis { width := .fill, height := .fill })
       none (rows.drop s.frozenRows)])
 
-/-- At 13 pt, allow eleven points per character and a gap. Stack the two
+/-- At 12 pt, allow ten points per character and a gap. Stack the two
 labels for long values so the entire signed number has room. -/
 def stat (available : Nat) (name value : String) : Node :=
   let key := label name 12 400 muted
@@ -339,7 +345,10 @@ def formatControl (s : Model) (ui : UI) (k : Nat) (name : String) (fmt : Workboo
       label name 13 (if on then 600 else 400) (if on then gridStroke ui else ink),
       .box { width := .fill } none [], label (if on then "✓" else "") 13 650 (gridStroke ui) ]
 
-def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
+/-- Formulas evaluating to blank still have a source and can be cleared. -/
+def Summary.blankResults (a : Summary) := a.count - a.numbers - a.texts - a.errors
+
+def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   let w := s.page
   let sel := w.selection
   let p := sel.origin
@@ -356,48 +365,67 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
     [item "Count" (toString a.count)] ++
     (if mixed then [item "Numbers" (toString a.numbers)] else []) ++
     (if a.texts > 0 then [item "Text" (toString a.texts)] else []) ++
+    (if a.blankResults > 0 then [item "Blank results" (toString a.blankResults)] else []) ++
     (if a.errors > 0 then [item "Errors" (toString a.errors)] else []) ++
-    [item (if mixed then "Numeric sum" else "Sum") (number a.sum)] ++
-    (if ui.size.h < 640 && (mixed || [some a.sum, a.low, a.high].any (·.any fun v => (number v).length > 9)) then [] else [
-     item "Minimum" ((a.low.map (fun n => number n)).getD "—"),
-     item "Maximum" ((a.high.map (fun n => number n)).getD "—")])
-  .box { width := .fixed width, height := .fill, background := some wash,
-         padding := ⟨0, 16, 10, 16⟩, gap := 7, clip := true } none [
-    .box { width := .fill, height := .fixed 49 } none [
-      .box { height := .fill, justify := .center } none [label "Inspector" 15 650 ink], line ],
-    .box { width := .fill, gap := 4 } none (
-      .box { width := .fill, axis := .row, justify := .stretch, align := .center } none
-        (label title 13 650 ink :: if sel.anchor == sel.focus then []
-          else [label (rangeName sel) addressSize 600 (if ui.windowFocused then accent else muted)])
-      :: stats),
-    line, .box { width := .fill, gap := 1 } none (label "Number Format" 13 650 ink ::
-      formats.zipIdx.map fun ((name, fmt), i) => formatControl s ui i name fmt),
-    line, .box { width := .fill, gap := 4 } none [
-      label "Display" 13 650 ink,
-      displayToggle ui (scopedRef s freezeBox)
-        (if s.frozenRows > 1 then s!"Freeze rows 1–{s.frozenRows}" else "Freeze row 1") (s.frozenRows > 0),
-      displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
-    .box { height := .fill } none [], line,
-    .box { width := .fill, gap := 7 } none [
-      label "Document" 13 650 ink,
-      label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
+    [item (if mixed then "Numeric sum" else "Sum") (number a.sum)]
+  let extrema := if sel.anchor == sel.focus then [] else [
+    item "Minimum" ((a.low.map (fun n => number n)).getD "—"),
+    item "Maximum" ((a.high.map (fun n => number n)).getD "—") ]
+  let panel (spacing : Nat) (more : List Node) : Node :=
+    .box { width := .fixed width, height := .fill, background := some wash,
+           padding := ⟨0, 16, 10, 16⟩, gap := spacing, clip := true } none [
+      .box { width := .fill, height := .fixed 49 } none [
+        .box { height := .fill, justify := .center } none [label "Inspector" 15 650 ink], line ],
+      .box { width := .fill, gap := 4 } none (
+        .box { width := .fill, axis := .row, justify := .stretch, align := .center } none
+          (label title 13 650 ink :: if sel.anchor == sel.focus then []
+            else [label (rangeName sel) addressSize 600 (if ui.windowFocused then accent else muted)])
+        :: (stats ++ more)),
+      line, .box { width := .fill, gap := 1 } none (label "Number Format" 13 650 ink ::
+        formats.zipIdx.map fun ((name, fmt), i) => formatControl s ui i name fmt),
+      line, .box { width := .fill, gap := 4 } none [
+        label "Display" 13 650 ink,
+        displayToggle ui (scopedRef s freezeBox)
+          (if s.frozenRows > 1 then s!"Freeze rows 1–{s.frozenRows}" else "Freeze row 1") (s.frozenRows > 0),
+        displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
+      .box { height := .fill } none [], line,
+      .box { width := .fill, gap := 7 } none [
+        label "Document" 13 650 ink,
+        label (if s.editing then "Finish editing" else guidance s) 12 450 muted ] ]
+  -- The tab strip and footer reserve 36 and 37 points. Measure the actual
+  -- stack, including multi-line statistics, before distributing its eight gaps.
+  let room := ui.size.h - 36 - 37
+  let height := fun node => (Layout.measure metrics width node).size.h
+  let full := panel 7 extrema
+  if height full ≤ room then full else
+    let spare := (room - height (panel 0 [])).toNat
+    panel (min 7 (spare / 8)) []
 
-def status (s : Model) (a : Summary) : Node :=
+def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
   let (message, kind) := feedback s
   let selection := if kind == red then "Selected " ++ rangeName s.page.selection else message
   let warning := if color != red then [] else
     [label (if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes" else "Save blocked") 12 500 muted]
-  .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
-         background := some wash, gap := 10 } none <|
-    [label state 12 550 color] ++ warning ++
-    [label selection 12 450 muted, .box { width := .fill } none []] ++
-    (if !s.inspector && s.page.selection.anchor != s.page.selection.focus then
-      [label ("Count  " ++ toString a.count) 12 500 muted] ++
-      (if a.count == a.numbers then [] else [label ("Numbers  " ++ toString a.numbers) 12 500 muted]) ++
-      (if a.texts > 0 then [label ("Text  " ++ toString a.texts) 12 500 muted] else []) ++
-      (if a.errors > 0 then [label ("Errors  " ++ toString a.errors) 12 600 red] else []) ++
-      [label ("Sum  " ++ number a.sum) 12 600 ink] else [])
+  let bar (whereText : String) (gap : Nat) (details : List Node) : Node :=
+    .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
+           background := some wash, gap } none <|
+      [label state 12 550 color] ++ warning ++
+      [label whereText 12 450 muted, .box { width := .fill } none []] ++ details
+  if s.inspector || s.page.selection.anchor == s.page.selection.focus then bar selection 10 [] else
+  let count := label ("Count  " ++ toString a.count) 12 500 muted
+  let mixed := a.count != a.numbers
+  let nums := if mixed then [label ("Numbers  " ++ toString a.numbers) 12 500 muted] else []
+  let texts := if a.texts > 0 then [label ("Text  " ++ toString a.texts) 12 500 muted] else []
+  let blanks := if a.blankResults > 0 then [label ("Blank results  " ++ toString a.blankResults) 12 500 muted] else []
+  let errors := if a.errors > 0 then [label ("Errors  " ++ toString a.errors) 12 600 red] else []
+  let total (long : Bool) := label ((if long then "Numeric sum  " else "Sum  ") ++ number a.sum) 12 600 ink
+  let full := bar selection 10 ([count] ++ nums ++ texts ++ blanks ++ errors ++ [total mixed])
+  let fits := fun node => (Layout.measure metrics ui.size.w node).size.w ≤ ui.size.w
+  if fits full then full else
+    let address := rangeName s.page.selection
+    let compact := bar address 8 (nums ++ errors ++ [total mixed])
+    if fits compact then compact else bar address 6 (errors ++ [total false])
 
 def tabTitle (name : String) (width : Nat) : String :=
   let budget := (width - 15) / 8
@@ -442,7 +470,7 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     tabs s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none
-      (if s.inspector then [sheet, separator, inspector s ui side a] else [sheet]),
-    line, status s a ]
+      (if s.inspector then [sheet, separator, inspector metrics s ui side a] else [sheet]),
+    line, status metrics ui s a ]
 
 end Sheet.Desktop

@@ -759,9 +759,24 @@ enum ToolbarCheck {
         type("\r", code: 36)
         try singleKey("s")
         try settle()
-        guard case .writeFile(DemoFile.name, let fresh) = try request(8) else {
+        // The host can publish Return and Save together or separately. In the
+        // former case the frame includes Return's focus on this same field.
+        func returnSave(_ effects: [Effect], _ field: ControlRef) -> [UInt8]? {
+            guard field.claim == 25, let write = effects.last,
+                  case .request(8, .writeFile(DemoFile.name, let bytes)) = write else { return nil }
+            let f = Effect.focus(field)
+            return effects == [f, write] || effects == [f, f, write] ? bytes : nil
+        }
+        guard let current = frame.textInput?.control, let fresh = returnSave(frame.effects, current) else {
             throw SaveCheck.Failure("fast Save")
         }
+        let focus = Effect.focus(current)
+        let write = Effect.request(id: 8, .writeFile(path: DemoFile.name, data: fresh))
+        try require(returnSave([focus, write], current) == fresh &&
+                    returnSave([focus, focus, write], current) == fresh &&
+                    returnSave([focus, write, write], current) == nil &&
+                    returnSave([.focus(.init(claim: 25, key: current.key ^ 1)), focus, write], current) == nil,
+                    "Return and Save effect contract")
         try require(value() == "6" && shown("Saving…"), "fast Save missed the commit")
         try settle([.reply(id: 8, .done)])
         try once { try menu("^37") }
@@ -976,6 +991,80 @@ enum ToolbarCheck {
             try resize(size)
         }
         try money()
+
+        func widening() throws {
+            try click(16, 1)
+            try paste("-12345.67")
+            let grip = try node(26).rect
+            let p = Point(x: grip.x + grip.w / 2, y: grip.y + grip.h / 2)
+            let initial = try node(16, 1).rect.w
+            let amount = "-$12345.67"
+            let advance = TextSystem.shared.shape(Font(size: 13, tabular: true), amount).width
+            var readable = false
+            var narrow = false
+            try settle([.pointerDown(p, .primary, clicks: 1, Mods())])
+            for width in Int32(74)...102 {
+                try settle([.pointerMove(Point(x: p.x + width - initial, y: p.y))])
+                let cell = try node(16, 1)
+                let r = cell.rect
+                let runs: [(Point, Font, String)] = frame.draws.compactMap { draw in
+                    guard case let .text(pt, font, _, str) = draw,
+                          pt.x >= r.x, pt.x < r.x + r.w, pt.y > r.y, pt.y < r.y + r.h else { return nil }
+                    return (pt, font, str)
+                }
+                guard runs.count == 1, let (pt, font, str) = runs.first else {
+                    throw SaveCheck.Failure("missing amount during width sweep")
+                }
+                let fits = width - 10 >= advance
+                let inset: Int32 = font.size == 13 ? 5 : 7
+                let right = pt.x + TextSystem.shared.shape(font, str).width
+                try require(r.w == width && cell.value == amount && frame.textInput?.text == "-12345.67" &&
+                            str == (fits ? amount : "###") && pt.x >= r.x + inset && right <= r.x + width - inset &&
+                            (!readable || fits), "widening to \(width) hid or clipped \(str)")
+                if !fits { narrow = true }
+                readable = fits
+            }
+            try settle([.pointerUp(Point(x: p.x + 102 - initial, y: p.y), .primary, Mods())])
+            try require(narrow && readable, "width sweep needs both overflow and a full amount")
+            print("toolbar · 74–102 pt sweep, compact advance \(advance), no disappearing amounts")
+        }
+        try widening()
+
+        func mixedPanel() throws {
+            try once { try press(24) }
+            let rows = ["123456789012\t-1\t0\t=H16\t=H16\t\t\t",
+                        "1,000\t50%\t$12.50\tPaper\t\t\t\t",
+                        "=1/0\t=Z1\t=1+\t\t\t\t\t"] +
+                       Array(repeating: String(repeating: "\t", count: 7), count: 13)
+            try paste(rows.joined(separator: "\n") + "\n")
+            try once { try press(29) }
+            guard case .writeFile = try request(14) else { throw SaveCheck.Failure("mixed Save") }
+            try settle([.reply(id: 14, .done), .pointerExit])
+            for h: Int32 in [580, 639, 640, 728] {
+                try resize(Size(w: 864, h: h))
+                let required = ["Count", "Text", "Numbers", "Errors", "Blank results", "Numeric sum",
+                                "123456789011", "All changes saved"]
+                try require(required.allSatisfy(shown), "missing mixed selection details at \(h)")
+                for text in required {
+                    let inside = frame.draws.contains { draw in
+                        guard case let .text(p, font, _, str) = draw, str == text, p.x > 650 else { return false }
+                        let ink = TextSystem.shared.shape(font, text)
+                        return p.y - ink.ascent >= 36 && p.y + ink.descent <= h - 37 - 8 && p.x + ink.width <= 864 - 16
+                    }
+                    try require(inside, "clipped inspector detail \(text) at \(h)")
+                }
+                if h == 580 || h == 640 { try capture(window, frame, "mixed-\(h)") }
+                if h == 580 {
+                    try once { try press(11) }
+                    try require(shown("Numeric sum  123456789011"), "collapsed numeric summary")
+                    try capture(window, frame, "mixed-closed")
+                    try once { try press(11) }
+                }
+            }
+            try resize(size)
+            print("toolbar · mixed selection and document guidance inside 580, 639, 640 and 728 pt")
+        }
+        try mixedPanel()
         let attached = try element("^16#23")
         window.contentView = nil
         let detachedSeq = engine.lastSeq

@@ -240,4 +240,45 @@ def textLikeNumbers := send Save.fresh #[.paste "1,000\t50%\t$12.50\tLabel\t0.5\
   [1,2,3,4].all (fun key => shows (click textLikeNumbers ⟨16,key⟩) "Text") &&
   shows old "Text" && !(shows other "Text")
 #guard formatted (mkRat (-20) 100) .currency == "-$0.20" && formatted (mkRat (-20) 100) .general == "-0.2"
+
+-- Long amounts, mixed outcomes and a failed Save compete for the same space.
+def mixedWide := (send (click Save.fresh ⟨16,117⟩)
+  #[.paste "-123456789012\t-212345678901\t5.75\tTest\n-334567890123\t-123456789012\t=1/0\t0.25"]).app
+
+def denseSource (n : Nat) : String :=
+  if n == 0 then "-789123456789" else if n == 1 then "123456789012" else if n < 100 then "0.5"
+  else if n < 110 then "=H16" else if n < 120 then "=1/0" else "Item"
+
+def denseTSV := String.intercalate "\n" ((List.range 16).map fun r =>
+  String.intercalate "\t" ((List.range 8).map fun j => denseSource (8 * r + j)))
+
+def dense := send Save.fresh #[.paste denseTSV, shortcut 's', .reply 1 (.failed .denied "denied")]
+#guard dense.app.fileNotice == .writeFailed && summary dense.app ==
+  { count := 128, numbers := 100, errors := 10, texts := 8, sum := -665666667728,
+    low := some (-789123456789), high := some 123456789012 }
+
+def fitsMixed (s : Model) (met : TextMetrics) (h : Int) : Bool :=
+  let size : Size := ⟨864,h⟩
+  let l := Layout.layout met size (view s {size, focus := some (editor s)} met)
+  Layout.checkPressable size l && Layout.controlsNonempty l
+
+#guard fitsMixed mixedWide (Fuzz.randomMetrics 6) 580
+#guard fitsMixed { mixedWide with inspector := false, fileNotice := .writeFailed } (Fuzz.randomMetrics 2561) 580
+#guard [mixedWide, textLikeNumbers.app, dense.app].all fun s =>
+  [580,639,640,728].all fun h =>
+    fitsMixed s Save.roomyType h &&
+    fitsMixed {s with inspector := false, fileNotice := .writeFailed} Save.roomyType h
+
+-- A batched Return carries its own focus before the Save command's focus.
+def b3Draft := send (click Save.fresh ⟨16,18⟩) #[.insertText "6"]
+def together := send b3Draft #[.key .enter {}, shortcut 's']
+def apart := send (send b3Draft #[.key .enter {}]) #[shortcut 's']
+#guard together.app.book == apart.app.book && together.app.doc == apart.app.doc &&
+  together.app.nextReq == 2 && source together ⟨2,1⟩ == "6" &&
+  let f := Effect.focus (editor together.app)
+  let write := Effect.request 1 (.writeFile fileName (bytesOf together.app.book.current))
+  together.effects == #[f,f,write] && apart.effects == #[f,write] && Save.writes apart 1 apart.app.book.current
+#guard (summary dense.app).blankResults == 10 && shows dense "Blank results" &&
+  shows dense "Numbers" && shows dense "Numeric sum" && shows dense "-665666667728" &&
+  shows dense "Errors" && shows dense "Text" && canClear dense.app
 end Sheet.Desktop.Tests.Live

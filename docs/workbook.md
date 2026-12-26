@@ -83,8 +83,10 @@ COUNT returns 2 and AVERAGE returns 7/2. All references are local to one page.
 The UI formats a rational using the style's intent. Formatting never changes
 the source, the rational or its use by other cells. Decoration is never parsed
 as an amount. `1,000`, `50%` and `$12.50` are labels. The inspector identifies
-text explicitly and separates the numeric subset of a mixed selection from
-text and errors. To convert an imported v2 `1.5` label, change the spelling to
+text explicitly. Count includes every nonempty source, even a formula whose
+result is blank. Numbers, text, errors and blank results account for that count.
+Only numbers contribute to the numeric sum, minimum and maximum.
+To convert an imported v2 `1.5` label, change the spelling to
 `1.50` or use mixed grid paste. Exact re-entry in the editor is a no-op.
 
 `.paste` requires a rectangular block of unquoted whole numbers with no empty fields.
