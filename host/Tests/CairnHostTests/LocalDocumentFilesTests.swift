@@ -622,6 +622,26 @@ import Testing
         }
     }
 
+    @Test func deniedOpeningNewStageCleansOnlyThatDirectory() throws {
+        try scratch { dir in
+            let other = dir.appendingPathComponent(".cairn-unrelated")
+            try fm.createDirectory(at: other, withIntermediateDirectories: false)
+            let book = dir.appendingPathComponent("book")
+            try Data([1]).write(to: book)
+            let owner = files.begin()
+            defer { files.end(owner) }
+            let lease = try files.accept(files.observe(book, for: owner).lease, for: owner)
+            try Self.setACL(dir, "deny,only_inherit,directory_inherit:read")
+            defer { try? Self.setACL(dir, nil) }
+            #expect(throws: Failure.io(EACCES)) { try files.write([2], to: lease, for: owner) }
+            #expect(try Data(contentsOf: book) == Data([1]))
+            #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == [other.lastPathComponent, "book"])
+            try Self.setACL(dir, nil)
+            _ = try files.write([3], to: lease, for: owner)
+            #expect(try Data(contentsOf: book) == Data([3]))
+        }
+    }
+
     @Test func firstSaveIsPrivateDespiteParentACL() throws {
         try scratch { dir in
             try Self.setACL(dir, "allow,file_inherit,directory_inherit:read,execute")

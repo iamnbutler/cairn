@@ -235,7 +235,20 @@ struct LocalDocumentPath {
         let fd = directory.fd
         let scratch = ".cairn-" + UUID().uuidString
         guard mkdirat(fd, scratch, 0o700) == 0 else { throw Failure.io(errno) }
-        let folder = try Handle(openat(fd, scratch, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC))
+        // A deny-list ACL may allow mkdir but deny opening its child.
+        // Pin the new entry before open. Only try rmdir on this exact empty directory.
+        guard let created = try inspect(scratch), created.st_mode & S_IFMT == S_IFDIR,
+              created.st_uid == geteuid() else { throw Failure.unsafe }
+        let folder: Handle
+        do {
+            folder = try Handle(openat(fd, scratch, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC))
+        } catch {
+            if let found = try? inspect(scratch), Identity(found) == Identity(created) {
+                unlinkat(fd, scratch, AT_REMOVEDIR)
+            }
+            throw error
+        }
+        guard folder.id == Identity(created) else { throw Failure.changed }
         defer {
             if let found = try? inspect(scratch), Identity(found) == folder.id {
                 unlinkat(fd, scratch, AT_REMOVEDIR)
