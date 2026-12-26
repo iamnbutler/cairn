@@ -10,7 +10,7 @@ public import Sheet.Workbook
 namespace Sheet.Desktop
 open Cairn
 
-def opening : Worksheet := {}
+def opening : Workbook.Book := {}
 
 def cellKey (p : Pos) := p.row.val * colCount + p.col.val + 1
 
@@ -18,14 +18,14 @@ def position (k : Nat) : Option Pos :=
   if k = 0 then none else Pos.ofNat? ((k - 1) / colCount) ((k - 1) % colCount)
 
 def cellRef (p : Pos) : ControlRef := ⟨16, cellKey p⟩
-def grip (c : Fin colCount) : ControlRef := ⟨18, c.val⟩
-def freezeRef : ControlRef := ⟨19, 0⟩
-def clearRef : ControlRef := ⟨13, 0⟩
-def undoRef : ControlRef := ⟨14, 0⟩
-def redoRef : ControlRef := ⟨15, 0⟩
+def grip (c : Fin colCount) : ControlRef := ⟨26, c.val⟩
+def freezeRef : ControlRef := ⟨27, 0⟩
+def clearRef : ControlRef := ⟨30, 0⟩
+def undoRef : ControlRef := ⟨31, 0⟩
+def redoRef : ControlRef := ⟨32, 0⟩
 
-def saveRef : ControlRef := ⟨7, 0⟩
-def reopenRef : ControlRef := ⟨8, 0⟩
+def saveRef : ControlRef := ⟨29, 0⟩
+def reopenRef : ControlRef := ⟨37, 0⟩
 def inspectorRef : ControlRef := ⟨11, 0⟩
 def gridlinesRef : ControlRef := ⟨12, 0⟩
 
@@ -42,16 +42,45 @@ deriving BEq, Repr
 
 inductive Notice where
   | ready | updated | pasted | undone | redone
-  | tooLong | singleLine | exportFailed | staleRange | invalidEdit | rejectedPaste (error : Error)
+  | tooLong | singleLine | staleRange | invalidEdit (error : Workbook.Error) | rejectedPaste (error : Workbook.Error)
 deriving BEq, Repr
 
+/-- Reserve one block of 256 editor keys per full page id. An import records
+a fixed dictionary once. Future births use the non-rewinding allocator. -/
+structure Slots where
+  base : Nat := 0
+  imported : List Nat := [1]
+  first : Nat := 2
+deriving BEq, Repr
+
+def Slots.key (slots : Slots) (id : Nat) : Nat :=
+  slots.base + (if id < slots.first then slots.imported.idxOf id
+    else slots.imported.length + (id - slots.first))
+
+structure Calculation where
+  page : Workbook.Page
+  values : Formula.Results
+deriving BEq, Repr
+
+def calculate (old : List Calculation) (b : Workbook.Book) : List Calculation :=
+  b.sheets.map fun page =>
+    match old.find? (fun c => c.page.id == page.id && c.page.sameSources page) with
+    | some hit => hit
+    | none => ⟨page, page.recalc⟩
+
 structure Model where
-  book : State
+  book : Workbook.State
+  cache : List Calculation := calculate [] opening
+  slots : Slots := {}
+  /-- Page identity and the focus at the time the pan was recorded. -/
+  offsets : List (Nat × Pos × Int × Int) := []
+  naming : Bool := false
+  preview : Option (Fin colCount × Option Nat) := none
   field : Text.Field
   /-- Divergent field text or an active input method composition. -/
   editing : Bool := false
   notice : Notice := .ready
-  doc : DocumentSave Worksheet
+  doc : DocumentSave Workbook.Book
   /-- Session-wide, including the first read. Never restored from a file or history. -/
   nextReq : Nat := 0
   reading : Option Nat := none
@@ -67,8 +96,6 @@ structure Model where
   /-- Arrows position the caret even when the displayed number is unchanged. -/
   inField : Bool := false
   inCell : Bool := false
-  widths : Vector (Option Nat) colCount := .replicate _ none
-  frozenRows : Nat := 0
   largeRows : Bool := false
   /-- Original resolved width and override. Read only within a captured resize. -/
   basis : Nat × Option Nat := (0, none)
@@ -76,18 +103,32 @@ structure Model where
   fieldScroll : Int := 0
 deriving BEq, Repr
 
+def Model.page (s : Model) := s.book.current.active
+def Model.slot (s : Model) := s.slots.key s.book.current.activeId
+def Model.nextSlot (s : Model) := s.slots.key s.book.current.nextId
+def Model.widths (s : Model) :=
+  match s.preview with
+  | none => s.page.widths
+  | some (c, w) => s.page.widths.set c.val w
+def Model.frozenRows (s : Model) := s.page.frozenRows
+
+def scopedRef (s : Model) (ref : ControlRef) : ControlRef :=
+  { ref with key := s.slot * 256 + ref.key }
+
 /-- The primary editor follows the write origin, even when two cells
 contain identical bytes. Its concurrent bar has the next key. -/
-def editorAt (p : Pos) (mirror : Bool := false) : ControlRef :=
-  ⟨17, 2 * (cellKey p - 1) + (if mirror then 1 else 0)⟩
+def editorAt (slot : Nat) (p : Pos) (mirror : Bool := false) : ControlRef :=
+  ⟨25, slot * 256 + 2 * (cellKey p - 1) + (if mirror then 1 else 0)⟩
 
-def editor (s : Model) := editorAt s.book.current.selection.origin
-def mirrorBar (s : Model) := editorAt s.book.current.selection.origin true
+def editor (s : Model) := if s.naming then scopedRef s ⟨34, 0⟩ else editorAt s.slot s.page.selection.origin
+def mirrorBar (s : Model) := editorAt s.slot s.page.selection.origin true
 
-theorem editor_identity (p q : Pos) (a b : Bool)
-    (h : editorAt p a = editorAt q b) : p = q ∧ a = b := by
+theorem editor_identity (u v : Nat) (p q : Pos) (a b : Bool)
+    (h : editorAt u p a = editorAt v q b) : u = v ∧ p = q ∧ a = b := by
   obtain ⟨r, c⟩ := p
   obtain ⟨i, j⟩ := q
+  have hr : r.val < 16 := r.isLt
+  have hi : i.val < 16 := i.isLt
   have hc : c.val < 8 := c.isLt
   have hj : j.val < 8 := j.isLt
   have same := congrArg ControlRef.key h
@@ -95,6 +136,13 @@ theorem editor_identity (p q : Pos) (a b : Bool)
     simp only [editorAt, cellKey, colCount, Bool.false_eq_true, ↓reduceIte] at same <;>
     simp only [Pos.mk.injEq, Fin.ext_iff, and_true, Bool.false_eq_true, Bool.true_eq_false,
       and_false, eq_self] <;> omega
+
+theorem editor_fits (u : Nat) (h : u < 16777216) (p : Pos) (a : Bool) :
+    Wire.FitsU32 (editorAt u p a).key := by
+  have hr : p.row.val < 16 := p.row.isLt
+  have hc : p.col.val < 8 := p.col.isLt
+  unfold Wire.FitsU32 editorAt cellKey colCount
+  split <;> simp only <;> omega
 
 def focusEditor (t : Model) : Model × List Effect := (t, [.focus (editor t)])
 
@@ -105,13 +153,13 @@ def followEditor (s : Model) (result : Model × List Effect) : Model × List Eff
   (t, if editor s == editor t then es else .focus (editor t) :: es)
 
 /-- Select all for replacement on the next keystroke. -/
-def readField (w : Worksheet) : Text.Field :=
-  let value := w.get w.selection.origin
-  let field := Text.Field.ofString ((value.map toString).getD "") "Integer"
+def readField (w : Workbook.Book) : Text.Field :=
+  let value := w.active.get w.active.selection.origin
+  let field := Text.Field.ofString value.source "Value or formula"
   { field with anchor := 0 }
 
 def cancelDraft (s : Model) : Model :=
-  { s with field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
+  { s with naming := false, field := readField s.book.current, editing := false, inField := false, inCell := false, notice := .ready }
 
 def Model.canClose (s : Model) : Bool :=
   s.doc.canClose && !s.editing && s.reading.isNone && s.verified
@@ -128,7 +176,7 @@ def canSave (s : Model) : Bool := idle s && s.verified && s.doc.dirty && !s.edit
 
 /-- When dirty, allow only a check against the retained baseline. -/
 def canReopen (s : Model) : Bool :=
-  idle s && !s.editing && (replaceable s || !s.verified)
+  idle s && s.nextSlot + Workbook.maxPages ≤ 16777216 && !s.editing && (replaceable s || !s.verified)
 
 /-- One allocator for all requests. Callers check availability before dispatch. -/
 def issue (s : Model) (send : Nat → Model × List Effect) : Model × List Effect :=
@@ -150,25 +198,32 @@ def initial := bootstrap.1
 def snapshot (s : Model) := { s.doc with content := s.book.current }
 
 def saveFile (s : Model) : Model × List Effect :=
-  issue s fun id =>
-    let (doc, es) := (snapshot s).save Codec.encode id
+  match Workbook.encode s.book.current with
+  | .error _ => ({ s with fileNotice := .writeFailed }, [])
+  | .ok bytes => issue s fun id =>
+    let (doc, es) := (snapshot s).save (fun _ => bytes) id
     ({ s with doc, fileNotice := .none }, es)
 
-/-- Link the exact bytes on the move to the public round-trip theorem. -/
 theorem save_roundtrip (s : Model) (sent : (saveFile s).2 ≠ []) :
-    (saveFile s).2 = [.request s.nextReq (.writeFile s.doc.path (Codec.encode s.book.current))] ∧
-    Codec.decode (Codec.encode s.book.current) = some s.book.current :=
-  ⟨((snapshot s).save_snapshot Codec.encode s.nextReq sent).2.2.2.2.2, Codec.decode_encode _⟩
+    ∃ bytes, (saveFile s).2 = [.request s.nextReq (.writeFile s.doc.path bytes)] ∧
+      Workbook.decode bytes = .ok s.book.current := by
+  cases h : Workbook.encode s.book.current with
+  | error => simp only [saveFile, h, ne_eq, not_true_eq_false] at sent
+  | ok bytes =>
+    simp only [saveFile, h, issue] at sent ⊢
+    exact ⟨bytes, ((snapshot s).save_snapshot (fun _ => bytes) s.nextReq sent).2.2.2.2.2,
+      Workbook.decode_encode _ _ h⟩
 
 def finishRead (s : Model) (r : Reply) : Model :=
   let t := { s with reading := none, verified := false }
   match r with
   | .bytes bytes =>
-    match Codec.decode bytes with
-    | none => { t with fileNotice := .invalid }
-    | some w =>
+    match Workbook.decode bytes with
+    | .error _ => { t with fileNotice := .invalid }
+    | .ok w =>
       if replaceable s then
-        { inspector := s.inspector, gridlines := s.gridlines, widths := s.widths, frozenRows := s.frozenRows, largeRows := s.largeRows
+        { inspector := s.inspector, gridlines := s.gridlines, largeRows := s.largeRows
+          cache := calculate [] w, slots := ⟨s.nextSlot, w.sheets.map (·.id), w.nextId⟩
           book := { current := w }, doc := DocumentSave.loaded fileName w, field := readField w
           source := .stored bytes, verified := true, nextReq := s.nextReq }
       else
@@ -204,50 +259,62 @@ def receive (s : Model) : Msg → Model × List Effect
       | none => (s, [])
   | _ => (s, [])
 
-def committed (s : Model) (a : Sheet.Action) : Bool :=
+def committed (s : Model) (a : Workbook.Action) : Bool :=
   match a with
-  | .select .. => false
+  | .select .. | .activate .. => false
   | .undo => !s.book.past.isEmpty
   | .redo => !s.book.future.isEmpty
   | _ => true
 
-def perform (s : Model) (a : Sheet.Action) : Model :=
-  let result := update s.book a
+def refreshed (s : Model) (a : Workbook.Action) (r : Workbook.Result) :=
+  match a with
+  | .select .. | .activate .. | .resize .. | .freeze .. | .rename .. | .style .. | .move .. => s.cache
+  | _ => if r.error.isSome then s.cache else calculate s.cache r.state.current
+
+def perform (s : Model) (a : Workbook.Action) : Model :=
+  let result := Workbook.update s.book a
   { s with
-    book := result.state
+    book := result.state, cache := refreshed s a result, preview := none
     doc := if result.error.isNone && committed s a then s.doc.edit result.state.current else s.doc
     field := if result.error.isSome then s.field else readField result.state.current
     editing := result.error.isSome && s.editing
+    naming := result.error.isSome && s.naming
     inCell := result.error.isSome && s.inCell
     inField := result.error.isSome && s.inField
     notice := match result.error, a with
-      | some e, .paste _ => .rejectedPaste e
-      | some _, _ => .invalidEdit
-      | none, .select .. => .ready
-      | none, .edit _ => .updated
-      | none, .paste _ => .pasted
+      | some e, .pasteMixed _ => .rejectedPaste e
+      | some e, _ => .invalidEdit e
+      | none, .select .. | none, .activate .. => .ready
+      | none, .pasteMixed _ => .pasted
       | none, .undo => .undone
-      | none, .redo => .redone }
+      | none, .redo => .redone
+      | none, _ => .updated }
+
+/-- An unchanged control must leave Redo alone. Use only for writes, never
+for history traversal or transient navigation. -/
+def changeBook (s : Model) (a : Workbook.Action) : Model :=
+  let t := perform s a
+  if t.book.current == s.book.current && t.notice == .updated then s else t
 
 /-- After the last draft Undo, another Undo may cross back into worksheet
 history only when the unmarked committed value is restored. A divergent
 draft never yields to committed Redo just because field redo is empty. -/
 def canUndo (s : Model) : Bool :=
-  !s.book.past.isEmpty && s.field.undoStack.isEmpty &&
+  !s.book.past.isEmpty && !s.naming && s.field.undoStack.isEmpty &&
     (!s.editing || (!s.field.redoStack.isEmpty && s.field.marked.isNone &&
       s.field.text == (readField s.book.current).text))
 
 def canRedo (s : Model) : Bool :=
-  !s.book.future.isEmpty && s.field.redoStack.isEmpty && !s.editing
+  !s.book.future.isEmpty && !s.naming && s.field.redoStack.isEmpty && !s.editing
 
-/-- Only history can cross from field operations into v1 history. -/
-def actionFor (s : Model) : TextOp → Option Sheet.Action
+/-- Only history can cross from field operations into workbook history. -/
+def actionFor (s : Model) : TextOp → Option Workbook.Action
   | .undo => if !s.field.undoStack.isEmpty || s.book.past.isEmpty then none else some .undo
   | .redo => if !s.field.redoStack.isEmpty || s.book.future.isEmpty then none else some .redo
   | _ => none
 
 /-- Field commands and menu presses must agree about committed history. -/
-def admitCandidate (s : Model) : Sheet.Action → Bool
+def admitCandidate (s : Model) : Workbook.Action → Bool
   | .undo => canUndo s
   | .redo => canRedo s
   | _ => true
@@ -261,7 +328,7 @@ def afterEdit (s : Model) (op : TextOp) (field : Text.Field) : Model :=
   let inField := s.inField || match op with
     | .selectAll | .copy | .undo | .redo | .unmark => false
     | _ => true
-  let editing := field.marked.isSome || field.text != (readField s.book.current).text
+  let editing := s.naming || field.marked.isSome || field.text != (readField s.book.current).text
   -- Feedback shares the bar's width. Clearing it on a caret action moves the
   -- text beneath a held pointer. A successful replacement, even of the same
   -- text, must clear the earlier refusal before the IME rollback check.
@@ -275,11 +342,26 @@ def incomingBytes : TextOp → Nat
   | .insert str | .setMarked str .. | .paste str => str.utf8ByteSize
   | _ => 0
 
+/-- Removing a formula prefix can turn an admissible source into an oversized label. -/
+def checkDraftOp : TextOp → Bool
+  | .insert .. | .setMarked .. | .paste .. | .cut | .deleteBackward | .deleteForward
+  | .deleteWordBackward | .deleteWordForward => true
+  | _ => false
+
+def invalidDraft (s : Model) (op : TextOp) (field : Text.Field) : Bool :=
+  let str := field.textString
+  let limit := if s.naming then Workbook.maxNameBytes
+    else if (Workbook.Cell.mk str {} false).isLabel then Workbook.maxLabelBytes else Workbook.maxSourceBytes
+  (str.utf8ByteSize > limit || !(Workbook.singleLine str) ||
+      match op with
+      | .insert x | .setMarked x .. | .paste x => !Workbook.singleLine x
+      | _ => false)
+
 def editField (s : Model) (op : TextOp) : Model × List Effect :=
   let bytes := incomingBytes op
   if bytes > Workbook.maxSourceBytes then ({ s with notice := .tooLong }, []) else
   let (field, effects) := Text.Field.apply op s.field
-  if bytes != 0 && field.textString.utf8ByteSize > Workbook.maxSourceBytes then
+  if checkDraftOp op && invalidDraft s op field then
     ({ s with notice := .tooLong }, [])
   else (afterEdit s op field, effects)
 
@@ -290,21 +372,18 @@ def input (s : Model) (op : TextOp) : Model × List Effect :=
 
 /-- Refusal preserves the entire state, including document revision, draft
 composition, and both history stacks. It emits no effects. -/
-theorem refused_candidate (s : Model) (op : TextOp) (a : Sheet.Action)
+theorem refused_candidate (s : Model) (op : TextOp) (a : Workbook.Action)
     (candidate : actionFor s op = some a) (blocked : admitCandidate s a = false) :
     input s op = (s, []) := by
   simp only [input, candidate, blocked, Bool.false_eq_true, ↓reduceIte]
 
-/-- v1 stores only integers. An equivalent spelling does not create a new
-snapshot. A future format with authored source needs literal comparison. -/
 def sameValue (s : Model) : Bool :=
-  match parseInteger s.field.textString with
-  | .ok n => decide (s.book.current.get s.book.current.selection.origin = some n)
-  | .error _ => false
+  s.field.textString == (if s.naming then s.page.name else (s.page.get s.page.selection.origin).source)
 
 def submit (s : Model) : Model :=
   if s.editing then
-    if sameValue s then cancelDraft s else perform s (.edit s.field.textString)
+    if sameValue s then cancelDraft s else
+    perform s (if s.naming then .rename s.page.id s.field.textString else .edit s.field.textString)
   else if s.inField then cancelDraft s else s
 
 theorem unchanged_return (s : Model) (h : s.editing = false ∨ sameValue s = true) :
@@ -320,47 +399,13 @@ theorem unchanged_return (s : Model) (h : s.editing = false ∨ sameValue s = tr
     · next off => exact ⟨rfl, rfl, Bool.eq_false_iff.mpr off⟩
 
 
-def writeSheet (s : Model) (w : Worksheet) (notice : Notice) : Model :=
-  { s with book := ⟨w, s.book.current :: s.book.past.take (historyLimit - 1), []⟩,
-           field := readField w, inField := false, inCell := false, editing := false,
-           doc := s.doc.edit w, notice }
-
-def clearedSheet (w : Worksheet) : Worksheet :=
-  { w with cells := Vector.ofFn fun r => Vector.ofFn fun c =>
-      if w.selection.contains ⟨r, c⟩ then none else w.get ⟨r, c⟩ }
-
-def clearCells (s : Model) := writeSheet s (clearedSheet s.book.current) .updated
-
-/-- A v1 adapter. Only the destination cells are decoded. A clipboard operation
-must never replace unrelated legacy values with defaults from a failed migration. -/
-def numericBlock (w : Worksheet) (text : String) : Except Error Worksheet := do
-  let page : Workbook.Page := { selection := w.selection }
-  match page.paste text false with
-  | .error .jagged => throw .jagged
-  | .error .overflow => throw .overflow
-  | .error _ => throw .invalidInteger
-  | .ok block =>
-    let mut cells := w.cells
-    for r in List.finRange rowCount do
-      for c in List.finRange colCount do
-        if block.selection.contains ⟨r, c⟩ then
-          let src := (block.get ⟨r, c⟩).source
-          let value ← if src.isEmpty then pure none else some <$> parseInteger src
-          cells := cells.set r.val (cells[r.val].set c.val value)
-    return { cells, selection := block.selection }
+def clearCells (s : Model) := changeBook s .clear
 
 def pasteGrid (s : Model) (text : String) : Model :=
-  if text.isEmpty then s else
-  match numericBlock s.book.current text with
-  | .error e => { s with notice := .rejectedPaste e }
-  | .ok w => writeSheet s w .pasted
+  if text.isEmpty then s else perform s (.pasteMixed text)
 
 def exportGrid (s : Model) (cut : Bool) : Model × List Effect :=
-  match Workbook.ofWorksheet s.book.current with
-  | .error _ => ({ s with notice := .exportFailed }, [])
-  | .ok b =>
-    let t := if cut && (clearedSheet s.book.current).cells != s.book.current.cells then clearCells s else s
-    (t, [.setClipboard b.active.copyTSV])
+  (if cut then clearCells s else s, [.setClipboard s.page.copyTSV])
 
 /-- The draft owns paste and cut only in a text editor. Do not let text's
 single-line normalization silently concatenate a rectangular paste. -/
@@ -375,8 +420,7 @@ def worksheetInput (s : Model) (op : TextOp) : Model × List Effect :=
   | .cut | .copy => if s.inField then input s op else exportGrid s (op == .cut)
   | .deleteBackward | .deleteForward =>
     if s.inField then input s op
-    else if (clearedSheet s.book.current).cells != s.book.current.cells then (clearCells s, [])
-    else (s, [])
+    else (clearCells s, [])
   | _ => input s op
 
 def selectRange (s : Model) (a f : Pos) : Model :=
@@ -399,15 +443,20 @@ def rangeDrag (s : Model) (k : Nat) (d : Drag) : Model :=
       | _ => a
     selectRange s a f
 
+def metadata (s : Model) (a : Workbook.Action) : Model :=
+  let t := changeBook s a
+  { t with field := s.field, inCell := s.inCell, inField := s.inField, editing := s.editing,
+           naming := s.naming }
+
 def setWidth (s : Model) (k : Nat) (width : Option Nat) : Model :=
-  if h : k < colCount then { s with widths := s.widths.set k width } else s
+  if h : k < colCount then metadata s (.resize ⟨k, h⟩ width) else s
 
 def boundedWidth (n : Int) := max Workbook.minWidth (min Workbook.maxWidth n.toNat)
 
-/-- The window adapter records the laid width at the start. No live draft or
-history transaction is opened. Cancellation can keep the last real sample. -/
 def resizeColumn (s : Model) (k : Nat) (d : Drag) : Model :=
-  setWidth s k (if d.dx == 0 then s.basis.2 else some (boundedWidth (s.basis.1 + d.dx)))
+  let w := if d.dx == 0 then s.basis.2 else some (boundedWidth (s.basis.1 + d.dx))
+  if d.released then setWidth { s with preview := none } k w
+  else if h : k < colCount then { s with preview := some (⟨k,h⟩, w) } else s
 
 def arrow (p : Pos) (k : Key) : Pos :=
   let r := p.row.val
@@ -431,9 +480,69 @@ def fieldInput (s : Model) (op : TextOp) : Model × List Effect :=
   match direction op with
   | some (key, extend) =>
     if s.inField then input s op else
-    let sel := s.book.current.selection
+    let sel := s.page.selection
     let p := arrow sel.focus key
     (perform s (.select (if extend then sel.anchor else p) p), [])
   | none => worksheetInput s op
+
+def newRef : ControlRef := ⟨24, 0⟩
+def tabRef (s : Model) (p : Workbook.Page) : ControlRef := ⟨35, s.slots.key p.id⟩
+def tabPage (s : Model) (k : Nat) :=
+  s.book.current.sheets.find? fun p => (tabRef s p).key == k
+
+def freshName (s : Model) : String :=
+  let candidates := (List.range (Workbook.maxPages + 1)).map fun i => "Sheet " ++ toString (i+1)
+  (candidates.find? fun n => !s.book.current.sheets.any (·.nameKey == n.toLower)).getD "Sheet"
+
+def roomForSheet (s : Model) :=
+  s.book.current.sheets.length < Workbook.maxPages && s.nextSlot < 16777216 &&
+    s.book.current.nextId < 4294967295
+
+def sheetAction (s : Model) (a : Workbook.Action) : Model :=
+  let t := submit s
+  if t.editing then t else perform t a
+
+def appendSheet (s : Model) (copy : Bool) : Model :=
+  let t := submit s
+  if t.editing then t else
+  let name := freshName t
+  perform t (if copy then .duplicate t.page.id name else .add name)
+
+def activate (s : Model) (k : Nat) :=
+  match tabPage s k with
+  | none => s
+  | some p => if p.id == s.book.current.activeId then s else sheetAction s (.activate p.id)
+
+def renameStart (s : Model) : Model :=
+  let t := submit s
+  if t.editing then t else
+    { t with field := { Text.Field.ofString t.page.name "Sheet name" with anchor := 0 },
+             naming := true, inField := true, editing := true, inCell := false, notice := .ready }
+
+def pageIndex (s : Model) := s.book.current.sheets.findIdx (·.id == s.page.id)
+def sheetCommand (s : Model) (k : Nat) : Model :=
+  match k with
+  | 0 => renameStart s
+  | 1 => appendSheet s true
+  | 2 => sheetAction s (.remove s.page.id)
+  | 3 => if pageIndex s == 0 then s else sheetAction s (.move s.page.id (pageIndex s - 1))
+  | _ => sheetAction s (.move s.page.id (pageIndex s + 1))
+
+def sheetEnabled (s : Model) (k : Nat) : Bool :=
+  match k with
+  | 0 => !s.naming
+  | 1 => roomForSheet s
+  | 2 => s.book.current.sheets.length > 1
+  | 3 => pageIndex s > 0
+  | 4 => pageIndex s + 1 < s.book.current.sheets.length
+  | _ => false
+
+def formats : List (String × Workbook.NumberFormat) :=
+  [("General", .general), ("Integer", .integer), ("Decimal", .decimal),
+   ("Currency", .currency), ("Percent", .percent)]
+
+def formatCells (s : Model) (k : Nat) :=
+  let f := (formats[k]?).getD ("General", .general)
+  metadata s (.style { format := some f.2 })
 
 end Sheet.Desktop

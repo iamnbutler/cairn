@@ -80,7 +80,7 @@ enum SaveCheck {
         }
         func command(_ claim: UInt32) -> MenuRecord? {
             frame.surfaces.first { $0.kind == .menuBar && $0.place == 9 }?.status.menu.first {
-                $0.kind == .item && $0.control == ControlRef(claim: claim)
+                $0.kind == .item && $0.control?.claim == claim
             }
         }
         func choose(_ claim: UInt32) throws {
@@ -140,7 +140,7 @@ enum SaveCheck {
             world.reset()
             core.start(size: size, scalePercent: 200)
             try step(.clock(HostClock.now()))
-            try require(command(7)?.enabled == false, "save available before first read")
+            try require(command(29)?.enabled == false, "save available before first read")
             try step(execute(0))
         }
 
@@ -156,6 +156,10 @@ enum SaveCheck {
         try require(before[17] == "360" && before[43] == "93", "unexpected pre-paste values")
         var pasted = before
         for (key, value) in [(44, "145"), (45, "69"), (52, "188"), (53, "78")] { pasted[key - 1] = value }
+        // D15 and E15 are ordinary dependents in the imported sample.
+        try require(before[115] == "1753" && before[116] == "717", "sample formulas")
+        pasted[115] = "1888"
+        pasted[116] = "776"
         let block = Event.paste("145\t69\r\n188\t78\r\n")
         try step(block)
         try require(try cells() == pasted, "2×2 paste differs")
@@ -164,19 +168,19 @@ enum SaveCheck {
         try shown("480")
         try shown("Count")
         try shown("4")
-        try choose(7)
+        try choose(29)
         let held = try execute(1)
         let snapshot = try Data(contentsOf: file.url)
         try shown("Saving…")
         try capture("saving")
-        try choose(14)
-        try require(try cells() == before && command(8)?.enabled == false && command(7)?.enabled == false, "pending undo")
+        try choose(31)
+        try require(try cells() == before && command(37)?.enabled == false && command(29)?.enabled == false, "pending undo")
         try step(held)
         try require(try cells() == before && Data(contentsOf: file.url) == snapshot, "late success changed undo")
         try shown("Unsaved changes")
         try shown("Save your edits")
         try capture("undo")
-        try choose(7)
+        try choose(29)
         let right = try execute(2)
         let original = try Data(contentsOf: file.url)
         try require(original != snapshot, "second save kept the paste")
@@ -187,22 +191,22 @@ enum SaveCheck {
         try shown("All changes saved")
         try capture("saved")
         try click(16, 1)
-        try choose(8)
+        try choose(37)
         try step(execute(3))
         try verify(before, [44], "D6")
 
         // Deny creation of the host's temporary file in our own directory.
         try step(block)
-        try choose(7)
+        try choose(29)
         try require(chmod(scratch.path, 0o500) == 0, "chmod")
         defer { chmod(scratch.path, 0o700) }
         let failure = try execute(4)
         try require(chmod(scratch.path, 0o700) == 0, "restore permissions")
         try step(failure)
         try shown("Save failed · Retry")
-        try require(try cells() == pasted && command(7)?.label == "Retry", "retry state")
+        try require(try cells() == pasted && command(29)?.label == "Retry", "retry state")
         try capture("failed")
-        try choose(7)
+        try choose(29)
         try step(execute(5))
         try shown("All changes saved")
         try require(try Data(contentsOf: file.url) == snapshot, "retry did not restore the first snapshot")
@@ -210,10 +214,10 @@ enum SaveCheck {
         // Fresh session only after the write finished AND its success reached the app.
         try start()
         try verify(pasted, [44, 45, 52, 53], "D6:E7")
-        try require(command(7)?.enabled == false, "clean file can be overwritten by starter")
+        try require(command(29)?.enabled == false, "clean file can be overwritten by starter")
         try capture("reopened")
         try Data([1, 0]).write(to: file.url, options: .atomic) // truncated v1
-        try choose(8)
+        try choose(37)
         let corrupt = try execute(1)
         try step(.insertText("987"))
         try step(corrupt)
@@ -225,7 +229,7 @@ enum SaveCheck {
         try require(try cells() == pasted, "read discarded cells")
         try start()
         try shown("Invalid file")
-        try require(command(7)?.enabled == false, "corrupt file writable at launch")
+        try require(command(29)?.enabled == false, "corrupt file writable at launch")
         try require(try Data(contentsOf: file.url) == Data([1, 0]), "invalid file overwritten")
         try fm.removeItem(at: file.url)
         let sentinel = scratch.appendingPathComponent("unrelated")
@@ -233,7 +237,7 @@ enum SaveCheck {
         try fm.createSymbolicLink(at: file.url, withDestinationURL: sentinel)
         try start()
         try shown("Read failed")
-        try require(command(7)?.enabled == false, "symlink writable at launch")
+        try require(command(29)?.enabled == false, "symlink writable at launch")
         try require(try Data(contentsOf: sentinel) == snapshot, "symlink target changed")
         try fm.removeItem(at: file.url)
 
@@ -244,7 +248,7 @@ enum SaveCheck {
             try verify(before, [44], "D6")
         }
         func read(_ id: UInt32, expecting fault: Fault? = nil) throws {
-            try choose(8)
+            try choose(37)
             let event = try execute(id)
             if let fault {
                 guard case .reply(_, .failed(fault, _)) = event else { throw Failure("expected \(fault)") }
@@ -254,19 +258,20 @@ enum SaveCheck {
         func unverified(_ status: String) throws {
             try shown(status)
             try require(!frame.ax.contains { $0.label == "All changes saved" }, "\(status) allowed close")
-            try require(try cells() == before && command(7)?.enabled == false, "\(status) lost A or enabled Save")
+            try require(try cells() == before && command(29)?.enabled == false, "\(status) lost A or enabled Save")
             try shown("Reopen to check")
         }
         var edited = before
         edited[43] = "7"
+        edited[115] = "1667"
         func protected(_ data: Data) throws {
-            try require(try cells() == edited && command(14)?.enabled == true, "lost paste or undo")
-            try require(command(7)?.enabled == false && command(8)?.label == "Recheck", "unseen data writable")
+            try require(try cells() == edited && command(31)?.enabled == true, "lost paste or undo")
+            try require(command(29)?.enabled == false && command(37)?.label == "Recheck", "unseen data writable")
             try require(try Data(contentsOf: file.url) == data, "unseen data changed")
             try shown("Unsaved changes")
         }
         func saveEdit(_ id: UInt32) throws {
-            try choose(7)
+            try choose(29)
             try step(execute(id))
             try shown("All changes saved")
             try shown("Pasted D6")
@@ -292,7 +297,7 @@ enum SaveCheck {
 
         try loadA()
         try snapshot.write(to: file.url, options: .atomic)
-        try choose(8)
+        try choose(37)
         let other = try execute(1)
         try step(.reply(id: 0, .bytes(Array(snapshot))))
         try shown("Reading…")
@@ -309,7 +314,7 @@ enum SaveCheck {
         print("worksheet · held B protected through recheck, edited A recovered")
 
         try loadA()
-        try choose(8)
+        try choose(37)
         let unchanged = try execute(1)
         try step(.paste("7"))
         try step(unchanged)
@@ -321,7 +326,7 @@ enum SaveCheck {
         try snapshot.write(to: file.url, options: .atomic)
         try step(.paste("7"))
         for id: UInt32 in [1, 2] {
-            try choose(7)
+            try choose(29)
             try step(execute(id))
             try require(try cells() == edited && Data(contentsOf: file.url) == snapshot, "unguarded write")
             try shown("Save failed · Retry")
@@ -346,14 +351,59 @@ enum SaveCheck {
         try read(4)
         try verify(pasted, [44, 45, 52, 53], "D6:E7")
         try step(.paste("7"))
-        try choose(7)
+        try choose(29)
         try step(execute(5))
         try shown("All changes saved")
         var editedB = pasted
         editedB[43] = "7"
+        editedB[115] = "1750"
         try read(6)
         try verify(editedB, [44], "D6")
         print("worksheet · denied, missing and refused reads blocked close until explicit reopen of B")
+        let v1 = Data([1, 0, 0, 0, 0, 2, 1] + [UInt8](repeating: 0, count: 126))
+        try v1.write(to: file.url, options: .atomic)
+        try start()
+        try require(try cells().prefix(3) == ["-1", "0", ""], "v1 signed, zero and blank")
+        try click(16, 4)
+        try step(.paste("0.1\t0.2\t=D1+E1\t-0.20\t=1+"))
+        let migrated = try cells()
+        try require(migrated.prefix(7) == ["-1", "0", "", "0.1", "0.2", "0.3", "−0.2"], "migration \(migrated.prefix(8))")
+        try choose(29)
+        try step(execute(1))
+        try start()
+        try require(try cells() == migrated, "v3 reload after migration")
+        try click(16, 7)
+        try require(frame.textInput?.text == "-0.20", "lost signed source after migration")
+        try click(16, 8)
+        try require(frame.textInput?.text == "=1+", "lost invalid formula")
+        try click(16, 1)
+        try step(.paste("1"))
+        try choose(29)
+        let earlier = try execute(1)
+        try step(earlier)
+        try step(.paste("2"))
+        try choose(29)
+        let later = try execute(2)
+        try step(later, .paste("3"), earlier)
+        try shown("Unsaved changes")
+        try require(try cells()[0] == "3" && command(29)?.enabled == true, "reversed duplicate saved an edit")
+        try Data(repeating: 0, count: 524_289).write(to: file.url, options: .atomic)
+        try start()
+        try shown("Read failed")
+        try require(command(29)?.enabled == false, "overwrite after oversized read")
+        print("worksheet · v1 signed, zero and blank migrated with decimals and formula, oversized read blocked")
+        // Lose a successful disk callback entirely. Neither an old completion
+        // nor a future id can retire the missing ticket or start a competing save.
+        try v1.write(to: file.url, options: .atomic)
+        try start()
+        try step(.paste("4"))
+        try choose(29)
+        _ = try execute(1)
+        try step(.paste("5"), .clock(HostClock.now()), .reply(id: 0, .done), .reply(id: 2, .done))
+        try shown("Saving…")
+        try require(try cells()[0] == "5" && command(29)?.enabled == false && command(37)?.enabled == false &&
+                    !frame.ax.contains { $0.label == "All changes saved" }, "lost callback reported saved")
+        print("worksheet · reversed duplicate and lost disk callback kept edits live")
         print("worksheet replay PASS · held undo, stale success, retry, reopen 128 cells + D6:E7, invalid read")
     }
 }

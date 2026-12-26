@@ -25,11 +25,11 @@ def revealCell (s : Model) (ui : UI) (p : Pos) : UI :=
 inspector keyboard focus. The next Tab returns to the active editor. -/
 def traverseCells (s : Window) (back : Bool) : Window × List Cairn.Action :=
   if s.ui.focus == some gridlinesRef then
-    ({ s with ui.focus := some (if back then freezeBox else editor s.app) }, [])
-  else if s.ui.focus == some freezeBox then
+    ({ s with ui.focus := some (if back then scopedRef s.app freezeBox else editor s.app) }, [])
+  else if s.ui.focus == some (scopedRef s.app freezeBox) then
     ({ s with ui.focus := some (if back then editor s.app else gridlinesRef) }, [])
   else
-    let k := cellKey s.app.book.current.selection.origin
+    let k := cellKey s.app.page.selection.origin
     let next := if back then k - 1 else k + 1
     if (position next).isSome then (s, [.press ⟨16, next⟩])
     else if s.app.inspector then ({ s with ui.focus := some gridlinesRef }, [])
@@ -37,31 +37,32 @@ def traverseCells (s : Window) (back : Bool) : Window × List Cairn.Action :=
 
 /-- A document jump expands to ordinary Shift-arrow actions. A reversed
 extension changes the write origin (and thus the next enabled ref) en route. -/
-def extendActions (sel : Selection) : List TextOp → List Cairn.Action
+def extendActions (slot : Nat) (sel : Selection) : List TextOp → List Cairn.Action
   | [] => []
   | op :: rest =>
     let focus := match direction op with
       | some (key, _) => arrow sel.focus key
       | none => sel.focus
-    .edit (editorAt sel.origin) op :: extendActions { sel with focus } rest
+    .edit (editorAt slot sel.origin) op :: extendActions slot { sel with focus } rest
 
 /-- A keyboard command or pointer release can settle the current draft. A new
 press or document replacement must never inherit capture from another layout. -/
 def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Cairn.Action :=
   match e with
+  | .paste "" => (s, [])
   | .scroll p dx dy =>
     let g := geometry s.app s.ui.size
-    let bounds : Rect := ⟨g.margin, 52, g.viewport.w + g.index, g.viewport.h + 24⟩
+    let bounds : Rect := ⟨g.margin, g.viewport.y - 24, g.viewport.w + g.index, g.viewport.h + 24⟩
     if !bounds.contains p then (s, []) else
     let ui := (s.ui.setScroll xAxis (s.ui.scrollOf xAxis + dx)).setScroll yAxis (s.ui.scrollOf yAxis + dy)
     ({ s with ui }, [])
   | .key .tab mods => traverseCells s mods.shift
   | .key .enter mods =>
     let onField := s.ui.focus == some (editor s.app) || s.ui.focus == some (mirrorBar s.app)
-    if !onField || (s.app.inField && (!s.app.editing || sameValue s.app)) then
+    if s.app.naming || !onField || (s.app.inField && (!s.app.editing || sameValue s.app)) then
       route cfg.metrics s e
     else
-      let p := s.app.book.current.selection.origin
+      let p := s.app.page.selection.origin
       let f := arrow p (if mods.shift then .up else .down)
       if p == f then (s, [.submit (editor s.app)]) else (s, [.press (cellRef f)])
   | .key k mods =>
@@ -69,11 +70,11 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
     -- Resolve grid meaning before lowering to text. In particular, line
     -- deletion would first extend to Home/End and then erase that range.
     match k with
-    | .backspace | .delete => (s, if canClear s.app then [.press clearRef] else [])
+    | .backspace | .delete => (s, if canClear s.app then [.press (scopedRef s.app clearRef)] else [])
     | .left | .right | .up | .down =>
       route cfg.metrics s (.key k { shift := mods.shift })
     | .home | .finish | .pageUp | .pageDown =>
-      let p := s.app.book.current.selection.focus
+      let p := s.app.page.selection.focus
       let target : Pos := match k with
         | .home => ⟨if mods.command then 0 else p.row, 0⟩
         | .finish => ⟨if mods.command then 15 else p.row, 7⟩
@@ -85,7 +86,7 @@ def localRoute (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List 
       let dy := (target.row.val : Int) - p.row.val
       let horizontal := if dx < 0 then TextOp.moveLeft true else .moveRight true
       let vertical := if dy < 0 then TextOp.moveHome true else .moveEnd true
-      (s, extendActions s.app.book.current.selection
+      (s, extendActions s.app.slot s.app.page.selection
         (List.replicate dx.natAbs horizontal ++ List.replicate dy.natAbs vertical))
     | _ => route cfg.metrics s e
   | _ => route cfg.metrics s e
@@ -134,6 +135,16 @@ def editorScroll (s : Window) (t : Model) (ui : UI) (e : Event) : Int :=
   | .key .. | .cut | .undo | .redo | .selectAll => 0
   | _ => keep
 
+/-- An explicit grid jump reveals even an unchanged endpoint. Text navigation
+owns its own horizontal scroll and must not move the worksheet. -/
+def gridMotion (s : Window) (e : Event) : Bool :=
+  match e with
+  | .key k _ => match k with
+    | .home | .finish | .pageUp | .pageDown | .left | .right | .up | .down =>
+      !s.app.inField && s.ui.focus == some (editor s.app)
+    | _ => false
+  | _ => false
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
@@ -143,12 +154,12 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
     | .key .. => cancelPress r
     | _ => r
-  if actions.isEmpty && UI.same r.ui s.ui then (r, [])
+  if actions.isEmpty && UI.same r.ui s.ui && !gridMotion s e then (r, [])
   else
   let basis := match e, r.ui.pressed with
-    | .pointerDown .., some ⟨18, k⟩ =>
+    | .pointerDown .., some ⟨26, k⟩ =>
       if h : k < colCount then resolveWidth s ⟨k, h⟩ else s.app.basis
-    | .menuSelect _ ⟨22, _⟩, _ => resolveWidth s s.app.book.current.selection.focus.col
+    | .menuSelect _ ⟨28, _⟩, _ => resolveWidth s s.app.page.selection.focus.col
     | _, _ => s.app.basis
   let c := act app { app := { s.app with basis }, world := s.world } (actions.map (endpoint s))
   -- A replacement range can generate two caret operations before the rejected
@@ -157,7 +168,15 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .setMarked _ _ _ (some _) | .insertText _ (some _) =>
       if c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
     | _ => c.app
-  let t := if r.ui.pressed.any (·.claim == 18) then t else { t with basis := (0, none) }
+  let switched := t.slot != s.app.slot
+  let r := if switched then cancelPress r else r
+  let t := if r.ui.pressed.any (·.claim == 26) then t else { t with basis := (0, none), preview := none }
+  let t := if !switched then t else
+    let retained := fun id =>
+      (t.book.current.toSnapshot :: (t.book.past ++ t.book.future)).any fun snap =>
+        snap.sheets.any (·.id == id)
+    { t with offsets := (s.app.page.id, s.app.page.selection.focus, s.ui.scrollOf xAxis, s.ui.scrollOf yAxis) ::
+        t.offsets.filter fun o => o.1 != s.app.page.id && retained o.1 }
   -- The two views share the draft. Keep their refs stable, including while
   -- selecting text in the bar or using a history command there. Once inline
   -- editing ends the primary editor is again the only text field.
@@ -168,21 +187,29 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
       | .focus ref => Effect.focus (if ref == editor t then mirrorBar t else ref)
       | effect => effect
     else c.effs
-  let ui := match e with
+  -- Undo/Redo can restore different selections and widths on any page.
+  let restored := t.doc.revision != s.app.doc.revision && (t.notice == .undone || t.notice == .redone)
+  let ui := if switched then
+      match t.offsets.find? (·.1 == t.page.id) with
+      | some (_, focus, x, y) =>
+        let pan := (ui.setScroll xAxis x).setScroll yAxis y
+        if restored || focus != t.page.selection.focus then revealCell t pan t.page.selection.focus else pan
+      | none => revealCell t ((ui.setScroll xAxis 0).setScroll yAxis 0) t.page.selection.focus
+    else match e with
     -- Moving the sheet on down would change the index under a held pointer.
     | .pointerUp _ .primary _ | .pointerHover .. =>
       if t.inCell && (!s.app.inCell || s.ui.pressed == some (editor s.app)) then
-        revealCell t ui t.book.current.selection.origin
+        revealCell t ui t.page.selection.origin
       else ui
     | .key .. | .insertText .. | .setMarked .. | .paste .. | .undo | .redo | .resize .. | .menuSelect .. =>
-      if t.inCell || t.book.current.selection != s.app.book.current.selection then
-        revealCell t ui (if t.inField then t.book.current.selection.origin else t.book.current.selection.focus)
+      if restored || gridMotion s e || t.inCell || t.page.selection != s.app.page.selection then
+        revealCell t ui (if t.inField then t.page.selection.origin else t.page.selection.focus)
       else ui
     | _ => ui
   -- A resize normally leaves the pointer over the moving divider. Seed
   -- hover there to avoid laying out twice. fixUI still tests the final rect.
   let ui := match e, ui.pressed with
-    | .pointerMove _, some ⟨18, _⟩ => { ui with hover := ui.pressed }
+    | .pointerMove _, some ⟨26, _⟩ => { ui with hover := ui.pressed }
     | _, _ => ui
   finishDelivery app cfg { r with ui } { c with app := t, effs := effects }
 
@@ -193,9 +220,9 @@ def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × L
   | .clock .. | .subEvent .. => Runtime.step app cfg s e
   | .reply id (.bytes _) =>
     if s.app.reading == some id && replaceable s.app then
-      let (next, effects) := Runtime.step app cfg (cancelPress { s with app.basis := (0, none) }) e
+      let (next, effects) := Runtime.step app cfg (cancelPress { s with app.basis := (0, none), app.preview := none }) e
       if next.app.reading.isSome || !next.app.verified then (next, effects) else
-      let visible := revealCell next.app next.ui next.app.book.current.selection.focus
+      let visible := revealCell next.app ((next.ui.setScroll xAxis 0).setScroll yAxis 0) next.app.page.selection.focus
       let (ui, laid) := Runtime.lay app cfg next.app next.pointer [] visible
       ({ next with ui, laid }, effects)
     else Runtime.step app cfg s e

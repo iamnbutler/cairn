@@ -5,7 +5,7 @@ public import Worksheet.Model
 namespace Sheet.Desktop
 open Cairn
 
-def freezeBox : ControlRef := ⟨19, 1⟩
+def freezeBox : ControlRef := ⟨27, 1⟩
 def xAxis : ControlRef := ⟨1, 1⟩
 def yAxis : ControlRef := ⟨1, 2⟩
 def headerRef (k : Nat) : ControlRef := ⟨20, k⟩
@@ -30,14 +30,15 @@ def geometry (s : Model) (size : Size) : Geometry :=
   let body := available - margin * 2 - index
   let auto := min 116 (max 74 ((body - 5) / colCount))
   let columns := s.widths.map (·.getD auto)
-  let row := if s.largeRows then 36 else 28
+  let requested := if s.largeRows then 36 else if size.h < 620 then 26 else 28
   -- End-stop scrolling must leave the first movable line below the frozen
   -- rule fully readable. Reserve only complete rows plus that rule.
   let rule := if s.frozenRows == 0 then 0 else 1
-  let room := size.h.toNat - 76 - 37 - margin
+  let room := size.h.toNat - 112 - 37 - min margin 12
+  let row := max 1 (min requested ((room - rule) / (s.frozenRows + 1)))
   let height := (room - rule) / row * row + rule
   { side, margin, index, row, columns,
-    viewport := ⟨margin + index, 76, body, height⟩ }
+    viewport := ⟨margin + index, 112, body, height⟩ }
 
 /-- Map the pointer to the displayed rectangle, including over the row and
 column guides. Frozen and scrolling rows occupy disjoint vertical intervals. -/
@@ -69,6 +70,6 @@ def chooseHeader (s : Model) (k : Nat) (hit : Option ControlRef) : Model :=
   | some sel => selectRange s sel.anchor sel.focus
   | none => s
 
-def inlineAt (s : Model) (p : Pos) := s.inCell && p == s.book.current.selection.origin
+def inlineAt (s : Model) (p : Pos) := s.inCell && p == s.page.selection.origin
 
 end Sheet.Desktop

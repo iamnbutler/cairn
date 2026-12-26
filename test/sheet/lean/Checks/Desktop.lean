@@ -10,8 +10,8 @@ open Cairn
 /-- A native history slot names exactly one of two moves, even when both have
 history. Check the frame menu for the correct ref and validation on every state. -/
 def historySlot (items : List MenuItem) (s : Model) (redo : Bool) : Bool :=
-  let sheet := if redo then redoRef else undoRef
-  let draft : ControlRef := ⟨23, if redo then 1 else 0⟩
+  let sheet := scopedRef s (if redo then redoRef else undoRef)
+  let draft : ControlRef := scopedRef s ⟨38, if redo then 1 else 0⟩
   let typing := !(if redo then s.field.redoStack else s.field.undoStack).isEmpty
   let available := if redo then canRedo s else canUndo s
   let ref := if typing then draft else sheet
@@ -22,8 +22,8 @@ def historySlot (items : List MenuItem) (s : Model) (redo : Bool) : Bool :=
 /-- Exercise the entry field regularly even with 128 cell controls on screen. -/
 def fuzz : Fuzz.Custom Model where
   -- Check exclusivity in addition to ordinary per-move presence.
-  outstanding := [(14, fun s _ => historySlot (menuBar s) s false),
-                  (15, fun s _ => historySlot (menuBar s) s true)]
+  outstanding := [(31, fun s _ => historySlot (menuBar s) s false),
+                  (32, fun s _ => historySlot (menuBar s) s true)]
   weights _ r := if r.claim == 16 then 1 else 64
   edits _ _ := some <| Fuzz.Gen.elem [
     [.selectAll, .insert "120"], [.insert "-"], [.paste "600"],
@@ -70,7 +70,7 @@ def neutral (rs : Screen) : Bool :=
     !n.label.contains "$" && !n.label.contains "USD" && !n.label.contains "October 2026" &&
     match n.control with
     | some ⟨16, k⟩ => (position k).any fun p => n.label == address p &&
-        n.value == ((rs.app.book.current.get p).map toString).getD ""
+        n.value == (rs.app.page.get p).source
     | _ => true)
 
 #guard neutral launch && selection launch == [1] && launch.app.book.current == {} && shows launch "A1"
@@ -82,7 +82,10 @@ def before := click edited ⟨16, 44⟩ -- D6
 def tsv := "145\t69\r\n188\t78\r\n"
 def pasted := send before #[.paste tsv]
 def refused := send pasted #[.paste "9\t8\n7"]
-def command (rs : Screen) (r : ControlRef) := send rs #[.menuSelect 9 r]
+def command (rs : Screen) (r : ControlRef) :=
+  send rs #[.menuSelect 9 (if [11,21,35].contains r.claim then r else scopedRef rs.app r)]
+
+def bytesOf (b : Workbook.Book) := (Workbook.encode b).toOption.getD ⟨#[255]⟩
 def undone := command refused undoRef
 def redone := send undone #[.redo]
 
@@ -90,25 +93,25 @@ def redone := send undone #[.redo]
 should gain one entry, so comparing the entire history to the old one would be wrong. -/
 def restored (rs : Screen) : Bool :=
   rs.app.book.current == before.app.book.current && rs.app.book.past == before.app.book.past &&
-    rs.app.book.future == [pasted.app.book.current] && rs.app.field == before.app.field &&
+    rs.app.book.future == [pasted.app.book.current.toSnapshot] && rs.app.field == before.app.field &&
     rs.ui.focus == some (editor rs.app) && shows rs "360" && selection rs == [44]
 
 #guard draft.app.field.textString == "360" && draft.app.book == (click launch ⟨16, 18⟩).app.book
-#guard edited.app.book.current.get ⟨2, 1⟩ == some 360 && shows edited "360"
-#guard before.app.book.current.selection == ⟨⟨5, 3⟩, ⟨5, 3⟩⟩ && selection before == [44] &&
+#guard (edited.app.page.get ⟨2, 1⟩).source == "360" && shows edited "360"
+#guard before.app.page.selection == ⟨⟨5, 3⟩, ⟨5, 3⟩⟩ && selection before == [44] &&
   before.ui.focus == some (editor before.app) && before.app.field.textString.isEmpty
-#guard before.app.book.past.length == 1 && pasted.app.book.past == before.app.book.current :: before.app.book.past
+#guard before.app.book.past.length == 1 && pasted.app.book.past == before.app.book.current.toSnapshot :: before.app.book.past
 #guard selection pasted == [44, 45, 52, 53] && shows pasted "Pasted D6:E7"
-#guard pasted.app.book.current.get ⟨5, 3⟩ == some 145 && pasted.app.book.current.get ⟨5, 4⟩ == some 69 &&
-  pasted.app.book.current.get ⟨6, 3⟩ == some 188 && pasted.app.book.current.get ⟨6, 4⟩ == some 78
-#guard pasted.app.book.current.total == 840 && shows pasted "Sum" && shows pasted "480" &&
+#guard (pasted.app.page.get ⟨5, 3⟩).source == "145" && (pasted.app.page.get ⟨5, 4⟩).source == "69" &&
+  (pasted.app.page.get ⟨6, 3⟩).source == "188" && (pasted.app.page.get ⟨6, 4⟩).source == "78"
+#guard (pasted.app.page.get ⟨2,1⟩).source == "360" && shows pasted "Sum" && shows pasted "480" &&
   shows pasted "Count" && shows pasted "4" && !shows pasted "Count  4" && neutral pasted
 #guard refused.app.book == pasted.app.book && shows refused "Sum" && shows refused "480" &&
   shows refused "Nothing pasted. Use equal row lengths."
 #guard restored undone
 -- Negative control. One cell to the right, with identical cells and grand total.
 def shifted := click undone ⟨16, 45⟩
-#guard shifted.app.book.current.cells == before.app.book.current.cells &&
+#guard shifted.app.page.cells == before.app.page.cells &&
   shows shifted "360" && !restored shifted
 #guard redone.app.book == pasted.app.book && shows redone "Sum" && shows redone "480"
 #guard (send redone #[.undo]).app.book == undone.app.book
@@ -124,8 +127,8 @@ def mixed := send undone #[.insertText "42"]
   (app.update mixed.app (.press redoRef)) == (mixed.app, [])
 #guard (send mixed #[.undo, .undo]).app.book == (command undone undoRef).app.book
 
-def bad := send undone #[.paste "91\t92\n93\toops"]
-#guard bad.app.book == undone.app.book && bad.app.notice == .rejectedPaste .invalidInteger
+def bad := send undone #[.paste "91\t92\n93\t5\" pipe"]
+#guard bad.app.book == undone.app.book && bad.app.notice == .rejectedPaste .invalidQuote
 def edge := click bad ⟨16, 128⟩
 def overflow := send edge #[.paste tsv]
 #guard overflow.app.book == edge.app.book && overflow.app.notice == .rejectedPaste .overflow
@@ -134,19 +137,19 @@ def moved := send overflow #[.key .left {}, .key .up {}]
 #guard selection (send moved #[.key .down {}, .key .right {}]) == [128]
 #guard (send draft #[.paste "1\t2\n3"]).app.field == draft.app.field
 #guard (send draft #[.undo, .redo]).app.field.textString == "360"
-def invalid := send moved #[.insertText "1.25", .key .enter {}]
-#guard invalid.app.notice == .invalidEdit && invalid.app.book == moved.app.book
+def invalid := send moved #[.insertText (String.ofList (List.replicate 129 'x'))]
+#guard invalid.app.notice == .tooLong && invalid.app.book == moved.app.book
 #guard (send invalid #[.key .escape {}]).app == moved.app
 def negative := send moved #[.insertText "-8", .key .enter {}]
-#guard negative.app.book.current.get ⟨14, 6⟩ == some (-8) && negative.app.book.future.isEmpty
+#guard (negative.app.page.get ⟨14, 6⟩).source == "-8" && negative.app.book.future.isEmpty
 
 -- Repeated pastes in one input batch still obey the bound. The generated check
 -- must distinguish a full pair of stacks from a single extra snapshot.
 def repeated := send launch ((Array.range 33).map fun n => .paste (toString n))
 #guard repeated.app.book.past.length == 32 && history.check repeated.app &&
-  repeated.app.book.current.get ⟨0, 0⟩ == some 32
-def full := { initial with book.past := List.replicate 31 opening, book.future := [opening] }
-#guard history.check full && !history.check { full with book.future := [opening, opening] }
+  (repeated.app.page.get ⟨0, 0⟩).source == "32"
+def full := { initial with book.past := List.replicate 31 opening.toSnapshot, book.future := [opening.toSnapshot] }
+#guard history.check full && !history.check { full with book.future := [opening.toSnapshot, opening.toSnapshot] }
 
 -- A stale sheet command must not undo a write through the active draft.
 def typing := send pasted #[.insertText "7"]
@@ -159,18 +162,18 @@ def typing := send pasted #[.insertText "7"]
   (app.update typing.app (.press ⟨2, 44⟩)).1 == typing.app &&
   (app.update typing.app (.edit ⟨3, 0⟩ (.insert "1"))).1 == typing.app
 
-def draftUndo := send typing #[.menuSelect 9 ⟨23, 0⟩]
+def draftUndo := send typing #[.menuSelect 9 ⟨38, 0⟩]
 #guard (send pasted #[.menuSelect 9 undoRef]).app == undone.app
 #guard (send undone #[.menuSelect 9 redoRef]).app == redone.app
 #guard (send typing #[.menuSelect 9 undoRef]).app == typing.app
 #guard draftUndo.app == (send typing #[.undo]).app && draftUndo.app.book == pasted.app.book
-#guard (send draftUndo #[.menuSelect 9 ⟨23, 1⟩]).app == (send draftUndo #[.redo]).app
-#guard (send pasted #[.menuSelect 9 ⟨23, 0⟩]).app == pasted.app
+#guard (send draftUndo #[.menuSelect 9 ⟨38, 1⟩]).app == (send draftUndo #[.redo]).app
+#guard (send pasted #[.menuSelect 9 ⟨38, 0⟩]).app == pasted.app
 
 def writable := send launch #[.clock {}, .reply 0 (.failed .notFound "new")]
 #guard neutral writable && shows writable "Not saved" && !shows writable "Saved"
 def saving := send writable #[.menuSelect 9 saveRef]
-#guard saving.app.doc.pending && saving.effects.contains (.request 1 (.writeFile fileName (Codec.encode opening)))
+#guard saving.app.doc.pending && saving.effects.contains (.request 1 (.writeFile fileName (bytesOf opening)))
 #guard (send writable #[.menuSelect 9 saveRef, .menuSelect 9 saveRef, .menuSelect 9 reopenRef]).app == saving.app
 #guard (send saving #[.menuSelect 9 saveRef, .menuSelect 9 reopenRef]).effects.isEmpty
 
@@ -184,10 +187,10 @@ def shortcut (c : Char) (shift := false) : Event :=
   (send mixed #[shortcut 'z', shortcut 'z']).app == (command undone undoRef).app
 #guard (command mixed ⟨4, 0⟩).app == mixed.app && (command undone ⟨5, 0⟩).app == undone.app
 def quickSave := send writable #[.insertText "6", .key .enter {}, shortcut 's', shortcut 's']
-#guard quickSave.app.book.current.get ⟨0, 0⟩ == some 6 && quickSave.app.doc.pending &&
+#guard (quickSave.app.page.get ⟨0, 0⟩).source == "6" && quickSave.app.doc.pending &&
   quickSave.app.nextReq == 2 &&
-  quickSave.effects == #[.focus ⟨17, 16⟩, .focus ⟨17, 16⟩,
-    .request 1 (.writeFile fileName (Codec.encode quickSave.app.book.current))]
+  quickSave.effects == #[.focus ⟨25, 16⟩, .focus ⟨25, 16⟩,
+    .request 1 (.writeFile fileName (bytesOf quickSave.app.book.current))]
 #guard (send writable #[shortcut 's' true]).app == writable.app
 #guard (send saving #[shortcut 's']).app == saving.app
 #guard (stepBytes app {} Frame.boundary writable (encodeEvents #[shortcut 's'])).app == writable.app
@@ -231,9 +234,9 @@ def draftOpen := command draftClosed panel
 #guard (send draftClosed #[.menuSelect 9 undoRef]).app == draftClosed.app
 #guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
 #guard (command closed lines).app == closed.app
-#guard summary pasted.app.book.current == { count := 4, sum := 480, low := some 69, high := some 188 }
-#guard summary edge.app.book.current == {} && shows edge "Empty"
-#guard summary (send launch #[.paste "0"]).app.book.current == { count := 1, sum := 0, low := some 0, high := some 0 }
+#guard summary pasted.app == { count := 4, sum := 480, low := some 69, high := some 188 }
+#guard summary edge.app == {} && shows edge "Empty"
+#guard summary (send launch #[.paste "0"]).app == { count := 1, sum := 0, low := some 0, high := some 0 }
 
 -- Blank space and a checkbox must not interrupt composition between down and up.
 def primary (p : Point) : Event := .pointerDown p .primary 1 {}
@@ -252,7 +255,7 @@ def together := send marked #[primary centre, upAt centre]
 #guard held.ui.focus == some (editor held.app) && held.app.field == marked.app.field
 #guard released.ui.focus == some (editor released.app) && released.app.field == marked.app.field &&
   released.app == together.app && !released.app.gridlines
-def blankSpace : Point := ⟨833, 390⟩
+def blankSpace : Point := ⟨855, 465⟩
 #guard (route TextMetrics.mono ordinary (primary blankSpace)).2 == [.blur (editor marked.app)] &&
   (route TextMetrics.mono marked (primary blankSpace)).2.isEmpty
 def background := send typing #[primary blankSpace, upAt blankSpace]
@@ -273,16 +276,16 @@ def double := send released #[.pointerDown centre .primary 2 {}, upAt centre]
 #guard double.app == marked.app && double.ui.focus == some (editor double.app)
 #guard !(click marked ⟨16, 12⟩).app.editing && selection (click marked ⟨16, 12⟩) == [12]
 
-def clear : ControlRef := ⟨13, 0⟩
+def clear : ControlRef := ⟨30, 0⟩
 def cleared := command pasted clear
-#guard selection cleared == selection pasted && summary cleared.app.book.current == {} &&
-  cleared.app.book.current.get ⟨2, 1⟩ == some 360 && cleared.app.book.past == pasted.app.book.current :: pasted.app.book.past &&
+#guard selection cleared == selection pasted && summary cleared.app == {} &&
+  (cleared.app.page.get ⟨2, 1⟩).source == "360" && cleared.app.book.past == pasted.app.book.current.toSnapshot :: pasted.app.book.past &&
   cleared.ui.focus == some (editor cleared.app) && neutral cleared
 #guard (command cleared undoRef).app.book.current == pasted.app.book.current
 #guard (command undone clear).app == undone.app && (command typing clear).app == typing.app &&
   (command cleared clear).app == cleared.app && (command launch clear).app == launch.app
 def zero := send repeated #[.paste "0"]
-#guard (command zero clear).app.book.current.get ⟨0, 0⟩ == none &&
+#guard ((command zero clear).app.page.get ⟨0, 0⟩).source == "" &&
   (command zero clear).app.book.past.length == 32
 
 end Tests

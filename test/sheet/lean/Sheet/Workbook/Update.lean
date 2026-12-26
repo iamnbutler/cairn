@@ -138,6 +138,9 @@ def State.commit (s : State) (candidate : Except Error Book) : Except Error Stat
     | .error e => .error e
     | .ok () => .ok ⟨b, s.current.toSnapshot :: s.past.take (historyLimit - 1), []⟩
 
+def nameError (name : String) : Error :=
+  if name.utf8ByteSize > maxNameBytes then .tooLarge else .invalidName
+
 def State.apply (s : State) (a : Action) : Except Error State :=
   let b := s.current
   let p := b.active
@@ -156,11 +159,11 @@ def State.apply (s : State) (a : Action) : Except Error State :=
   | .resize col width => s.commit (.ok (b.replace { p with widths := p.widths.set col.val width }))
   | .freeze rows => s.commit (.ok (b.replace { p with frozenRows := rows }))
   | .add name =>
-    if !validName name then .error .invalidName else s.commit (.ok (b.append { name }))
-  | .duplicate id name => if !validName name then .error .invalidName else s.commit do
+    if !validName name then .error (nameError name) else s.commit (.ok (b.append { name }))
+  | .duplicate id name => if !validName name then .error (nameError name) else s.commit do
     let some src := b.find? id | throw .invalidId
     return b.append { src with name }
-  | .rename id name => if !validName name then .error .invalidName else s.commit do
+  | .rename id name => if !validName name then .error (nameError name) else s.commit do
     let some src := b.find? id | throw .invalidId
     return b.replace { src with name }
   | .remove id => s.commit (b.remove id)

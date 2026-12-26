@@ -2,8 +2,8 @@
 
 `import Sheet.Formula` from the sheet Lake package. Keep each authored string in the
 workbook, including invalid input. Use that string for editing, undo and saving. Compute
-one snapshot after a change and read it for display. The current desktop, integer model
-and codec are unchanged.
+one snapshot after a change and read it for display. The [desktop workbook](workbook.md)
+uses this calculation for the grid and selection summaries.
 
 ```lean
 import Sheet.Formula
@@ -61,9 +61,11 @@ boundary. Runtime errors belong to the result cell and have no token span.
 
 ## Semantics and limits
 
-- A bare input is empty or an integer accepted by `Sheet.parseInteger` (digits with
-  optional minus). Spelling, leading zeros and negative zero stay in the workbook.
-  Bare integers have arbitrary precision. Parsing and formatting cost depends on input size.
+- A bare engine input is empty, an integer accepted by `Sheet.parseInteger` or a
+  signed base-ten amount. `isAmount` screens the spelling and `amount?` uses the same
+  exact decimal conversion as a formula literal. There is no exponent or separator.
+  Workbook labels supply an empty string to this layer. Leading zeros, trailing zeros
+  and signs stay in the authored source. Workbook byte limits apply before calculation.
 - A formula starts with `=` at scalar zero. Whitespace between tokens is ignored. Inside
   formulas, decimal literals are exact, including `.5`. Unary signs bind tightest, then
   `*` and `/`, then `+` and `-`. Binary operators associate left. Parentheses override order.
@@ -97,7 +99,7 @@ boundary. Runtime errors belong to the result cell and have no token span.
 
 Run `lake build Checks.Formula Sheet:static` in `test/sheet/lean`. The production
 `Sheet.Formula` root brings its parser and evaluator into the static library.
-`Checks.Formula` stays in the checks library. The worksheet UI has no formula call site yet.
+`Checks.Formula` stays in the checks library. `Sheet.Workbook.Page.recalc` is the desktop entry point.
 The repository's `make check` includes module coverage, axiom audit and kernel replay.
 
 `evalWith_congr` proves agreement on reported reads suffices for the result.

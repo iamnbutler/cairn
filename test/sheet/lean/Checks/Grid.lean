@@ -28,21 +28,21 @@ def replay (seed : Nat) : Bool := Id.run do
   let finish := step wide #[upAt q]
   let direct := step start #[primary p, upAt q]
   if finish.app != direct.app || finish.app.widths[c.val] != some (a.w + dx).toNat ||
-      finish.ui.focus != some (editor finish.app) || finish.app.book != start.app.book then return false
+      finish.ui.focus != some (editor finish.app) || (send finish #[.undo]).app.book.current != start.app.book.current then return false
   let back := step start #[primary p, .pointerMove q, upAt p]
   if back.app != start.app then return false
   let lost := step down #[.pointerHover q, upAt q]
-  if lost.app.widths[c.val] != some 40 || lost.ui.pressed.isSome || lost.app.editing then return false
+  if lost.app.widths[c.val] != none || lost.ui.pressed.isSome || lost.app.editing then return false
   let marked := step finish #[.setMarked "５" 0 1 none, toggle, .resize ⟨975, 610⟩, toggle]
   if !marked.app.inCell || marked.app.field.marked != some (0, 1) || marked.ui.focus != some (editor marked.app) then return false
   let next := step marked #[.insertText "67", .key .tab {}, .insertText "8", .key .enter {}]
-  if next.app.book.current.get ⟨0, 0⟩ != some 67 || next.app.book.current.get ⟨0, 1⟩ != some 8 ||
-      selection next != [10] || next.app.book.past.length != 2 then return false
+  if (next.app.page.get ⟨0, 0⟩).source != "67" || (next.app.page.get ⟨0, 1⟩).source != "8" ||
+      selection next != [10] || next.app.book.past.length != 3 then return false
   let endView := step next #[.menuSelect 9 freezeRef, .menuSelect 9 ⟨21, 0⟩, .scroll ⟨300, 250⟩ 5000 5000]
   let last := find endView.laid ⟨16, 128⟩
   return (last.any fun t => t.visible == t.node.rect && t.visible.nonempty) &&
     (rect endView ⟨16, 8⟩).y == a.y && endView.ui.scrollOf yAxis > 0 &&
-    endView.app.book == next.app.book && history.check endView.app &&
+    endView.app.page.frozenRows == 1 && endView.app.page.cells == next.app.page.cells && history.check endView.app &&
     Layout.checkPressable endView.ui.size endView.laid && Layout.controlRectsNonempty endView.laid
 
 #guard (List.range 10).all fun i => replay (77 + i)
@@ -56,34 +56,33 @@ def reversed := send (click neighbors ⟨16,19⟩) #[.key .up {shift := true}, .
     [({} : Mods), { command := true }, { option := true }].all fun mods =>
       let after := send before #[.key k mods]
       let w := before.app.book.current
-      after.app.book.current == clearedSheet w && (send after #[.undo]).app.book.current == w
+      after.app.book.current == (Workbook.update before.app.book .clear).state.current && (send after #[.undo]).app.book.current == w
 
 #guard [single, reversed].all fun before =>
   [Key.home, .finish].all fun key =>
     let p : Pos := if key == .home then ⟨0,0⟩ else ⟨15,7⟩
     let jump := send before #[.key key { command := true }]
     let extend := send before #[.key key { command := true, shift := true }]
-    jump.app.book.current.selection == ⟨p, p⟩ &&
-    extend.app.book.current.selection == ⟨before.app.book.current.selection.anchor, p⟩
+    jump.app.page.selection == ⟨p, p⟩ &&
+    extend.app.page.selection == ⟨before.app.page.selection.anchor, p⟩
 
 def visible (s : Screen) (k : Nat) := (find s.laid ⟨16,k⟩).any fun t =>
   t.visible == t.node.rect && t.visible.nonempty
 
 def lastSheet : Worksheet := { selection := ⟨⟨15,7⟩, ⟨15,7⟩⟩ }
-def scrollable := send launch #[.clock {}, .menuSelect 9 ⟨21,0⟩, .menuSelect 9 freezeRef,
-  .menuSelect 9 ⟨22,2⟩, .menuSelect 9 ⟨22,2⟩]
+def scrollable := send launch #[.clock {}, .menuSelect 9 ⟨21,0⟩]
 def loadedLast := send scrollable #[.reply 0 (.bytes (Codec.encode lastSheet))]
-def loading := send loadedLast #[.menuSelect 9 reopenRef]
-def loadedFirst := send loading #[.reply 1 (.bytes (Codec.encode opening))]
+def loading := command loadedLast reopenRef
+def loadedFirst := send loading #[.reply 1 (.bytes (bytesOf opening))]
 #guard visible scrollable 1 && !visible scrollable 128 &&
-  visible loadedLast 128 && !visible loadedLast 1 && loadedLast.app.book.current == lastSheet &&
+  visible loadedLast 128 && !visible loadedLast 1 && loadedLast.app.page.selection == lastSheet.selection &&
   visible loadedFirst 1 && !visible loadedFirst 128 && loadedFirst.app.book.current == opening
 def busy := send loading #[.setMarked "７" 0 1 none]
-def refused := send busy #[.reply 1 (.bytes (Codec.encode opening))]
+def refused := send busy #[.reply 1 (.bytes (bytesOf opening))]
 #guard busy.app.editing && busy.app.field.marked.isSome && refused.app.field == busy.app.field &&
   refused.app.book == busy.app.book && rect refused (editor refused.app) == rect loadedLast ⟨16,128⟩ && refused.app.fileNotice == .kept
 
-def markedLimit := String.ofList (List.replicate 341 '界') ++ "1"
+def markedLimit := "=" ++ String.ofList (List.replicate 341 '界')
 def atLimit := send launch #[.setMarked markedLimit 1 2 none]
 def refusedMark := send atLimit #[.setMarked (markedLimit ++ "界") 0 0 (some (0, 1))]
 def smaller := send refusedMark #[.insertText "18"]
@@ -102,7 +101,7 @@ def oneTooMany := send almost #[.insertText "é"]
 
 -- A validation label shares the bar's width. Navigation and copy leave
 -- its geometry intact, including a stale span after a refused replacement.
-def invalidBar := send bar #[.insertText "123x", .key .enter {}]
+def invalidBar := send bar #[.insertText (String.ofList (List.replicate 129 'x'))]
 #guard [invalidBar, oneTooMany, send bar #[.paste "1\n2"],
     send bar #[.insertText "7" (some (2,3))]].all fun rejected =>
   let ref := editor rejected.app
@@ -112,7 +111,7 @@ def invalidBar := send bar #[.insertText "123x", .key .enter {}]
     rect moved ref == rect rejected ref && moved.app.field.text == rejected.app.field.text &&
     (send moved #[.key .escape {}]).app.notice == .ready &&
     retry.app.notice == .ready && retry.app.field.textString == "8" &&
-    (send retry #[.key .enter {}]).app.book.current.get ⟨0,0⟩ == some 8
+    ((send retry #[.key .enter {}]).app.page.get ⟨0,0⟩).source == "8"
 
 -- An accepted composition can have the same text as before. It must
 -- still supersede the old tooLong result during explicit replacement.
@@ -125,11 +124,8 @@ def invalidBar := send bar #[.insertText "123x", .key .enter {}]
 def huge : Worksheet := { cells := .ofFn fun r => .ofFn fun c =>
   if r.val == 0 && c.val == 0 then some (10 ^ 1025) else none }
 def opened := send launch #[.clock {}, .reply 0 (.bytes (Codec.encode huge))]
-#guard opened.app.book.current == huge && opened.app.field.textString.length == 1026
-#guard [Event.cut, .copy].all fun op =>
-  let result := send opened #[op]
-  result.effects.isEmpty && result.app == { opened.app with notice := .exportFailed }
-#guard (send opened #[.key .right {}, .paste "0"]).app.book.current.get ⟨0, 0⟩ == some (10 ^ 1025)
+#guard opened.app.book == launch.app.book && !opened.app.verified &&
+  opened.app.fileNotice == .invalid && !canSave opened.app
 
 -- The one-point frozen divider belongs to the last frozen row. The
 -- very next point belongs to the visible scrolling row, here row 5.
@@ -144,9 +140,9 @@ def toDivider (header : Bool) (dy : Int) : Bool := Id.run do
   let w := release.app.book.current
   let last := if dy == 1 then 4 else 0
   let erased := send release #[.key .backspace {}]
-  return w.selection.focus.row.val == last && held.app.book == release.app.book &&
-    erased.app.book.current.get ⟨0,1⟩ == none &&
-    erased.app.book.current.get ⟨1,1⟩ == (if dy == 1 then none else some 21) &&
+  return w.active.selection.focus.row.val == last && held.app.book == release.app.book &&
+    (erased.app.page.get ⟨0,1⟩).source.isEmpty &&
+    (erased.app.page.get ⟨1,1⟩).source == (if dy == 1 then "" else "21") &&
     (send erased #[.undo]).app.book.current == w
 
 #guard [true,false].all fun h => [-1,0,1].all (toDivider h)
@@ -223,18 +219,18 @@ def fieldPress : Bool := Id.run do
 def twins := send launch #[.paste "1234\t1234", .key .home {}]
 def second := send twins #[.key .right {}]
 def active := send second #[.insertText "5"]
-#guard twins.app.field == second.app.field && twins.ui.focus == some ⟨17,0⟩ &&
-  second.ui.focus == some ⟨17,2⟩ && active.ui.focus == second.ui.focus &&
-  (find active.laid ⟨17,3⟩).isSome && (find active.laid ⟨17,0⟩).isNone
+#guard twins.app.field == second.app.field && twins.ui.focus == some ⟨25,0⟩ &&
+  second.ui.focus == some ⟨25,2⟩ && active.ui.focus == second.ui.focus &&
+  (find active.laid ⟨25,3⟩).isSome && (find active.laid ⟨25,0⟩).isNone
 #guard [twins, second, active, loadedLast, loadedFirst, reversed, undone, redone].all fun rs =>
   rs.ui.focus == some (editor rs.app) && (find rs.laid (editor rs.app)).isSome
 #guard [0,1,4,255,256].all fun k =>
-  let ref := ControlRef.mk 17 k
+  let ref := ControlRef.mk 25 k
   [Cairn.Action.edit ref (.insert "7"), .submit ref, .cancel ref].all fun a =>
     app.update active.app a == (active.app, [])
-#guard app.update second.app (.edit ⟨17,3⟩ (.insert "7")) == (second.app, [])
+#guard app.update second.app (.edit ⟨25,3⟩ (.insert "7")) == (second.app, [])
 #guard (send loadedLast #[.insertText "9"]).app.field.textString == "9" &&
-  loadedLast.ui.focus == some ⟨17,254⟩ && loadedFirst.ui.focus == some ⟨17,0⟩
-#guard (send second #[.key .tab {}, .insertText "9", .key .enter {}, .insertText "8"]).ui.focus == some ⟨17,20⟩
+  loadedLast.ui.focus == some ⟨25,510⟩ && loadedFirst.ui.focus == some ⟨25,512⟩
+#guard (send second #[.key .tab {}, .insertText "9", .key .enter {}, .insertText "8"]).ui.focus == some ⟨25,20⟩
 
 end Sheet.Desktop.Tests.Grid

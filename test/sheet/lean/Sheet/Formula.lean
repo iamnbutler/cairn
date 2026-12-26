@@ -11,6 +11,7 @@ public def ofWorksheet (w : Worksheet) (p : Pos) : String :=
 
 public structure Results where
   cells : Vector (Vector Value colCount) rowCount
+deriving BEq, Repr
 
 public def Results.get (r : Results) (p : Pos) : Value :=
   r.cells[p.row.val][p.col.val]

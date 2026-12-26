@@ -5,6 +5,7 @@ import Checks.Grid
 import Checks.Formula
 import Checks.Save
 import Checks.Workbook
+import Checks.Live
 
 /-! App-facing examples and a reference calculation, run by `lake build`. -/
 

@@ -1,140 +1,141 @@
-# Local worksheet
+# Local workbook
 
-A local Mac demo of one worksheet. The model uses Lean core. The app uses this
-checkout's Cairn, AppKit host and Metal renderer by path, as in `test/fixture`.
+This Mac app edits one checked [workbook](../../docs/workbook.md). It opens on a
+blank Sheet 1 if no private file exists. Each of up to 16 sheets has its own 16 × 8
+grid, selection, widths and frozen rows. The grid, formula bar, inspector, native
+commands and file requests all use the same Lean state.
 
 ## Run and check
 
-From the repository root on a Mac with the pinned Lean toolchain, Xcode and Metal installed,
-use the package targets below. Only `run` shows a window.
+From the repository root with the pinned Lean toolchain, Xcode and Metal installed,
+only the run target below shows a window.
 
 ```sh
 make -C test/sheet build
 make -C test/sheet run
-make -C test/sheet native   # offscreen file, toolbar and grid replays
-make -C test/sheet check    # all worksheet checks, including capture and fuzzing
+make -C test/sheet native
+make -C test/sheet check
 ```
 
-- Click a cell to select it. Drag a rectangle in any direction, or extend
-  the selection with Shift and the arrow keys. Arrows move from the focus end.
-  The white cell and address at the left of the bar mark the top-left write
-  origin. Dragging letter or number headers selects whole columns or rows.
-- Typing replaces the selected value in place. Double-click to edit an existing
-  cell or click the value bar. The two views share a single draft, caret, mark
-  and field history. Arrows now move in the text. Esc cancels. Click another
-  cell to commit before selecting it. Return accepts a change and moves down,
-  Shift-Return moves up. With unchanged text, Return exits editing without a
-  write. Invalid numbers stay editable and block that navigation. A validation
-  message stays in place while moving the caret, selecting text or copying.
-  Correct the entry or cancel to dismiss it. The Return hint appears when
-  the text differs from the committed value. Marking the same text still
-  blocks Save and Clear Contents, with the bar at its ordinary width.
-  If macOS maps Control-Return to `insertLineBreak:`, it has the same effect
-  as Shift-Return.
-- Tab and Shift-Tab move in reading order. With the inspector open, Tab at H16
-  or Shift-Tab at A1 reaches Gridlines. Space toggles the focused checkbox.
-  From Gridlines, Shift-Tab reaches Freeze row 1 and Tab returns to the grid.
-  At these two boundaries the unfinished draft stays in the field while
-  Gridlines has keyboard focus. Tab back to the editor to keep typing or
-  press Esc there to cancel. With the inspector hidden, Tab wraps.
-- In the grid, ⌘C copies the rectangle in visual order and ⌘X clears it after
-  successful export. ⌘V replaces a rectangle at the write origin. Delete and
-  Edit → Clear Contents empty the selection. Undo restores a whole operation
-  at a time, including both selection corners. In either editor Copy, Cut,
-  Paste and Delete act on text. Caret placement alone leaves document actions
-  available. A divergent value or composition blocks Save and Clear Contents.
-- Drag a letter divider to set a width between 40 and 640 points. Its 10-point
-  hit area straddles the rule. Double-click to reset. Table offers the same
-  adjustment from the keyboard in 12-point steps and a reset command.
-  Automatic widths range from 74 to 116 points. Overflow markers such as
-  `###` keep a partial number from being mistaken for the value. Select the
-  cell for its exact digits in the bar or its accessibility value.
-- All 16 rows and eight columns initially fit at 864 × 580 with the inspector
-  open. Default rows keep their 28-point height. View → Use Large Rows gives
-  each row 36 points. Scroll over the grid to pan, including with a frozen top
-  row. The line under the frozen strip belongs to row 1. Coordinates track
-  the cells. Keyboard navigation reveals the focus. Double-clicking a partly
-  visible cell reveals its editor. For columns wider than the viewport,
-  the field keeps the full column width and scrolls its text inside the
-  visible area. Clicking text in a panned cell reveals the cell on release.
-  Both editors use the scroll offset from the start of a press, bounded to
-  keep the caret in the field. A long selection can extend beyond the viewport.
-- The inspector shows a committed value or range statistics. Count, sum,
-  minimum and maximum include zero and ignore blanks. With the inspector
-  hidden the bottom bar shows count and sum for a range. Gridlines, inspector
-  visibility, widths, row spacing and freeze are window settings. They survive
-  Reopen and Undo and stay out of the v1 file. The workbook integration can
-  persist the optional widths and frozen row count later. This version has one
-  sheet and stores whole numbers and blanks.
+## Sheets and cells
 
-## Native commands
+- Use **Insert → Sheet** (⇧⌘N), the toolbar or **+** to add a sheet.
+  Click a tab or use the Sheet menu to switch. Double-click a tab to rename,
+  or choose **Rename Sheet…** and edit in the bar. Return accepts the name.
+  Escape cancels. Invalid or duplicate names keep their draft and block
+  navigation. Name comparisons trim ASCII whitespace and fold case.
+  The Sheet menu also duplicates, moves or deletes the active sheet.
+  The last sheet cannot be removed. Undo restores a deleted sheet.
+- The selected tab has a filled background. In a crowded strip, default names
+  shorten to their numbers. Full names remain available through the menu and
+  accessibility. A newly visited sheet reveals its saved focus. On return the
+  app restores its previous pan. Undo and Redo reveal the restored focus.
+  An explicit grid navigation key reveals even a destination already selected.
+  Pan and window presentation stay in the session.
+- Click a cell, drag a rectangle in any direction, or extend it with Shift and
+  the arrow keys. The top-left corner is the write origin and appears in the bar.
+  Arrows move from the focus end. Drag headings to select rows or columns.
+  Tab moves in reading order. With the inspector open, Tab at H16 or Shift-Tab
+  at A1 moves to Gridlines. Space toggles the focused checkbox. Tab returns
+  from Gridlines to the grid. With the inspector hidden Tab wraps.
+- Type to replace the origin cell. Double-click the cell or click the entry bar
+  to edit its source. Both views share a draft, caret, marked text and field
+  history. In text mode arrows move the caret. Return commits a change and
+  moves down, Shift-Return moves up. Unchanged Return exits editing. Escape
+  cancels. Clicking another cell or tab first submits any change.
+- Type labels, ordinary signed decimals or [formulas](../../docs/sheet-formula.md)
+  such as `=SUM(B2:B14)`. Formula references are local to a sheet. The grid shows
+  computed values or errors. Select an error to correct its original text.
+  The source spelling is significant. Changing `007` to `7`, `1.0` to `1.00` or
+  `=1+1` to `=2` creates a write. Moving a caret or selecting a substring leaves
+  the document untouched. The [v3 policy](../../docs/workbook.md#bounds-and-file-format)
+  preserves v2 labels even if their text looks like a new number.
+- Each draft change must fit the UTF-8 budget of 64 bytes for a name, 128 for
+  a label or 1,024 for a number or formula. A rejected change leaves the previous
+  draft and selection intact. A failure at commit, for instance exceeding the
+  page budget, keeps the draft available to fix.
+- In the grid, Copy exports selected sources and Cut also clears them.
+  Paste writes a rectangular block in one step. Delete and Edit → Clear Contents
+  preserve styles. In text mode Copy, Cut, Paste and Delete target text.
+  A clipboard with no text has no effect. A divergent draft or composition
+  blocks Save and Clear Contents.
+- Grid paste uses `Workbook.Action.pasteMixed`. A TAB separates fields and an LF
+  ends **each** copied row, including the last blank row. Copy of a single blank
+  cell produces one LF. CRLF input also works. Double quotes in fields must be
+  doubled inside an enclosing pair of quotes. For example, type `5" pipe` directly
+  or paste `"5"" pipe"`. Malformed quoting, quoted multiline fields, ragged rows,
+  excessive sizes or overflow reject the whole paste. Quoting preserves characters
+  and does not force a number into a label. The original integer-only parser and
+  `Workbook.Action.paste` remain strict.
+- For an optional example, paste [values.tsv](values.tsv) into A1. The dates,
+  headings and row 15 formulas are ordinary editable cells. Try replacing D6:E7
+  with a 2 × 2 rectangle, then Undo. Nothing in the app inserts sample content.
+  Select the data to see a count of nonempty sources and exact numeric summaries.
+  Values keep their full precision when displayed with rounding.
 
-The titlebar shows **Untitled**. This v1 app has a single private save slot
-and no user-supplied filename. The toolbar starts with icons on a fresh
-configuration. AppKit owns subsequent customization. The titlebar buttons, menu items and shortcuts
-share the commands in [Worksheet.lean](lean/Worksheet.lean).
+## Layout and format
 
-| Menu | Key | Action |
-|---|---|---|
-| File → Save / Retry | ⌘S | Save a committed revision when enabled |
-| File → Reopen / Recheck | ⌘R | Reload a clean file or verify it while keeping edits |
-| Edit → Undo | ⌘Z | Undo in the entry field first, then undo a worksheet write |
-| Edit → Redo | ⇧⌘Z | Redo in the entry field first, then redo a worksheet write |
-| Edit → Clear Contents | | Empty the selected cells |
-| Table → Freeze / Unfreeze Top Row | | Keep row 1 visible or release it |
-| Table → Narrow Column / Widen Column / Reset Column Width | | Adjust the focus column |
-| View → Use Large Rows / Use Regular Rows | | Change line spacing |
-| View → Hide / Show Inspector | ⌥⌘I | Collapse or restore the inspector |
-| View → Hide / Show Toolbar | ⌥⌘T | Toggle the native toolbar |
+The inspector (⌥⌘I) applies General, Integer, Decimal, Currency or Percent to
+the selection. General shows a terminating decimal with up to twelve places or
+the exact fraction. Decimal, dollar currency and percent show two places.
+An existing format, unchanged rename or unchanged width preserves Redo. Stored
+alignment, weight, italic and fill also render. Only number formats have editing
+controls in this version. Narrow columns use hash marks for numbers that cannot
+fit. Select the cell to see its source or inspect the value through accessibility.
 
-Use **View → Customize Toolbar…** to rearrange or remove items or restore the
-default set. AppKit remembers the live layout. The commands still work from the
-menus with the toolbar hidden. Cut, Copy, Paste and Select All use the standard
-Edit menu path.
+Drag a letter divider to preview a 40–640 point width. Release commits once,
+even after hundreds of moves. A return to the original point retains the original
+automatic or explicit width. Double-click to reset. Table offers the same reset
+and 12-point changes. Losing capture, changing sheets or saving discards an
+unfinished preview. The inspector can collapse during a held drag on the same
+sheet. Table and the inspector toggle the top row freeze. Imported freezes of
+up to 15 rows can also be released.
 
-To add a command, expose its enabled ref and shortcut in the `sheet^9` menu bar.
-Map the ref to a symbol in [main.swift](Sources/Sheet/main.swift) using
-[`NativeToolbar`](../../docs/host.md#native-command-toolbar). The Undo and Redo
-slots use `sheet^14` and `sheet^15` for committed writes. Each switches independently
-to `sheet^23` or `sheet^23#1` while the corresponding field history is available.
-A stale press still has to name a currently enabled menu item.
-`sheet^11` toggles the inspector. The Gridlines checkbox (`sheet^12`) is
-available while the inspector is open. Toggling the inspector returns focus to
-the shared editor. A pointer click on Gridlines or unused space keeps an already
-focused field, even during composition. Tab to Gridlines to toggle it repeatedly
-with Space. Tab again to return to the entry field.
-The [ledger](claims.lock) retires `sheet^2`, `sheet^3` and `sheet^10`. Cell
-selection now permits a draft veto (`sheet^16`). Grid paste and the shared
-editor have their own contract (`sheet^17`). The original strict paste proof
-remains in Lean. Width drag, freeze, header selection, row spacing and keyboard
-width adjustment use `sheet^18` through `sheet^22`, respectively. The final history
-gate shares the menu's availability checks. `refused_candidate` proves the
-entire state survives refusal. `draft_preserves_document` checks the actual
-`fieldInput` path for both controls. Typing, marking and other text operations
-preserve the whole book and document, including their history and revision.
-Grid commands and committed Undo or Redo have separate contracts.
-`draft_path` and `draft_field_effects` prove that
-an enabled `sheet^23` still runs the exact field edit and preserves its effects.
-Its statement hash follows `input`, including mode bookkeeping and the final
-history gate. `unchanged_return` proves that caret-only interaction or an
-equivalent integer leaves the worksheet and document untouched.
+At the 864 × 580 minimum, regular rows are 26 points high. They grow to 28 at
+620 points of height. View → Use Large Rows requests 36 points. Imported freezes
+can constrain row height to keep at least one body row visible. Both axes scroll
+over the grid. Gridlines, inspector visibility and row spacing survive Reopen.
 
-The previous `sheet^4` and `sheet^5` promised actions even when the draft
-owned that direction. They are retired. A divergent draft blocks committed
-Redo, including a stale press after the sheet has been undone. Undo to the
-unmarked committed value, then Undo again to cross into worksheet history.
-The toolbar retains its identifier. Users with a saved layout referencing
-retired buttons can add the new buttons in Customize Toolbar.
-`sheet^13` clears a nonempty range. Fuzzing checks both history slots after
-every step, alongside the standard per-move presence checks.
+## Native commands and identities
 
-For rapid shortcuts the Swift layout opts into `queuedShortcuts: true` and
-[the worksheet ABI](lean/Worksheet/Abi.lean) and replay both use
-[`desktopBytes`](lean/Worksheet/Interaction.lean), which runs
-`Runtime.withMenuKeys` around the window interaction step. If the previous input has yet to appear on
-screen, a key names the menu bar and shortcut. Lean resolves it after that input.
-For example, Return followed immediately by ⌘S saves the new value. The same
-sequence with a held, stale menu selection keeps the original command ref.
+The native titlebar shows **Untitled**. Use View → Customize Toolbar… to
+rearrange or remove items and ⌥⌘T to toggle the toolbar. The app now uses
+`Worksheet.WorkbookCommands` because the new commands have different claim ids.
+AppKit keeps the old saved layout separate. A fresh layout starts with icons.
+
+| Command | Key | Claim |
+| --- | --- | --- |
+| File → Save or Retry | ⌘S | ^29 |
+| File → Reopen or Recheck | ⌘R | ^37 |
+| Edit → Undo, Redo | ⌘Z, ⇧⌘Z | ^31, ^32 or draft ^38 |
+| Edit → Clear Contents | Delete in grid mode | ^30 |
+| Insert → Sheet | ⇧⌘N | ^24 |
+| Sheet actions, name editor and tabs | | ^33, ^34, ^35 |
+| Cells, headers, shared editor | | ^16, ^20, ^25 |
+| Resize, freeze and width commands | | ^26, ^27, ^28 |
+| Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^36 |
+
+Draft Undo takes precedence. In a cell, Undo back to the unmarked original and
+Undo once more to reach committed history. During a rename both directions stay
+in the field until submit or cancel, independent of the selected cell's text.
+A divergent draft blocks committed Redo. One history spans all pages and retains
+up to 32 snapshots. Creating, undoing and creating again never recycles a page id.
+
+The [model](lean/Worksheet/Model.lean) maps a full document page id to a session
+slot. A loaded book gets a new dictionary, above all previously allocated slots,
+including pages only in history. New births use the non-rewinding allocator
+relative to the import. Reordering a sheet leaves its slot unchanged. Capacity
+checks reserve 256 keys in a 32-bit space per slot. Each cell gets two adjacent
+keys for the primary editor and its simultaneous mirror in the bar. A late
+explicit AppKit replacement cannot migrate to another cell or page with identical
+text. Implicit typing follows the newly selected cell immediately.
+
+[NativeToolbar](../../docs/host.md#native-command-toolbar) matches only opted-in
+slots by claim and low byte. Dispatch and validation still require full refs.
+For queued shortcuts [desktopBytes](lean/Worksheet/Interaction.lean) resolves
+the command after preceding events. A retained menu or overflow item keeps
+its original target. The same adapter cancels held selection and resize gestures
+when changing sheets or replacing the book.
 
 ## Save and reopen
 
@@ -144,12 +145,13 @@ sequence with a held, stale menu selection keeps the original command ref.
   that to **Unsaved changes**. A successful current save shows **Saved**. A valid file opens automatically. An invalid or
   unreadable file at launch stays protected. Reopen retries a read.
 - Press Return to commit a draft or Esc to discard it. **Save** writes the current
-  cells and directed selection. Selection alone is transient and leaves dirty status
-  unchanged. Every accepted edit, paste, clear, undo or redo starts a new revision, even
+  book, including every source, style, width, freeze count, directed selection,
+  name, page id, active id and allocator. Navigation alone leaves dirty status
+  unchanged. Every committed write, Undo or Redo starts a new revision, even
   when it restores identical bytes. History is local to the session.
 - Editing during **Saving…** is allowed. A success acknowledges just the revision
   sent. Save again for newer edits. **Retry** after a failed write saves the latest
-  committed worksheet. No write overlaps another read or write.
+  committed book. No write overlaps another read or write.
 - **Reopen** replaces a clean sheet or untouched initial sheet and clears history.
   A live draft or a commit before the reply prevents replacement. Invalid, missing
   or unreadable files after a load block Save and the close indication. A skipped
@@ -174,213 +176,49 @@ and compares the file again before every write, including Retry. If it changed
 without a Reopen, restore the original before retrying. This assumes a trusted
 checkout and no external writer racing the comparison and atomic replacement.
 There is no continuous file monitoring, crash recovery or file picker.
-[Sheet.Codec](lean/Sheet/Codec.lean) proves `decode_encode`. Malformed data can
-fail to decode, but a valid change can even preserve the total. There is no checksum
-or bit-rot detection. Inputs must fit memory and the host's 32-bit wire lengths.
-
-## Replay the paste
-
-`make -C test/sheet capture` runs [capture.json](capture.json) through Cairn's
-`--map-capture` without a window or pasteboard access. It clicks the centres of real controls
-and sends text, Return, paste and redo events through the native codec. Look in
-`test/sheet/build/capture/` for the unpinned PNGs and the event report. The replay sends
-real tabs and CRLF line endings.
-
-| Frame | Input | Selection or result |
-|---|---|---|
-| 0 | Open | A1, blank |
-| 1, 2 | Type 360, then Return | A1 = 360 after Return |
-| 3 | Click D6 | D6, blank |
-| 4 | Paste 145, 69 then 188, 78 in two rows | D6:E7, count 4 and sum 480 |
-| 5 | Paste two columns then one | Unequal rows rejected, D6:E7 intact |
-| 6 | Undo via focused field | D6, blank |
-| 7 | Redo | D6:E7, sum 480 |
-
-The native checks additionally paste [values.tsv](values.tsv) into the empty
-sheet at A1 and run the original B3 edit and D6 paste over populated cells.
-The fixture is test data only. In the app, the standard
-Edit menu sends the raw string as `TextOp.paste` to the focused field. The Lean
-[editor](lean/Worksheet/Model.lean) handles it before single-line text cleanup. Cairn
-routes paste and keyboard undo only to fields, so selecting a cell or choosing a history command
-returns focus to the shared input. Grid Delete resolves before AppKit's line-edit
-operation could expand into a selection change followed by deletion.
-
-Grid Copy uses `Workbook.Page.copyTSV`. Each row ends in LF. Blank fields,
-including the final one, survive. A single blank cell copies as `"\n"`.
-A clipboard with no text delivers `""` and leaves both histories and the
-selection alone. Grid Paste uses `Page.paste` with mixed decoding, then
-validates every destination as an integer or blank before writing. Quoted
-single-line values can round-trip. Embedded tabs and newlines in one quoted
-field are refused. An oversized historical integer can block export of the
-v1 worksheet. In that case Cut preserves all cells and emits no board effect.
-Pasting elsewhere always starts with the actual v1 cells.
-
-Both editors check new and cumulative input against `Workbook.maxSourceBytes`
-(1,024 UTF-8 bytes). Refusal preserves the previous text, selection, marked
-range and undo stacks. This does not change v1 decoding. Text paste is
-single-line. Enter a valid number or use grid Delete to clear a value.
-
-The worksheet rejects an explicit replacement with reversed or out-of-bounds
-scalar endpoints before the runtime can clamp it. A range that still fits
-cannot, by itself, identify the draft it came from. After rejection the
-user can retry with a valid range in the published text.
-
-The host can distinguish equal values in different cells by the real
-`ControlRef` on the field. For the one-based cell key `n`, the primary
-`sheet^17` editor key is `2 * (n - 1)`. It stays the same as typing opens
-the inline field. While both fields are visible the bar uses the next odd
-key. Only the current write origin's keys can edit the draft. The theorem
-`editor_identity` proves that equal refs imply equal coordinates and roles.
-This identifies cells within this worksheet. Additional sheets or documents
-in one session need their own identities or a session change.
+The [checked codec](../../docs/workbook.md) imports bounded v1 and v2 files
+and writes v3. The host rejects files above 512 KiB before reading them. The
+codec checks lengths, tags and the Adler-32 payload checksum on v2 and v3.
+An encode failure never dispatches a write. A failed import leaves the current
+document, draft and both stacks intact. Replacing the book clears the old
+calculation cache, capture, scroll offsets and command identity context.
 
 ## Checks and evidence
 
-The root `make check` includes the worksheet's lint, ledger, axiom audit, kernel
-replay, link check, seven-step capture, native file, toolbar and grid replays and two batches of ten
-40-step runtime fuzz sequences. [Worksheet.lean](lean/Worksheet.lean) preserves the numeric edit and selection contracts,
-including the shared history bound across actions and replies. Save and Reopen are
-`sheet^7` and `sheet^8`. Look under `test/sheet/build/` for `audit.json`, `kernel.log`,
-`save.log`, `save-check/*.png` and `fuzz/Worksheet.json`.
+The root `make check` includes the worksheet's ledger, audit, kernel replay,
+link check, seven-step capture and two seeded batches of ten 40-step walks.
+The [ledger](claims.lock) records old meanings and retirements.
+[Worksheet](lean/Worksheet.lean) checks selection after submit, draft and
+field effects, mixed paste and history. Successful Add selects the fresh id.
+Switch changes only the active id after submit. Undo after Delete restores
+the submitted snapshot. The allocator stays above all previous ids.
+[Checks.Save](lean/Checks/Save.lean) checks the request bytes, a late success
+after Undo and protection after a failed read.
+[Checks.Live](lean/Checks/Live.lean) exercises spelling, v2 interpretation,
+cache reuse, contextual refs, rejected drafts, high ids and captured gestures
+through the production event adapter.
 
-[Checks.Save](lean/Checks/Save.lean) proves the Save dispatch, the effect of an
-old success after Undo and the block on Save and close after rejected bytes.
-It schedules replies through the runtime alongside the
-[codec regressions](lean/Checks/Codec.lean). [The native replay](Sources/Sheet/SaveCheck.swift)
-runs the linked Lean app on a dedicated thread, clicks cells at frame coordinates,
-selects the enabled commands from the actual frame menu,
-and holds a real World callback after verifying the snapshot on disk. It compares all
-128 values and both selection corners on reopen. It also changes the file between
-operations and checks rejection, revalidation and recovery. It uses a disposable private directory,
-offscreen Metal and synthetic paste events. It never touches the demo file or clipboard.
+The native replays link the same Lean archive as the app. See
+`build/save.log`, `build/toolbar.log`, `build/grid.log`, `build/clipboard-order.log`
+and `build/editor-identity.log`. They use scratch files, private pasteboards
+and never-shown windows. Save tests hold callbacks across Undo, duplicate
+an old reply, deny writes, retry, recheck external changes and migrate a real
+signed v1 file. The command replay uses a held request queue to reopen the
+exact bytes dispatched by Save. It also checks disabled, stale, customized,
+hidden and overflow commands. Grid tests exercise AX, marked text, text
+selection, private clipboard ordering, a 400-move resize followed by two Undos
+and explicit vs implicit typing across tabs.
 
-After building, run `test/sheet/.build/debug/Sheet --toolbar-check` alone or
-use `make -C test/sheet native` for all three native replays. The
-[toolbar check](Sources/Sheet/ToolbarCheck.swift) attaches the live configuration
-to a never-shown window with private pasteboard, inert devices, held requests
-and no toolbar autosave. It installs the main menu before the first sync,
-checks stock Edit shortcut restoration, presses AppKit buttons, chooses menu
-items and sends synthetic keys. It tests typing then ⌘Z, ⌘Z then ⇧⌘Z and
-Return then ⌘S without applying an intervening frame. It delivers held and
-stale items, stale Save and delayed replies, and
-exercises customization, hiding, label-only mode and forced overflow below
-the live minimum width. The View menu toggles the toolbar twice in each
-display mode at standard and minimum sizes with the live minimum delegate.
-The replay compares the host view, content rectangle, top edge and delivered
-Lean frame. It uses a private pasteboard through the native Paste action,
-checks all 128 cell bounds and the four selected AX keys, probes actual
-Metal pixels at 1× and 2×, and checks draft focus across both display toggles. It publishes a marked field
-between pointer down and up, sends repeated Space to the checkbox and checks
-that held AX elements cannot click the moving grid before the next frame
-applies. It leaves `toolbar.log` and `toolbar-check/*.png` in
-`test/sheet/build/`. Each `*-combined.png` places same-frame offscreen Metal
-content in the inactive window cache's content rectangle. AppKit omits the
-Metal layer from that cache. The original titlebar and content pixels are
-saved separately. No desktop pixels are read.
+See `build/toolbar-check/*-combined.png` for offscreen evidence. Capture combines
+the AppKit window's cached titlebar with the same frame rendered from Cairn
+draws. The never-key titlebar appears inactive. Separate 1× content images
+exercise the second scale. The [grid bench](../../bench/sheet-grid.md) describes
+the held input sequence. Earlier timings describe the versions measured there.
 
-| Capture stem | What to inspect |
-|---|---|
-| opening, edited | Empty A1 and the populated fixture after pasting 511 at B3, at 944 × 728 |
-| numbers, numbers-minimum, cleared | A real paste of signed integers, the same selection at minimum size, then Clear Contents |
-| range, closed | Reference paste in D6:E7, then the same values with eight wider columns |
-| inactive, no-lines | A synthetic window focus loss and the live gridline option |
-| minimum, minimum-closed | 864 × 580 with and without the inspector |
-| wide | 1440 × 920 after resizing |
-| range-1x.png | Metal-only 1× render of the same selection |
-| draft, saving, retry, saved, recheck | Field history and document feedback |
+## Original strict integer API
 
-The titlebar cache is always inactive. The content reflects the synthetic focus
-state sent to Lean. A separate host test round-trips a display mode through
-a temporary plist and reapplies it to an isolated toolbar. Window visibility,
-zoom, full screen, screen constraints and AppKit preference restoration across
-launches are outside this offscreen check. The check paths use a parser test
-for unknown double-dash options. The live entry point rejects those options
-before opening the private directory.
-
-[GridCheck](Sources/Sheet/GridCheck.swift) sends native mouse, wheel, text
-input, menu and accessibility actions through an offscreen linked worksheet.
-The board has a UUID name. The replay checks both endpoints of a drag, clicks
-and jitter, interrupted holds, text versus grid deletion, IME, range clipboard
-round trips, focus and visible rects through H16. Look in `build/grid.log`
-and `build/toolbar-check/grid-*.png` inside this package. See the
-[interaction measurements](../../bench/sheet-grid.md) for the burst driver.
-
-The text replay uses the published character rectangles in AppKit to choose
-points in ordinary and wide cells and both forms of the bar. A one-point
-move must still hit the same pre-press boundary. A longer drag must select
-the intervening digits in either direction. The replay checks insertion and
-field Undo with and without frames between mouse events, including after
-panning. At minimum size the same checks run in both forms of the bar after
-an invalid Return, an oversized paste and a multiline paste. They compare
-the pre-press character indices with the selection during the press and on
-release, then check correction, commit and Undo. At both scales the replay
-checks the header and freeze rules against the actual visible cells at
-both horizontal scroll limits. The divider hit area extends five points
-beyond H. The rules stop at the last cell.
-
-The grid replay deliberately sends an oversized replacement mark (342 copies
-of 界) through `NSTextInputClient` in addition to rejecting a paste during
-composition. The native shadow predicts this one replacement optimistically.
-The test requires precisely one divergence for that event, recovery of the
-prior mark, cell and selection on publication, and a smaller retry with field
-history intact. The original toolbar checks still require zero divergences.
-
-For a mark over the same digit in a 100-digit value, the replay asks AppKit
-for the character index before the press. It sends pointer records to the
-linked engine both together and with an intervening frame, then checks
-typing and Undo in both bar roles. These are synthetic input-client calls.
-A live input method can consume a click before it reaches the engine or
-end its own composition in response to AppKit's `discardMarkedText`.
-
-The native gate also runs two separate linked checks. Each uses fresh
-state and a private clipboard. `check.py` requires positive evidence for
-every case.
-
-- `--grid-check --clipboard-order` submits Copy or Cut, a destination click,
-  Paste, another click and typing without intervening frames. It pumps main
-  until the final sequence is shown. Both destinations must receive 67,
-  even with 9988 left on the board. The main grid replay also exercises
-  settled Copy, Cut and Paste.
-- `--grid-check --editor-identity` clicks from A1 to B1 with both values
-  set to 1234, sends an explicit insert or mark before adopting the B1
-  frame, then presses Return. Both cells must retain 1234. It also rejects
-  two corrections based on a refused 342-character mark, including an
-  in-bounds span. Each case runs immediately and after publication without
-  frame adoption. Controls include valid consecutive marks, a fresh retry,
-  switching between both views of the draft, Undo and rapid implicit typing.
-
-Ordinary Cairn.Fuzz runs the standard runtime with move-presence and
-per-direction history-slot checks at seeds 0 and 77. Separately,
-[Checks.Grid](lean/Checks/Grid.lean) runs generated coordinates and metrics
-at seeds 77–86 through the live encoded `desktopBytes` path. It covers resize,
-IME, navigation, scrolling and freeze. It also tests document jumps, read
-replies, marked text refusal and over-budget v1 exports.
-
-The regression in [Checks.Save](lean/Checks/Save.lean) replays the five operations
-from fuzz seed 77 at 1033 × 630 under its original metrics. It also checks
-document guidance, errors and long signed values at the minimum size using
-the simultaneous upper bounds for ordinary characters in the fuzz metrics.
-The native check measures the actual shaped text and its visible bounds at
-the minimum. To repeat the ten additional sequences, use
-`lake exe fuzz Worksheet --seed 77 --iterations 10 --steps 40 --out ../build/fuzz77`
-from `test/sheet/lean`.
-
-The default `lake build` includes [runtime checks](lean/Checks/Desktop.lean) at the minimum
-window size. These cover the 128 hit targets, focus, visible totals and feedback, exact
-equality of the sheet and both stacks on rejection, undo of all 128 cells and the selection,
-redo and the history cap. To check the undo comparison itself, run these commands separately.
-The first selects E6 after undo, leaving the cells and total correct, and must exit 1.
-The second checks the unchanged undo and must exit 0.
-
-```sh
-cd test/sheet/lean
-export LAKE_ARTIFACT_CACHE=false
-lake build
-printf '%s\n' 'import Checks' 'open Sheet.Desktop.Tests' '#guard restored shifted' | lake env lean --stdin
-printf '%s\n' 'import Checks' 'open Sheet.Desktop.Tests' '#guard restored undone' | lake env lean --stdin
-```
-
-## Use from Lean
+The standalone `Sheet` model remains available for its original contract and
+v1 import. The app uses `Sheet.Workbook` throughout.
 
 ```lean
 import Sheet

@@ -22,15 +22,17 @@ def check_link():
                           (".build/debug/Sheet", "-gU")]:
         symbols = subprocess.check_output(["nm", flags, binary], text=True).split()
         for name in ("encode", "decode"):
-            require(f"_lp_sheet_Sheet_Codec_{name}" in symbols, f"{binary} missing Sheet.Codec.{name}")
-    print("Sheet.Codec.encode/decode defined by Sheet, referenced by Worksheet and linked")
+            require(f"_lp_sheet_Sheet_Workbook_{name}" in symbols, f"{binary} missing Sheet.Workbook.{name}")
+    print("Sheet.Workbook.encode/decode defined by Sheet, referenced by Worksheet and linked")
 
 
 def check_audit():
     theorems = report("audit.json")["theorems"]
-    for name in ("Sheet.Codec.decode_encode", "Sheet.Checks.Codec.fixture_roundtrip",
+    for name in ("Sheet.Codec.decode_encode", "Sheet.Workbook.decode_encode", "Sheet.Workbook.decode_checked", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
+                 "Sheet.Desktop.editor_fits", "Sheet.Desktop.add_active", "Sheet.Desktop.picked_range",
+                 "Sheet.Workbook.Page.recalc_eq", "Sheet.Desktop.save_roundtrip",
                  "Sheet.Desktop.draft_preserves_document", "Sheet.Desktop.grid_paste",
                  "Sheet.Desktop.unchanged_return", "Sheet.Desktop.draft_field_effects",
                  "Sheet.Desktop.refused_candidate", "Sheet.Desktop.draft_path",
@@ -44,7 +46,7 @@ def check_capture():
     require(len(sequences) == 1 and sequences[0]["name"] == "worksheet", "missing worksheet replay")
     steps = sequences[0]["steps"]
     require([step["outcome"] for step in steps] == ["ok"] * 7, f"incomplete worksheet replay {steps}")
-    require([step["ref"] for step in steps] == ["^17", "^17", "^16#44", "^17#86", "^17#86", "^17#86", "^17#86"],
+    require([step["ref"] for step in steps] == ["^25", "^25", "^16#44", "^25#86", "^25#86", "^25#86", "^25#86"],
             "worksheet replay lost the field or D6 target")
     require([step["step"].get("op", {}).get("kind") for step in steps] ==
             ["insert", None, None, "paste", "paste", "undo", "redo"], "worksheet actions changed")
@@ -54,17 +56,17 @@ def check_capture():
         controls = shot["controls"]
         cells = [c for c in controls if c["claim"] == 16]
         if i == 1:
-            inline = [c for c in controls if c["claim"] == 17 and c["key"] == 0]
+            inline = [c for c in controls if c["claim"] == 25 and c["key"] == 0]
             require(len(inline) == 1 and inline[0]["label"] == "A1", "missing inline A1")
             require(inline[0]["rect"] == next(c["rect"] for c in shots[0]["controls"]
                                                if c["ref"] == "^16#1"), "A1 editor missed the cell")
         first = 2 if i == 1 else 1
         require([c["key"] for c in cells] == list(range(first, 129)), "missing or reordered cells")
-        require({c["claim"] for c in controls} == {12, 16, 17, 18, 19, 20}, "duplicate commands or missing inspector")
-        keys = [c["key"] for c in controls if c["claim"] == 17]
+        require({c["claim"] for c in controls} == {12, 16, 20, 24, 25, 26, 27, 35, 36}, "duplicate commands or missing inspector")
+        keys = [c["key"] for c in controls if c["claim"] == 25]
         require(sorted(keys) == [[0], [0, 1], [16], [86], [86], [86], [86], [86]][i],
                 "editor identity did not follow the selected cell")
-        field = [c["label"] for c in controls if c["claim"] == 17 and c["label"].startswith("Value at ")]
+        field = [c["label"] for c in controls if c["claim"] == 25 and c["label"].startswith("Value at ")]
         require(field == ["Value at " + ("A1" if i < 2 else "A2" if i == 2 else "D6")], "entry and selection disagree")
         require([c["label"] for c in cells] == [f"{chr(65 + k % 8)}{k // 8 + 1}" for k in range(first - 1, 128)],
                 "cells need plain worksheet coordinates")
@@ -79,13 +81,17 @@ def check_clipboard_order():
     for cut in ("false", "true"):
         require(any(line.startswith(f"no-gap cut={cut} destination=67 ") for line in lines),
                 f"missing private clipboard destination for cut={cut}")
+        require(f"no-gap mixed Sheet 2 cut={cut} source and trailing blank row preserved" in lines,
+                f"missing mixed clipboard destination for cut={cut}")
 
 
 def check_editor_identity():
     lines = Path("build/editor-identity.log").read_text().splitlines()
     require("worksheet grid PASS" in lines and
             "grid · stale insert and mark blocked, fresh explicit and rapid implicit accepted" in lines and
-            "grid · acknowledged retry and sequential explicit marks" in lines, "missing editor identity replay")
+            "grid · acknowledged retry and sequential explicit marks" in lines and
+            "grid · A1 explicit corrections rejected across tabs and implicit typing delivered" in lines and
+            "grid · 400 held moves undo as one change and preserve prior history" in lines, "missing editor identity replay")
     for published in ("false", "true"):
         for mark in ("false", "true"):
             require(f"unadopted B1 published {published} mark {mark} after Return 1234 1234" in lines,
@@ -103,10 +109,10 @@ def check_fuzz():
 def check_walk(result):
     require(result["mode"] == "runtime" and result["sequences"] == 10 and result["stepsRun"] == 400
             and result["failingSequences"] == 0, "incomplete runtime fuzz run")
-    for ref in ("^11", "^12", "^13", "^14", "^15", "^16", "^17", "^18", "^19", "^20", "^21", "^22", "^23"):
+    for ref in ("^11", "^12", "^30", "^31", "^32", "^16", "^25", "^26", "^27", "^20", "^21", "^28", "^37", "^38", "^24", "^29", "^33", "^34", "^35", "^36"):
         checks = result["claims"][ref]["checks"]
         require(checks["presence"] == 410, f"{ref} missing initial or step presence checks")
-        if ref in ("^14", "^15"):
+        if ref in ("^31", "^32"):
             require(checks["outstanding"] == 410, f"{ref} missing history slot checks")
 
 

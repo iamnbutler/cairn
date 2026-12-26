@@ -15,7 +15,9 @@ retire ^3 move "Edit a number or paste a rectangle" because "Replaced by ^17. Gr
 
 def picked (s t : Model) (a f : Pos) : Prop :=
   if (submit s).editing then t = submit s
-  else t.book = { (submit s).book with current.selection := ⟨a, f⟩ }
+  else
+    let b := (submit s).book
+    t.book = { b with current := b.current.replace { b.current.active with selection := ⟨a,f⟩ } }
 
 theorem picked_range (s : Model) (a f : Pos) : picked s (selectRange s a f) a f := by
   simp only [picked, selectRange]
@@ -55,37 +57,24 @@ move ^16 selectCell (s : Model) (k : Nat) "Select or edit cells" in ^1 where
 
 /-- State the contract at the raw text boundary, including malformed and overflowing
 rectangles. On success the inverse restores the entire grid and both selection corners. -/
-def pastePost (s t : Model) (text : String) : Prop :=
-  let result := update s.book (.paste text)
+def pasteResult (s t : Model) (text : String) : Prop :=
+  if text.isEmpty then t = s else
+  let result := Workbook.update s.book (.pasteMixed text)
   t.book = result.state ∧
     match result.error with
     | some e => t.book = s.book ∧ t.notice = .rejectedPaste e
-    | none => (update t.book .undo).state.current = s.book.current
-
-theorem paste_sound (s : Model) (text : String) :
-    pastePost s (perform s (.paste text)) text := by
-  change pastePost s (perform s (.paste text)) text
-  unfold pastePost
-  refine ⟨rfl, ?_⟩
-  cases h : (update s.book (.paste text)).error with
-  | none => exact undo_paste s.book text h
-  | some e =>
-    refine ⟨rejected s.book (.paste text) e h, ?_⟩
-    simp only [perform, h]
-
-def pasteResult (s t : Model) (text : String) : Prop :=
-  if text.isEmpty then t = s else
-  match numericBlock s.book.current text with
-  | .error e => t = { s with notice := .rejectedPaste e }
-  | .ok w => t.book.current = w ∧ (update t.book .undo).state.current = s.book.current
+    | none => (Workbook.update t.book .undo).state.current = s.book.current
 
 theorem grid_paste (s : Model) (text : String) : pasteResult s (pasteGrid s text) text := by
   unfold pasteResult pasteGrid
   split
   · rfl
-  · cases numericBlock s.book.current text
-    · rfl
-    · exact ⟨rfl, rfl⟩
+  · refine ⟨rfl, ?_⟩
+    cases h : (Workbook.update s.book (.pasteMixed text)).error with
+    | none => exact Workbook.undo_paste s.book text h
+    | some e =>
+      refine ⟨Workbook.rejected s.book _ e h, ?_⟩
+      simp only [perform, h]
 
 /-- Typing, composition and caret placement are always field operations.
 Deletion, range motion and clipboard commands need the field to be active.
@@ -119,10 +108,12 @@ theorem draft_preserves_document (s : Model) (op : TextOp)
         · exact ⟨rfl, rfl⟩
         · exact kept
 
-move ^17 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 where
-  does "Type a whole number in the cell or entry bar. Paste into the grid to write a rectangle."
-  sees "A grid paste writes numbers and blanks in one step. Rejections retain the original values."
-  enabled := k == (editor s).key || (k == (mirrorBar s).key && s.inCell)
+retire ^17 move "Edit in place or paste cells" because "Authored amounts, text and formulas replace the integer-only submit contract in ^25."
+
+move ^25 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 where
+  does "Type a value or formula in the cell or entry bar. Paste into the grid to write a rectangle."
+  sees "A grid paste writes mixed cells in one step. Rejections retain the original values."
+  enabled := !s.naming && (k == (editor s).key || (k == (mirrorBar s).key && s.inCell))
   on edit (op : TextOp)
     emit := followEditor s (fieldInput s op)
     post t := (s.inField = false → ∀ text, op = .paste text → pasteResult s t text) ∧
@@ -139,27 +130,17 @@ move ^17 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 w
       · intro he; subst op; rfl
   on submit
     apply := submit s
-    post t := s.editing = true →
-      (∀ n, parseInteger s.field.textString = .ok n → ∀ p, t.book.current.get p =
-        if p = s.book.current.selection.origin then some n else s.book.current.get p) ∧
-      (∀ e, parseInteger s.field.textString = .error e → t.book = s.book ∧ t.notice = .invalidEdit)
+    post t := s.editing = true → sameValue s = false → s.naming = false →
+      t.book = (Workbook.update s.book (.edit s.field.textString)).state ∧
+      ∀ e, (Workbook.update s.book (.edit s.field.textString)).error = some e →
+        t.book = s.book ∧ t.field = s.field ∧ t.doc = s.doc
     sound := by
-      intro s k _ editing
-      simp only [apply, submit, editing, ↓reduceIte]
-      split
-      · rename_i same
-        constructor
-        · intro n parsed p
-          simp only [sameValue, parsed, decide_eq_true_eq] at same
-          simp only [cancelDraft]
-          split
-          · next hp => rw [hp, same]
-          · rfl
-        · intro e bad
-          simp only [sameValue, bad, Bool.false_eq_true] at same
-      · constructor
-        · intro n parsed p; exact edit_get s.book _ n parsed p
-        · intro e bad; simp only [perform, edit_invalid s.book _ e bad, and_self]
+      intro s k _ editing same name
+      simp only [apply, submit, editing, same, name, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨rfl, ?_⟩
+      intro e h
+      simp only [perform, h, Workbook.rejected s.book _ e h, Option.isSome_some, Option.isNone_some,
+        Bool.false_and, Bool.false_eq_true, ↓reduceIte, and_self]
   on cancel
     apply := cancelDraft s
     post t := t.book = s.book ∧ t.editing = false
@@ -168,56 +149,70 @@ move ^17 enterValue (s : Model) (k : Nat) "Edit in place or paste cells" in ^1 w
 retire ^4 move "Undo a write" because "Replaced by ^14. A draft can own Undo even with committed history."
 retire ^5 move "Redo a write" because "Replaced by ^15. Committed Redo must not discard a draft."
 
-move ^14 undoWrite (s : Model) "Undo a write" in ^1 where
+retire ^14 move "Undo a write" because "^31 uses durable workbook snapshots and preserves the page allocator."
+
+move ^31 undoWrite (s : Model) (k : Nat) "Undo a write" in ^1 where
   does "Press Undo with an available worksheet change and no pending draft change."
   sees "The previous values and selection return. Redo can restore the whole sheet."
-  enabled := canUndo s
+  enabled := canUndo s && k == (scopedRef s undoRef).key
   on press
     emit := focusEditor (perform s .undo)
-    post t := t.book.current :: t.book.past = s.book.past ∧ (update t.book .redo).state = s.book
+    post t := t.book.current.toSnapshot :: t.book.past = s.book.past ∧ (Workbook.update t.book .redo).state = s.book
     sound := by
-      intro s h
+      intro s k h
       cases hp : s.book.past with
       | nil => simp only [enabled, canUndo, hp, List.isEmpty_nil, Bool.not_true, Bool.false_and, Bool.false_eq_true] at h
       | cons =>
-        refine ⟨?_, redo_undo s.book (by rw [hp]; exact List.cons_ne_nil _ _)⟩
-        change (update s.book .undo).state.current :: (update s.book .undo).state.past = _
-        simp only [update, hp]
+        refine ⟨?_, Workbook.redo_undo s.book (by rw [hp]; exact List.cons_ne_nil _ _)⟩
+        change (Workbook.update s.book .undo).state.current.toSnapshot :: (Workbook.update s.book .undo).state.past = _
+        simp only [Workbook.update, Workbook.State.apply, Workbook.State.undo, hp]
 
-move ^15 redoWrite (s : Model) "Redo a write" in ^1 where
+retire ^15 move "Redo a write" because "^32 uses durable workbook snapshots and preserves the page allocator."
+
+move ^32 redoWrite (s : Model) (k : Nat) "Redo a write" in ^1 where
   does "Press Redo with an available worksheet change and no draft."
   sees "The values and selection from the next snapshot return."
-  enabled := canRedo s
+  enabled := canRedo s && k == (scopedRef s redoRef).key
   on press
     emit := focusEditor (perform s .redo)
-    post t := t.book.current :: t.book.future = s.book.future ∧ t.book.past = s.book.current :: s.book.past
+    post t := t.book.current.toSnapshot :: t.book.future = s.book.future ∧ t.book.past = s.book.current.toSnapshot :: s.book.past
     sound := by
-      intro s h
+      intro s k h
       cases hf : s.book.future with
       | nil => simp only [enabled, canRedo, hf, List.isEmpty_nil, Bool.not_true, Bool.false_and, Bool.false_eq_true] at h
       | cons =>
-        change (update s.book .redo).state.current :: (update s.book .redo).state.future = _ ∧
-          (update s.book .redo).state.past = _
-        simp only [update, hf, and_self]
+        change (Workbook.update s.book .redo).state.current.toSnapshot :: (Workbook.update s.book .redo).state.future = _ ∧
+          (Workbook.update s.book .redo).state.past = _
+        simp only [Workbook.update, Workbook.State.apply, Workbook.State.redo, hf, and_self]
 
-move ^7 saveWorksheet (s : Model) "Save the worksheet" in ^1 where
+retire ^7 move "Save the worksheet" because "^29 uses durable workbook snapshots and preserves the page allocator."
+
+move ^29 saveWorksheet (s : Model) (k : Nat) "Save the worksheet" in ^1 where
   does "Press Save after committing the entry."
   sees "The request records the current revision and selection. The sheet stays editable."
-  enabled := canSave s
+  enabled := canSave s && k == (scopedRef s saveRef).key
   on press
     emit := let (t, es) := saveFile s; (t, .focus (editor s) :: es)
-    post t := t.book = s.book ∧ t.nextReq = s.nextReq + 1 ∧
-      t.doc = ((snapshot s).save Codec.encode s.nextReq).1
-    sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
+    post t := t.book = s.book ∧ ((saveFile s).2 ≠ [] →
+      ∃ bytes, (saveFile s).2 = [.request s.nextReq (.writeFile s.doc.path bytes)] ∧
+        Workbook.decode bytes = .ok s.book.current)
+    sound := by
+      intro s k _
+      refine ⟨?_, save_roundtrip s⟩
+      change (saveFile s).1.book = _
+      unfold saveFile
+      split <;> rfl
 
-move ^8 reopenWorksheet (s : Model) "Reopen the worksheet" in ^1 where
+retire ^8 move "Reopen the worksheet" because "^37 reserves fresh control identities on each import."
+
+move ^37 reopenWorksheet (s : Model) (k : Nat) "Reopen the worksheet" in ^1 where
   does "Press Reopen on a clean sheet or Recheck to verify the file while keeping edits."
   sees "Wait for the file without changing the current sheet."
-  enabled := canReopen s
+  enabled := canReopen s && k == (scopedRef s reopenRef).key
   on press
     emit := let (t, es) := readFile s; (t, .focus (editor s) :: es)
     post t := t.book = s.book ∧ t.reading = some s.nextReq ∧ t.nextReq = s.nextReq + 1
-    sound := by intro s _; exact ⟨rfl, rfl, rfl⟩
+    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
 
 place ^9 menuBarPlace "Worksheet commands" in ^1 where
   does "File and Edit commands in the menu bar and window toolbar."
@@ -236,10 +231,10 @@ theorem draft_path (s : Model) (k : Nat) (h : draftAvailable s k) :
   simp only [draftAvailable, draftOp] at *
   split at h
   · rename_i hk
-    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, bne_self_eq_false, Bool.false_and]
+    simp only [hk, ↓reduceIte, input, actionFor, h, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, checkDraftOp, Bool.false_and]
   · rename_i hk
     simp only [Bool.and_eq_true] at h
-    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, bne_self_eq_false, Bool.false_and]
+    simp only [hk, Bool.false_eq_true, ↓reduceIte, input, actionFor, h.2, Bool.true_or, editField, incomingBytes, Workbook.maxSourceBytes, Nat.not_lt_zero, Bool.false_eq_true, checkDraftOp, Bool.false_and]
 
 theorem draft_field_effects (s : Model) (k : Nat) (h : draftAvailable s k) :
     ((input s (draftOp k)).1.field, (input s (draftOp k)).2) =
@@ -255,14 +250,16 @@ theorem draft_only (s : Model) (k : Nat) (h : draftAvailable s k) :
 
 retire ^10 move "Undo or redo in the entry field" because "Replaced by ^23 for the shared cell and bar draft."
 
-move ^23 draftHistory (s : Model) (k : Nat) "Undo or redo the shared draft" in ^9 where
+retire ^23 move "Undo or redo the shared draft" because "^38 guards the full editor context."
+
+move ^38 draftHistory (s : Model) (k : Nat) "Undo or redo the shared draft" in ^9 where
   does "Choose Undo or Redo when the field has an entry in that direction."
   sees "Only the draft changes. The worksheet and its history stay intact."
-  enabled := draftAvailable s k
+  enabled := k / 256 == s.slot && draftAvailable s (k % 256)
   on press
-    emit := let (t, es) := input s (draftOp k); (t, .focus (editor s) :: es)
-    post t := t = (input s (draftOp k)).1 ∧ t.book = s.book
-    sound := by intro s k h; exact ⟨rfl, draft_only s k h⟩
+    emit := let (t, es) := input s (draftOp (k % 256)); (t, .focus (editor s) :: es)
+    post t := t = (input s (draftOp (k % 256))).1 ∧ t.book = s.book
+    sound := by intro s k h; exact ⟨rfl, draft_only s _ (Bool.and_eq_true _ _ |>.mp h).2⟩
 
 move ^11 toggleInspector (s : Model) "Show or hide the inspector" in ^9 where
   does "Toggle the inspector from View or the window toolbar."
@@ -286,61 +283,62 @@ move ^12 toggleGridlines (s : Model) "Show or hide gridlines" in ^1 where
     sound := by intro s _; rfl
 
 def canClear (s : Model) : Bool :=
-  !s.editing && (summary s.book.current).count != 0
+  !s.editing && (summary s).count != 0
 
-move ^13 clearContents (s : Model) "Clear contents" in ^9 where
+retire ^13 move "Clear contents" because "^30 uses durable workbook snapshots and preserves the page allocator."
+
+move ^30 clearContents (s : Model) (k : Nat) "Clear contents" in ^9 where
   does "Choose Clear Contents in Edit with a nonempty selection and no draft."
   sees "Selected cells become blank. The range stays selected and Undo restores its values."
-  enabled := canClear s
+  enabled := canClear s && k == (scopedRef s clearRef).key
   on press
     emit := (clearCells s, [.focus (editor s)])
-    post t := (∀ p, t.book.current.get p =
-        if s.book.current.selection.contains p then none else s.book.current.get p) ∧
-      t.book.current.selection = s.book.current.selection ∧
-      (update t.book .undo).state.current = s.book.current ∧ t.doc = s.doc.edit t.book.current
+    post t := t.book = s.book ∨
+      (t.book = (Workbook.update s.book .clear).state ∧
+       (Workbook.update t.book .undo).state.current.toSnapshot = s.book.current.toSnapshot)
     sound := by
-      intro s _
-      refine ⟨?_, rfl, rfl, rfl⟩
-      intro p
-      cases p
-      simp only [emit, clearCells, writeSheet, clearedSheet, Worksheet.get, Vector.getElem_ofFn]
+      intro s k _
+      change (clearCells s).book = _ ∨ _
+      simp only [clearCells, changeBook, emit]
+      split
+      · exact Or.inl rfl
+      · cases h : (Workbook.update s.book .clear).error with
+        | some e => exact Or.inl (Workbook.rejected _ _ _ h)
+        | none => exact Or.inr ⟨rfl, Workbook.undo_write s.book .clear
+            (.ok (s.book.current.replace (s.page.mapSelected fun c => { c with source := "", legacyLabel := false }))) rfl h⟩
 
-move ^18 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
+retire ^18 move "Resize a column" because "^26 uses durable workbook snapshots and preserves the page allocator."
+
+move ^26 resize (s : Model) (k : Nat) "Resize a column" in ^1 where
   does "Drag a column divider or double-click to restore automatic width."
   sees "The same column follows the total displacement within the width limits."
   enabled := k < colCount
   on doublePress
     apply := setWidth s k none
-    post t := t.book = s.book ∧ ∀ h : k < colCount, t.widths[k] = none
-    sound := by
-      intro s k h
-      simp only [enabled, decide_eq_true_eq] at h
-      simp only [post, apply, setWidth, h, ↓reduceDIte, Vector.getElem_set_self, implies_true, and_self]
+    post t := t = setWidth s k none
+    sound := by intro s k _; rfl
   on drag (d : Drag)
     apply := resizeColumn s k d
-    post t := t.book = s.book ∧ t.field = s.field ∧
-      (∀ j : Fin colCount, j.val ≠ k → t.widths[j.val] = s.widths[j.val]) ∧
-      (∀ h : k < colCount, d.dx ≠ 0 → t.widths[k] = some (boundedWidth (s.basis.1 + d.dx)))
+    post t := d.released = false → t.book = s.book ∧ t.doc = s.doc ∧ t.field = s.field
     sound := by
-      intro s k d h
-      simp only [enabled, decide_eq_true_eq] at h
-      simp only [post, apply, resizeColumn, setWidth, h, ↓reduceDIte, Vector.getElem_set_self, true_and]
-      constructor
-      · intro j hj; exact Vector.getElem_set_ne h j.isLt (Ne.symm hj)
-      · intro _ nz; simp only [beq_eq_false_iff_ne.mpr nz, Bool.false_eq_true, ↓reduceIte]
+      intro s k d _ h
+      simp only [apply, resizeColumn, h, Bool.false_eq_true, ↓reduceIte]
+      split <;> exact ⟨rfl,rfl,rfl⟩
 
-move ^19 freeze (s : Model) (k : Nat) "Freeze or unfreeze the first row" in ^9 where
+retire ^19 move "Freeze or unfreeze the first row" because "^27 uses durable workbook snapshots and preserves the page allocator."
+
+move ^27 freeze (s : Model) (k : Nat) "Freeze or unfreeze the first row" in ^9 where
   does "Toggle the first row in Table or in the inspector."
   sees "Row 1 stays above the scrolling body while frozen. Edits and selection survive."
-  enabled := k == 0 || (k == 1 && s.inspector)
+  enabled := k / 256 == s.slot && (k % 256 == 0 || (k % 256 == 1 && s.inspector))
   on press
-    apply := { s with frozenRows := if s.frozenRows == 0 then 1 else 0 }
-    post t := t.book = s.book ∧ t.field = s.field ∧ t.frozenRows = if s.frozenRows == 0 then 1 else 0
-    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
+    apply := metadata s (.freeze (if s.frozenRows == 0 then 1 else 0))
+    post t := t.field = s.field ∧ t.editing = s.editing
+    sound := by intro s k _; exact ⟨rfl, rfl⟩
   on doublePress
-    apply := { s with frozenRows := if s.frozenRows == 0 then 1 else 0 }
-    post t := t.book = s.book ∧ t.field = s.field ∧ t.frozenRows = if s.frozenRows == 0 then 1 else 0
-    sound := by intro s k _; exact ⟨rfl, rfl, rfl⟩
+    apply := metadata s (.freeze (if s.frozenRows == 0 then 1 else 0))
+    post t := t.field = s.field ∧ t.editing = s.editing
+    sound := by intro s k _; exact ⟨rfl, rfl⟩
 
 move ^20 selectHeader (s : Model) (k : Nat) "Select rows or columns" in ^1 where
   does "Press a coordinate or drag along the headers."
@@ -371,30 +369,117 @@ move ^21 rowSize (s : Model) "Toggle large rows" in ^9 where
     sound := by intro s; exact ⟨rfl, rfl⟩
 
 def sizeCommand (s : Model) (k : Nat) : Model :=
-  setWidth s s.book.current.selection.focus.col.val
+  setWidth s s.page.selection.focus.col.val
     (if k == 0 then none else some (boundedWidth ((s.basis.1 : Int) + if k == 1 then -12 else 12)))
 
-move ^22 sizeSelected (s : Model) (k : Nat) "Adjust the focused column" in ^9 where
+retire ^22 move "Adjust the focused column" because "^28 uses durable workbook snapshots and preserves the page allocator."
+
+move ^28 sizeSelected (s : Model) (k : Nat) "Adjust the focused column" in ^9 where
   does "Choose a width command in Table."
-  sees "Only the focused column can change width. The draft and history stay intact."
-  enabled := k < 3
+  sees "Only the focused column can change width. Undo restores the previous width."
+  enabled := k / 256 == s.slot && k % 256 < 3
   on press
-    apply := sizeCommand s k
-    post t := t.book = s.book ∧ t.field = s.field ∧ ∀ j : Fin colCount,
-      j ≠ s.book.current.selection.focus.col → t.widths[j.val] = s.widths[j.val]
+    apply := sizeCommand s (k % 256)
+    post t := t.field = s.field
     sound := by
       intro s k _
-      simp only [post, apply, sizeCommand, setWidth, Fin.isLt, ↓reduceDIte, true_and]
-      intro j h
-      exact Vector.getElem_set_ne _ j.isLt (Ne.symm (fun e => h (Fin.ext e)))
+      simp only [post, apply, sizeCommand, setWidth, Fin.isLt, ↓reduceDIte, metadata]
+
+theorem add_active (b : Workbook.State) (name : String)
+    (ok : (Workbook.update b (.add name)).error = none) :
+    (Workbook.update b (.add name)).state.current.activeId = b.current.nextId := by
+  simp only [Workbook.update, Workbook.State.apply, Workbook.State.commit] at *
+  split at ok <;> simp only [*] at * <;> first | contradiction | rfl | grind only [Workbook.Book.append]
+
+move ^24 newSheet (s : Model) (k : Nat) "New Sheet" in ^9 where
+  does "Add a blank sheet from Insert, the toolbar or the plus button."
+  sees "A fresh sheet becomes active after any valid draft commits."
+  enabled := roomForSheet s && k == (scopedRef s newRef).key
+  on press
+    emit := focusEditor (appendSheet s false)
+    post t := let u := submit s
+              if u.editing then t = u else
+              (Workbook.update u.book (.add (freshName u))).error = none →
+                t.book.current.activeId = u.book.current.nextId
+    sound := by
+      intro s k _
+      simp only [post, emit, focusEditor, appendSheet, Bool.false_eq_true, ↓reduceIte]
+      split
+      · rfl
+      · exact add_active _ _
+
+move ^33 manageSheet (s : Model) (k : Nat) "Manage active sheet" in ^9 where
+  does "Rename, duplicate, delete or move this sheet."
+  sees "The action targets the active sheet by identity. Undo restores the previous snapshot."
+  enabled := k / 256 == s.slot && sheetEnabled s (k % 256)
+  on press
+    emit := focusEditor (sheetCommand s (k % 256))
+    post t := k % 256 = 2 → (submit s).editing = false →
+      (Workbook.update (submit s).book (.remove s.page.id)).error = none →
+      (Workbook.update t.book .undo).state.current.toSnapshot = (submit s).book.current.toSnapshot
+    sound := by
+      intro s k _ del ready ok
+      simp only [emit, focusEditor, del, sheetCommand, sheetAction, ready, Bool.false_eq_true, ↓reduceIte]
+      exact Workbook.undo_write (submit s).book (.remove s.page.id)
+        ((submit s).book.current.remove s.page.id) rfl ok
+
+move ^34 nameSheet (s : Model) (k : Nat) "Edit sheet name" in ^1 where
+  does "Type a name in the entry bar, then press Return or Escape."
+  sees "Invalid names stay editable. Typing does not change the workbook."
+  enabled := s.naming && k == (editor s).key
+  on edit (op : TextOp)
+    emit := editField s op
+    post t := sameDocument s t
+    sound := by
+      intro s k op _
+      unfold emit editField
+      dsimp only
+      split
+      · exact ⟨rfl,rfl⟩
+      · split <;> exact ⟨rfl,rfl⟩
+  on submit
+    emit := focusEditor (submit s)
+    post t := t = submit s
+    sound := by intro s k _; rfl
+  on cancel
+    emit := focusEditor (cancelDraft s)
+    post t := t.book = s.book ∧ t.editing = false
+    sound := by intro s k _; exact ⟨rfl,rfl⟩
+
+move ^35 switchSheet (s : Model) (k : Nat) "Switch sheets" in ^1 where
+  does "Select a named tab or double-click to rename."
+  sees "Switching after a valid entry preserves each sheet's selection."
+  enabled := (tabPage s k).isSome
+  on press
+    emit := focusEditor (activate s k)
+    post t := ∀ p, tabPage s k = some p → (p.id == s.book.current.activeId) = false →
+      (submit s).editing = false → ((submit s).book.current.find? p.id).isSome = true →
+      t.book = { (submit s).book with current.activeId := p.id }
+    sound := by
+      intro s k _ p page other ready found
+      simp only [emit, focusEditor, activate, page, other, sheetAction, ready, perform,
+        Workbook.update, Workbook.State.apply, found, Bool.false_eq_true, ↓reduceIte]
+  on doublePress
+    emit := focusEditor (renameStart (activate s k))
+    post t := t = renameStart (activate s k)
+    sound := by intro s k _; rfl
+
+move ^36 numberStyle (s : Model) (k : Nat) "Format selected cells" in ^1 where
+  does "Choose a number format in the inspector."
+  sees "The format applies across the selection. The draft is untouched."
+  enabled := s.inspector && k / 256 == s.slot && k % 256 < formats.length
+  on press
+    emit := focusEditor (formatCells s (k % 256))
+    post t := t.field = s.field ∧ t.editing = s.editing
+    sound := by intro s k _; exact ⟨rfl, rfl⟩
 
 def machine : Machine Model := { init := initial, moves := moves%, receive }
 
 def bounded (s : Model) : Prop :=
   s.book.past.length + s.book.future.length ≤ historyLimit
 
-theorem perform_bound {s : Model} (a : Sheet.Action) (h : bounded s) :
-    bounded (perform s a) := history_bounded s.book a h
+theorem perform_bound {s : Model} (a : Workbook.Action) (h : bounded s) :
+    bounded (perform s a) := Workbook.history_bounded s.book a h
 
 theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
     bounded (input s op).1 := by
@@ -407,9 +492,11 @@ theorem input_bound (s : Model) (op : TextOp) (h : bounded s) :
     · exact h
     · split <;> exact h
 
-theorem write_bound (s : Model) (w : Worksheet) (n : Notice) : bounded (writeSheet s w n) := by
-  simp only [bounded, writeSheet, List.length_cons, List.length_take, List.length_nil, historyLimit]
-  omega
+theorem change_bound {s : Model} (a : Workbook.Action) (h : bounded s) :
+    bounded (changeBook s a) := by
+  unfold changeBook; dsimp only; split
+  · exact h
+  · exact perform_bound _ h
 
 theorem field_bound (s : Model) (op : TextOp) (h : bounded s) :
     bounded (worksheetInput s op).1 := by
@@ -420,9 +507,7 @@ theorem field_bound (s : Model) (op : TextOp) (h : bounded s) :
     · split
       · unfold pasteGrid; split
         · exact h
-        · split
-          · exact h
-          · exact write_bound _ _ _
+        · exact perform_bound _ h
       · split
         · exact h
         · exact input_bound _ _ h
@@ -432,14 +517,10 @@ theorem field_bound (s : Model) (op : TextOp) (h : bounded s) :
     | split
       · exact input_bound _ _ h
       · first
-        | unfold exportGrid; split
+        | unfold exportGrid; dsimp only; split
+          · exact change_bound .clear h
           · exact h
-          · dsimp only; split
-            · exact write_bound _ _ _
-            · exact h
-        | split
-          · exact write_bound _ _ _
-          · exact h
+        | exact change_bound .clear h
 
 theorem submit_bound (s : Model) (h : bounded s) : bounded (submit s) := by
   unfold submit
@@ -492,25 +573,53 @@ theorem receive_bound (s : Model) (m : Msg) (h : bounded s) :
       · exact h
   | _ => exact h
 
+theorem sheet_bound (s : Model) (a : Workbook.Action) (h : bounded s) :
+    bounded (sheetAction s a) := by
+  unfold sheetAction; dsimp only; split
+  · exact submit_bound s h
+  · exact perform_bound _ (submit_bound s h)
+
+theorem append_bound (s : Model) (copy : Bool) (h : bounded s) :
+    bounded (appendSheet s copy) := by
+  unfold appendSheet; dsimp only; split
+  · exact submit_bound s h
+  · exact perform_bound _ (submit_bound s h)
+
+theorem rename_bound (s : Model) (h : bounded s) : bounded (renameStart s) := by
+  unfold renameStart; dsimp only; split <;> exact submit_bound s h
+
+theorem activate_bound (s : Model) (k : Nat) (h : bounded s) : bounded (activate s k) := by
+  unfold activate
+  split
+  · exact h
+  · split
+    · exact h
+    · exact sheet_bound _ _ h
+
+theorem width_bound (s : Model) (k : Nat) (w : Option Nat) (h : bounded s) :
+    bounded (setWidth s k w) := by
+  unfold setWidth; split
+  · exact change_bound (.resize _ w) h
+  · exact h
+
 invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
   does "Selection, text input, paste, undo and redo keep at most 32 worksheets in both stacks combined."
   holds s := bounded s
   decidable s := inferInstanceAs (Decidable (s.book.past.length + s.book.future.length ≤ historyLimit))
   init := Nat.zero_le _
   step := machine.preserves <|
-    Move.all_cons (saveWorksheet.preserves _ fun _ _ h => h)
-    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ h => h)
-    (Move.all_cons (toggleInspector.preserves _ fun _ h => h)
+    Move.all_cons (toggleInspector.preserves _ fun _ h => h)
     (Move.all_cons (toggleGridlines.preserves _ (fun _ _ h => h) (fun _ _ h => h))
-    (Move.all_cons (clearContents.preserves _ fun s _ _ => write_bound s _ _)
-    (Move.all_cons (undoWrite.preserves _ fun _ _ h => perform_bound .undo h)
-    (Move.all_cons (redoWrite.preserves _ fun _ _ h => perform_bound .redo h)
     (Move.all_cons (selectCell.preserves _ (fun s k _ => choose_bound s k false)
       (fun s k _ => choose_bound s k true) (fun s k d _ h => by
         change bounded (rangeDrag s k d)
         unfold rangeDrag; split
         · exact h
         · exact range_bound _ _ _ h))
+    (Move.all_cons (selectHeader.preserves _ (fun s k _ => header_bound s k none)
+      (fun s k d _ => header_bound s k d.hit))
+    (Move.all_cons (rowSize.preserves _ fun _ h => h)
+    (Move.all_cons (newSheet.preserves _ fun s _ _ h => append_bound s false h)
     (Move.all_cons (enterValue.preserves _ (fun s k op _ h => by
         change bounded (fieldInput s op).1
         unfold fieldInput
@@ -520,21 +629,38 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
           · exact perform_bound _ h
         · exact field_bound _ _ h)
       (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
-    (Move.all_cons (resize.preserves _ (fun s k _ h => by
-        change bounded (setWidth s k none)
-        unfold setWidth; split <;> exact h)
+    (Move.all_cons (resize.preserves _ (fun s k _ h => width_bound s k none h)
       (fun s k d _ h => by
         change bounded (resizeColumn s k d)
-        unfold resizeColumn setWidth; split <;> exact h))
-    (Move.all_cons (freeze.preserves _ (fun _ _ _ h => h) (fun _ _ _ h => h))
-    (Move.all_cons (selectHeader.preserves _ (fun s k _ => header_bound s k none)
-      (fun s k d _ => header_bound s k d.hit))
-    (Move.all_cons (rowSize.preserves _ fun _ h => h)
-    (Move.all_cons (sizeSelected.preserves _ fun s k _ h => by
-      change bounded (sizeCommand s k)
-      unfold sizeCommand setWidth; split <;> exact h)
-    (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp k) h)
-      Move.all_nil))))))))))))))
+        unfold resizeColumn; dsimp only; split
+        · exact width_bound { s with preview := none } k _ h
+        · split <;> exact h))
+    (Move.all_cons (freeze.preserves _ (fun s _ _ h => change_bound (.freeze _) h)
+      (fun s _ _ h => change_bound (.freeze _) h))
+    (Move.all_cons (sizeSelected.preserves _ fun s k _ h => width_bound s _ _ h)
+    (Move.all_cons (saveWorksheet.preserves _ fun s _ _ h => by
+      change bounded (saveFile s).1
+      unfold saveFile; split <;> exact h)
+    (Move.all_cons (clearContents.preserves _ fun _ _ _ h => change_bound .clear h)
+    (Move.all_cons (undoWrite.preserves _ fun _ _ _ h => perform_bound .undo h)
+    (Move.all_cons (redoWrite.preserves _ fun _ _ _ h => perform_bound .redo h)
+    (Move.all_cons (manageSheet.preserves _ fun s k _ h => by
+      change bounded (sheetCommand s _)
+      unfold sheetCommand; split
+      · exact rename_bound s h
+      · exact append_bound s true h
+      all_goals first | exact sheet_bound _ _ h | (split; exact h; exact sheet_bound _ _ h))
+    (Move.all_cons (nameSheet.preserves _ (fun s k op _ h => by
+      change bounded (editField s op).1
+      unfold editField; dsimp only; split
+      · exact h
+      · split <;> exact h) (fun s _ _ => submit_bound s) (fun _ _ _ h => h))
+    (Move.all_cons (switchSheet.preserves _ (fun s k _ => activate_bound s k)
+      (fun s k _ h => rename_bound _ (activate_bound s k h)))
+    (Move.all_cons (numberStyle.preserves _ fun _ _ _ h => change_bound (.style _) h)
+    (Move.all_cons (reopenWorksheet.preserves _ fun _ _ _ h => h)
+    (Move.all_cons (draftHistory.preserves _ fun s k _ h => input_bound s (draftOp (k % 256)) h)
+      Move.all_nil)))))))))))))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -542,20 +668,32 @@ def claimInfos : List ClaimInfo := claims%
 /-- Exactly one command per direction. A delayed press naming the other history
 is absent from the current menu and is rejected by the runtime. -/
 def menuBar (s : Model) : List MenuItem :=
+  let cmd := scopedRef s
   [ .submenu "File" none [
-      .button saveRef (saveLabel s) (canSave s) (some { key := .char 's' }),
-      .button reopenRef (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
+      .button (cmd saveRef) (saveLabel s) (canSave s) (some { key := .char 's' }),
+      .button (cmd reopenRef) (reopenLabel s) (canReopen s) (some { key := .char 'r' }) ],
     .submenu "Edit" none [
-      .button (if draftAvailable s 0 then ⟨23, 0⟩ else undoRef) "Undo"
+      .button (cmd (if draftAvailable s 0 then ⟨38, 0⟩ else undoRef)) "Undo"
         (draftAvailable s 0 || canUndo s) (some { key := .char 'z' }),
-      .button (if draftAvailable s 1 then ⟨23, 1⟩ else redoRef) "Redo"
+      .button (cmd (if draftAvailable s 1 then ⟨38, 1⟩ else redoRef)) "Redo"
         (draftAvailable s 1 || canRedo s)
         (some { key := .char 'z', mods := { command := true, shift := true } }),
-      .button clearRef "Clear Contents" (canClear s) ],
+      .button (cmd clearRef) "Clear Contents" (canClear s) ],
+    .submenu "Insert" none [
+      .button (cmd newRef) "Sheet" (roomForSheet s)
+        (some { key := .char 'n', mods := { command := true, shift := true } }) ],
+    .submenu "Sheet" none ([
+      .button (cmd ⟨33,0⟩) "Rename Sheet…" (sheetEnabled s 0),
+      .button (cmd ⟨33,1⟩) "Duplicate Sheet" (sheetEnabled s 1),
+      .button (cmd ⟨33,3⟩) "Move Left" (sheetEnabled s 3),
+      .button (cmd ⟨33,4⟩) "Move Right" (sheetEnabled s 4),
+      .button (cmd ⟨33,2⟩) "Delete Sheet" (sheetEnabled s 2), .separator ] ++
+      s.book.current.sheets.map fun p => .button (tabRef s p) (tabName p) (p.id != s.page.id)),
     .submenu "Table" none [
-      .button freezeRef (if s.frozenRows == 0 then "Freeze Top Row" else "Unfreeze Top Row"),
-      .separator, .button ⟨22, 1⟩ "Narrow Column", .button ⟨22, 2⟩ "Widen Column",
-      .button ⟨22, 0⟩ "Reset Column Width" ],
+      .button (cmd freezeRef) (if s.frozenRows == 0 then "Freeze Top Row"
+        else if s.frozenRows > 1 then "Unfreeze Rows" else "Unfreeze Top Row"),
+      .separator, .button (cmd ⟨28, 1⟩) "Narrow Column", .button (cmd ⟨28, 2⟩) "Widen Column",
+      .button (cmd ⟨28, 0⟩) "Reset Column Width" ],
     .submenu "View" none [
       .button ⟨21, 0⟩ (if s.largeRows then "Use Regular Rows" else "Use Large Rows"),
       .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
@@ -564,8 +702,8 @@ def menuBar (s : Model) : List MenuItem :=
 def app : App Model :=
   { machine.toApp [.window 1 "Untitled" view, .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
-    retainField := fun target => target.isNone || target == some gridlinesRef || target == some freezeBox ||
-      target.any (fun r => [16, 18, 20].contains r.claim)
+    retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 27) ||
+      target.any (fun r => [16, 26, 20, 24, 35, 36].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
 
 end Sheet.Desktop

@@ -44,6 +44,8 @@ final class DemoFile: Sendable {
             else { return .failed(.denied, "Private directory replaced") }
 
             if lstat(url.path, &info) == 0 {
+                // Workbook.maxFileBytes. Bound the host read before allocating a reply.
+                guard info.st_size <= 524_288 else { return .failed(.invalid, "Workbook too large") }
                 guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1
                 else { return .failed(.denied, "Not a private file") }
             } else if errno != ENOENT {

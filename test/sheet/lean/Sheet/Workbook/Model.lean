@@ -203,7 +203,7 @@ def invisible (c : Char) : Bool :=
   oldInvisible c || [0x17b4, 0x17b5, 0x1d159].contains c.toNat
 
 def validName (name : String) : Bool :=
-  singleLine name && !name.toList.any bidiControl && !name.toList.all invisible
+  name.utf8ByteSize ≤ maxNameBytes && singleLine name && !name.toList.any bidiControl && !name.toList.all invisible
 
 def Book.checkContents (b : Book) : Except Error Unit := do
   if b.sheets.isEmpty then throw .lastPage

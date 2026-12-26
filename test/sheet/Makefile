@@ -24,7 +24,7 @@ ledger: lean
 audit: lean
 	mkdir -p build
 	rm -f build/audit.json
-	cd lean && lake exe audit --json ../build/audit.json Checks Checks.Codec Checks.Save Sheet Sheet.Codec Worksheet Worksheet.Abi FuzzMain
+	cd lean && lake exe audit --json ../build/audit.json Checks Checks.Codec Checks.Save Checks.Workbook Checks.Live Sheet Sheet.Codec Sheet.Workbook Worksheet Worksheet.Abi FuzzMain
 	python3 check.py audit
 
 kernel:

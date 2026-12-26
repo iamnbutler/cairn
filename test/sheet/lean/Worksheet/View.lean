@@ -14,40 +14,64 @@ def rangeName (sel : Selection) : String :=
   if sel.anchor == sel.focus then address sel.anchor
   else address sel.anchor ++ ":" ++ address sel.focus
 
-/-- Don't let a clipped integer masquerade as a different number. The field and
-the cell's accessibility value retain the exact digits. -/
-def number (n : Int) (limit := 12) : String :=
-  let digits := toString n.natAbs
-  if digits.length > limit then "######"
-  else (if n < 0 then "−" else "") ++ digits
+def Model.value (s : Model) (p : Pos) : Formula.Value :=
+  match s.cache.find? (·.page.id == s.page.id) with
+  | some c => c.values.get p
+  | none => .error .limit
 
-/-- Only occupied cells count. Zero and a blank are different. -/
+def fixedDecimal (q : Rat) (places : Nat) : String :=
+  let scale := 10 ^ places
+  let n := (q.num.natAbs * scale * 2 + q.den) / (q.den * 2)
+  let frac := toString (n % scale)
+  (if q.num < 0 && n != 0 then "−" else "") ++ toString (n / scale) ++
+    (if places == 0 then "" else "." ++ String.ofList (List.replicate (places - frac.length) '0') ++ frac)
+
+def formatted (q : Rat) : Workbook.NumberFormat → String
+  | .general =>
+    if q.den == 1 then toString q.num
+    else match (List.range 13).find? (fun k => 10 ^ k % q.den == 0) with
+      | some n => fixedDecimal q n
+      | none => toString q
+  | .integer => fixedDecimal q 0
+  | .decimal => fixedDecimal q 2
+  | .currency => "$" ++ fixedDecimal q 2
+  | .percent => fixedDecimal (100 * q) 2 ++ "%"
+
+def number (q : Rat) : String :=
+  let str := formatted q .general
+  if str.length > 13 then "######" else str
+
+def display (s : Model) (p : Pos) : String :=
+  let c := s.page.get p
+  match s.value p with
+  | .number q => formatted q c.style.format
+  | .error e => e.display
+  | .blank => if c.source.startsWith "=" then "" else c.source
+
 structure Summary where
   count : Nat := 0
-  sum : Int := 0
-  low : Option Int := none
-  high : Option Int := none
+  sum : Rat := 0
+  low : Option Rat := none
+  high : Option Rat := none
 deriving BEq, Repr
 
-def summary (w : Worksheet) : Summary :=
-  (List.finRange rowCount).foldl (fun acc r =>
-    (List.finRange colCount).foldl (fun a c =>
-      let p := ⟨r, c⟩
-      if !w.selection.contains p then a else
-      match w.get p with
-      | none => a
-      | some n => { count := a.count + 1, sum := a.sum + n,
-                    low := some (min n (a.low.getD n)), high := some (max n (a.high.getD n)) }) acc) {}
+def summary (s : Model) : Summary :=
+  Formula.positions.foldl (fun a p =>
+    if !s.page.selection.contains p || (s.page.get p).source.isEmpty then a else
+    match s.value p with
+    | .number n => { count := a.count + 1, sum := a.sum + n,
+                     low := some (min n (a.low.getD n)), high := some (max n (a.high.getD n)) }
+    | _ => { a with count := a.count + 1 }) {}
 
-def ink : Color := ⟨47, 41, 36, 255⟩
-def muted : Color := ⟨103, 95, 87, 255⟩
-def rule : Color := ⟨222, 219, 214, 255⟩
-def divider : Color := ⟨209, 202, 193, 255⟩
+def ink : Color := ⟨39, 44, 51, 255⟩
+def muted : Color := ⟨88, 97, 108, 255⟩
+def rule : Color := ⟨222, 225, 228, 255⟩
+def divider : Color := ⟨208, 213, 218, 255⟩
 def paper : Color := ⟨255, 255, 255, 255⟩
-def wash : Color := ⟨249, 247, 244, 255⟩
-def band : Color := ⟨242, 239, 235, 255⟩
-def accent : Color := ⟨168, 65, 16, 255⟩
-def apricot : Color := ⟨253, 233, 214, 255⟩
+def wash : Color := ⟨248, 249, 250, 255⟩
+def band : Color := ⟨236, 239, 242, 255⟩
+def accent : Color := ⟨0, 106, 117, 255⟩
+def tint : Color := ⟨214, 240, 240, 255⟩
 def red : Color := ⟨176, 43, 51, 255⟩
 
 def label (text : String) (size weight : Nat) (color : Color) : Node :=
@@ -90,7 +114,7 @@ def guidance (s : Model) : String :=
   else "Save your edits"
 
 def feedback (s : Model) : String × Color :=
-  let range := rangeName s.book.current.selection
+  let range := rangeName s.page.selection
   match s.notice with
   | .ready => ("Selected " ++ range, muted)
   | .updated => ("Updated " ++ range, muted)
@@ -98,20 +122,21 @@ def feedback (s : Model) : String × Color :=
   | .undone => ("Undone · " ++ range, muted)
   | .redone => ("Redone · " ++ range, muted)
   | .staleRange => ("Entry changed. Try again.", red)
-  | .tooLong => ("Entry exceeds 1,024 bytes.", red)
+  | .tooLong => (if s.naming then "Use a single line up to 64 bytes." else "Use one line · 128 label or 1,024 source bytes.", red)
   | .singleLine => ("Paste one line in the editor.", red)
-  | .exportFailed => ("Too large to copy. No cells changed.", red)
-  | .invalidEdit => ("Enter a whole number, such as 125 or -10.", red)
+  | .invalidEdit e => (e.message, red)
   | .rejectedPaste e =>
     let reason := match e with
-      | .invalidInteger => "Use whole numbers."
       | .jagged => "Use equal row lengths."
       | .overflow => "Past column H or row 16."
+      | .invalidQuote => "Quote fields and double inner quotes."
+      | .invalidInteger => "Use whole numbers."
+      | _ => e.message
     ("Nothing pasted. " ++ reason, red)
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
 def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
-  let name := address s.book.current.selection.origin
+  let name := if s.naming then "Name" else address s.page.selection.origin
   let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
   let (message, color) := feedback s
@@ -129,29 +154,41 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
       .box { height := .fixed 18 } none [separator],
       .field { width := .fill, height := .fill, padding := ⟨0, 10, 0, 10⟩ }
         { font := { size := 15, tabular := true }, color := ink }
-        { ref := bar, role := .textField, label := "Value at " ++ name }
+        { ref := bar, role := .textField, label := if s.naming then "Sheet name" else "Value at " ++ name }
         { s.field.view focus with
           preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
-          placeholder := "Enter a whole number",
+          placeholder := if s.naming then "Sheet name" else "Value or formula",
           paintSelection := s.inField && (!s.inCell || ui.focus == some (mirrorBar s)) } ],
     .box { justify := .center } none (if detail.isEmpty then [] else [label detail 12 500 color]) ]
 
 def gridStroke (ui : UI) := if ui.windowFocused then accent else muted
-def gridTint (ui : UI) : Color := if ui.windowFocused then apricot else ⟨232, 228, 223, 255⟩
+def gridTint (ui : UI) : Color := if ui.windowFocused then tint else ⟨232, 234, 237, 255⟩
 
-/-- A signed integer must fit as a whole, even under the stress metrics. -/
-def cellText (n : Int) (width : Nat) (active : Bool) (color : Color) : Node :=
-  let text := number n 1024
+def cellFill : Workbook.Fill → Color
+  | .none => paper
+  | .gray => band
+  | .blue => ⟨218, 234, 255, 255⟩
+  | .green => ⟨221, 244, 225, 255⟩
+  | .yellow => ⟨255, 248, 209, 255⟩
+  | .orange => ⟨255, 231, 209, 255⟩
+  | .red => ⟨255, 222, 223, 255⟩
+  | .purple => ⟨239, 226, 255, 255⟩
+
+def clipped (text : String) (n : Nat) :=
+  if text.length > n then (text.take (n-1)).toString ++ "…" else text
+
+def cellText (text : String) (style : Workbook.Style) (numeric : Bool) (width : Nat) (color : Color) : Node :=
   let font := if width < 88 then 13 else 14
-  let budget := width - (if width < 88 then 8 else 10)
-  let display := if text != "######" && text.length * (font * 9 / 10) ≤ budget then text
+  let budget := width - (if width < 88 then 10 else 14)
+  let str := if !numeric || text.length * (font * 8 / 10) ≤ budget then text
     else if budget ≥ 36 then "###" else "##"
-  label display font (if active then 650 else 400) color
+  .text { font := { size := font, tabular := true, weight := if style.bold then 700 else 400,
+                    italic := style.italic }, color } str
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
 def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
-  let w := s.book.current
+  let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
   if inlineAt s p then
@@ -160,7 +197,7 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
     let exposed := g.viewport.w.toNat + (ui.scrollOf xAxis).toNat - g.left p.col
     let trailing := width - max g.viewport.w.toNat exposed + 6
     .field { width := .fixed width, height := .fill, padding := ⟨0, trailing, 0, 6⟩,
-             background := some paper, border := some ⟨2, if s.notice == .invalidEdit then red else stroke⟩ }
+             background := some paper, border := some ⟨2, if (feedback s).2 == red then red else stroke⟩ }
       { font := { size := 14, tabular := true }, color := ink }
       { ref := editor s, label := address p, selected := true, role := .textField }
       { s.field.view (ui.focus == some (editor s)) with
@@ -168,19 +205,26 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
         placeholder := "", paintSelection := ui.focus != some (mirrorBar s) }
   else
   let ref := cellRef p
-  let value := w.get p
+  let value := display s p
+  let style := (w.get p).style
+  let numeric := match s.value p with | .number _ => true | _ => false
+  let align : Cairn.Align := match style.align with
+    | .auto => if numeric then .finish else .start
+    | .left => .start
+    | .right => .finish
+    | .center => .center
   let sel := w.selection
   let active := p == sel.origin
   let selected := sel.contains p
   let focus := ui.windowFocused && ui.focus == some ref
-  let bg := if active then paper else if selected then gridTint ui else if ui.hover == some ref then wash else paper
+  let bg := if selected && !active then gridTint ui else if ui.hover == some ref && style.fill == .none then wash else cellFill style.fill
   let edge : Insets := if !selected then {} else
     ⟨if p.row == sel.origin.row then 2 else 0,
      if p.col == max sel.anchor.col sel.focus.col then 2 else 0,
      if p.row == max sel.anchor.row sel.focus.row then 2 else 0,
      if p.col == sel.origin.col then 2 else 0⟩
   let shade := if selected then stroke else if s.gridlines then rule else paper
-  let color := if active then stroke else ink
+  let color := match s.value p with | .error _ => red | _ => ink
   -- Keep interior rules inside the outline, without cutting through its corners.
   let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
   let face := if selected && s.gridlines then
@@ -193,12 +237,10 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
                             padding := if selected then edge else ⟨0, 1, 1, 0⟩ } none [face]
   .box { axis := .stack, width := .fixed width, height := .fill, clip := true }
     (some { ref, label := address p, selected, drag := true,
-            value := (value.map toString).getD "" })
-    [fill, .box { width := .fill, height := .fill, align := .finish, justify := .center,
-                  padding := ⟨0, if width < 88 then 6 else 8, 0, 0⟩, border := if focus then some ⟨2, ink⟩ else none }
-      none (match value with
-      | some n => [cellText n width active color]
-      | none => [])]
+            value })
+    [fill, .box { width := .fill, height := .fill, align, justify := .center, clip := true,
+                  padding := if width < 88 then ⟨0,5,0,5⟩ else ⟨0,7,0,7⟩, border := if focus then some ⟨2, ink⟩ else none }
+      none (if value.isEmpty then [] else [cellText value style numeric width color])]
 
 def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
   let ref := headerRef k
@@ -213,13 +255,13 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
   let ref := grip c
   let hot := ui.hover == some ref || ui.pressed == some ref
   let side := fun (w : Nat) (bg : Color) => Node.box
-    { width := .fixed w, height := .fill, background := some (if hot then apricot else bg) } none []
+    { width := .fixed w, height := .fill, background := some (if hot then tint else bg) } none []
   -- The hit area continues five points past H. Its underline ends at H.
   .box { width := .fixed 10, height := .fill }
     (some { ref, drag := true, label := "Resize column " ++ letter c }) [
       .box { axis := .row, width := .fill, height := .fill } none [
         side (if hot then 3 else 4) left,
-        .box { width := .fill, height := .fill, background := some (if hot then accent else ⟨176, 168, 158, 255⟩) } none [],
+        .box { width := .fill, height := .fill, background := some (if hot then accent else ⟨190, 196, 201, 255⟩) } none [],
         side (if hot then 4 else 5) right ],
       .box { width := .fixed (if c.val + 1 == colCount then 5 else 10), height := .fixed 1,
              background := some divider } none [] ]
@@ -227,7 +269,7 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
 def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
-  let sel := s.book.current.selection
+  let sel := s.page.selection
   let cols := List.finRange colCount
   let selected := fun c => sel.contains ⟨sel.origin.row, c⟩
   let bg := fun c => if selected c then gridTint ui else wash
@@ -257,9 +299,9 @@ def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
 /-- At 13 pt, allow eleven points per character and a gap. Stack the two
 labels for long values so the entire signed number has room. -/
 def stat (available : Nat) (name value : String) : Node :=
-  let key := label name 13 400 muted
-  let digits := label value 13 550 ink
-  if (name.length + value.length) * 11 + 6 ≤ available then
+  let key := label name 12 400 muted
+  let digits := label value 12 550 ink
+  if (name.length + value.length) * 10 + 6 ≤ available then
     .box { axis := .row, width := .fill, align := .center, justify := .stretch } none [key, digits]
   else
     .box { width := .fill, gap := 2 } none [
@@ -276,8 +318,20 @@ def displayToggle (ui : UI) (ref : ControlRef) (name : String) (on : Bool) : Nod
         none (if on then [label "✓" 12 750 paper] else []),
       label name 13 500 ink ]
 
+def formatControl (s : Model) (ui : UI) (k : Nat) (name : String) (fmt : Workbook.NumberFormat) : Node :=
+  let ref := scopedRef s ⟨36, k⟩
+  let on := Formula.positions.all fun p =>
+    !s.page.selection.contains p || (s.page.get p).style.format == fmt
+  .box { width := .fill, height := .fixed 26, axis := .row, align := .center, radius := 5,
+         padding := ⟨0,8,0,8⟩, background := if on then some (gridTint ui)
+           else if ui.hover == some ref then some band else none,
+         border := if ui.focus == some ref then some ⟨1, accent⟩ else none }
+    (some { ref, role := .checkbox, label := name, checked := some on }) [
+      label name 13 (if on then 600 else 400) (if on then gridStroke ui else ink),
+      .box { width := .fill } none [], label (if on then "✓" else "") 13 650 (gridStroke ui) ]
+
 def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
-  let w := s.book.current
+  let w := s.page
   let sel := w.selection
   let p := sel.origin
   let available := width - 32
@@ -285,23 +339,28 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   let title := "Selection"
   let addressSize := if (title.length + (rangeName sel).length) * 11 ≤ available then 13 else 12
   let stats := if sel.anchor == sel.focus then
-    [item (if s.editing then "Original" else "Value") ((w.get p).map (fun n => number n) |>.getD "Empty")]
+    [item (if s.editing then "Original" else "Value") (if (w.get p).source.isEmpty then "Empty"
+      else if (display s p).isEmpty then "Blank" else clipped (display s p) 12)]
   else
-    [item "Count" (toString a.count), item "Sum" (number a.sum),
+    [item "Count" (toString a.count), item "Sum" (number a.sum)] ++
+    (if ui.size.h < 640 && ([some a.sum, a.low, a.high].any (·.any fun v => (number v).length > 9)) then [] else [
      item "Minimum" ((a.low.map (fun n => number n)).getD "—"),
-     item "Maximum" ((a.high.map (fun n => number n)).getD "—")]
+     item "Maximum" ((a.high.map (fun n => number n)).getD "—")])
   .box { width := .fixed width, height := .fill, background := some wash,
-         padding := ⟨0, 16, 18, 16⟩, gap := 16, clip := true } none [
+         padding := ⟨0, 16, 10, 16⟩, gap := 7, clip := true } none [
     .box { width := .fill, height := .fixed 49 } none [
       .box { height := .fill, justify := .center } none [label "Inspector" 15 650 ink], line ],
-    .box { width := .fill, gap := 10 } none (
+    .box { width := .fill, gap := 4 } none (
       .box { width := .fill, axis := .row, justify := .stretch, align := .center } none
         (label title 13 650 ink :: if sel.anchor == sel.focus then []
           else [label (rangeName sel) addressSize 600 (if ui.windowFocused then accent else muted)])
       :: stats),
+    line, .box { width := .fill, gap := 1 } none (label "Number Format" 13 650 ink ::
+      formats.zipIdx.map fun ((name, fmt), i) => formatControl s ui i name fmt),
     line, .box { width := .fill, gap := 4 } none [
       label "Display" 13 650 ink,
-      displayToggle ui freezeBox "Freeze row 1" (s.frozenRows > 0),
+      displayToggle ui (scopedRef s freezeBox)
+        (if s.frozenRows > 1 then s!"Freeze rows 1–{s.frozenRows}" else "Freeze row 1") (s.frozenRows > 0),
       displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
     .box { height := .fill } none [], line,
     .box { width := .fill, gap := 7 } none [
@@ -311,27 +370,59 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
 def status (s : Model) (a : Summary) : Node :=
   let (state, color) := fileStatus s
   let (message, kind) := feedback s
-  let selection := if kind == red then "Selected " ++ rangeName s.book.current.selection else message
+  let selection := if kind == red then "Selected " ++ rangeName s.page.selection else message
   let warning := if color != red then [] else
     [label (if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes" else "Save blocked") 12 500 muted]
   .box { width := .fill, height := .fixed 36, axis := .row, align := .center, padding := ⟨0, 16, 0, 14⟩,
          background := some wash, gap := 10 } none <|
     [label state 12 550 color] ++ warning ++
     [label selection 12 450 muted, .box { width := .fill } none []] ++
-    (if !s.inspector && s.book.current.selection.anchor != s.book.current.selection.focus then
+    (if !s.inspector && s.page.selection.anchor != s.page.selection.focus then
       [label ("Count  " ++ toString a.count) 12 500 muted,
        label ("Sum  " ++ number a.sum) 12 600 ink] else [])
+
+def tabTitle (name : String) (width : Nat) : String :=
+  let budget := (width - 15) / 8
+  let suffix := (name.drop 6).toString
+  if name.length > budget && name.startsWith "Sheet " && !suffix.isEmpty && suffix.toSlice.all Char.isDigit
+    then clipped suffix budget
+    else clipped name budget
+
+def tabName (page : Workbook.Page) :=
+  if Workbook.validName page.name then page.name else "Sheet " ++ toString page.id
+
+def tabs (s : Model) (ui : UI) : Node :=
+  let pages := s.book.current.sheets
+  let width := min 150 ((ui.size.w.toNat - 56) / pages.length)
+  let add := scopedRef s newRef
+  let enabled := roomForSheet s
+  let plus := Node.box { width := .fixed 30, height := .fixed 26, radius := 6, align := .center,
+                         justify := .center, background := if enabled && ui.hover == some add then some band else none }
+    (if enabled then some { ref := add, label := "New Sheet" } else none)
+    (if enabled then [label "+" 18 450 muted] else [])
+  .box { axis := .row, width := .fill, height := .fixed 35, align := .center, gap := 3,
+         padding := ⟨0,8,0,8⟩, background := some paper } none (plus :: pages.map fun page =>
+    let ref := tabRef s page
+    let active := page.id == s.page.id
+    let name := tabName page
+    let title := tabTitle name width
+    Node.box { width := .fixed (min (width-3) (max 90 (title.length * 10 + 22))), height := .fixed 25,
+                 align := .center, justify := .center, clip := true, radius := 7,
+                 background := if active then some (gridStroke ui) else if ui.hover == some ref then some band else none }
+      (some { ref, label := name, checked := some active })
+      [label title 13 (if active then 600 else 450) (if active then paper else muted)])
 
 def view (s : Model) (ui : UI) : Node :=
   let g := geometry s ui.size
   let side := g.side
   let margin := g.margin
-  let a := summary s.book.current
+  let a := summary s
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
     entry s ui margin,
-    .box { width := .fill, height := .fill, padding := ⟨4, margin, margin, margin⟩ } none
+    .box { width := .fill, height := .fill, padding := ⟨4, margin, min 12 margin, margin⟩ } none
       [grid g s ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
+    tabs s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none
       (if s.inspector then [sheet, separator, inspector s ui side a] else [sheet]),
     line, status s a ]
