@@ -633,7 +633,7 @@ final class FakeRegistry: @unchecked Sendable {
 
     /// The bug itself, on localhost: a bare repository served over dumb HTTP, a partial-clone
     /// checkout of its first commit (as Lake fetches it), and a manifest that names the second.
-    /// Plain `git fetch` there forks without end (#196); the prefetch fetches it in about a second.
+    /// Plain `git fetch` there forks without end (#196). The prefetch must fetch the revision once.
     @Test(.timeLimit(.minutes(1))) func prefetchFetchesAStaleCheckoutOverDumbHTTP() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "cairn-lazy-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -655,14 +655,32 @@ final class FakeRegistry: @unchecked Sendable {
         _ = try git("push", "-q", bare.path, "HEAD:main", in: src)
         _ = try git("update-server-info", in: bare)
 
+        // Dumb HTTP reads refs and loose objects separately. Let Git reuse a loopback
+        // connection within each fetch, even when opening a new connection is slow.
+        let serve = """
+            import sys
+            from functools import partial
+            from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+            class Handler(SimpleHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+            handler = partial(Handler, directory=sys.argv[1])
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as httpd:
+                print("port", httpd.server_port)
+                httpd.serve_forever()
+            """
         let server = Process()
         server.executableURL = URL(filePath: "/usr/bin/env")
-        server.arguments = ["python3", "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "-d", dir.appending(path: "srv").path]
+        server.arguments = ["python3", "-u", "-c", serve, dir.appending(path: "srv").path]
         let out = Pipe()
         server.standardOutput = out
         server.standardError = FileHandle.nullDevice
         try server.run()
-        defer { server.terminate(); server.waitUntilExit() }
+        defer {
+            if server.isRunning { server.terminate() }
+            server.waitUntilExit()
+        }
         var banner = ""
         while !banner.contains("\n") {
             let chunk = out.fileHandleForReading.availableData
