@@ -778,6 +778,55 @@ enum ToolbarCheck {
             try require(try shown("Clear a destination and leave it outside the selection.") &&
                         node(16, 1).value == "1" && node(16, 128).value == "8" &&
                         frame.ax.filter { $0.control?.claim == 16 && $0.selected }.count == 128, "full refusal")
+            // An unchanged invalid source can be inspected without making
+            // navigation an implicit edit. A divergent draft needs confirmation.
+            for saved in ["=SUM(", "=A17"] {
+                try click(16, 3)
+                try paste(saved)
+                try tap(node(25, frame.textInput!.control.key))
+                try draft(saved)
+                try tap(node(16, 9))
+                try require(try node(16, 9).selected, "unchanged error held selection")
+            }
+            let firstSheet = try node(16, 3).value
+            try once { try press(24) }
+            try click(16, 3)
+            try input("=SUM(")
+            try once { try key("N") }
+            try draft("=SUM(")
+            try once { try press(24) }
+            try draft("=SUM(")
+            guard let plus = frame.ax.first(where: { $0.control?.claim == 24 }),
+                  let tab = frame.ax.first(where: { $0.control?.claim == 35 && $0.label == "Sheet 1" })
+            else { throw SaveCheck.Failure("no navigation controls") }
+            try tap(plus)
+            try draft("=SUM(")
+            try tap(tab)
+            try draft("=SUM(")
+            try once { try menu("^33#1") }
+            try draft("=SUM(")
+            try tap(finishButton("Apply formula"))
+            try require(try node(16, 3).value == "#PARSE!", "explicit Apply of an error")
+            try tap(tab)
+            try require(try node(16, 3).value == firstSheet && firstSheet == "#REF!", "wrong sheet after Apply")
+            try click(16, 3)
+            let large = "=" + String(repeating: "1", count: 1019) + "+"
+            try input(large)
+            try tap(node(16, 1))
+            try draft(large + "A1")
+            let prev = frame.textInput
+            let b2 = try center(node(16, 10))
+            mouse(.leftMouseDown, try center(node(16, 1)))
+            mouse(.leftMouseDragged, b2)
+            mouse(.leftMouseUp, b2)
+            try settle()
+            try require(frame.textInput == prev && shown("Use one line · 128 label or 1,024 source bytes."),
+                        "overlong repick moved caret")
+            try tap(node(16, 9))
+            try draft(large + "A2")
+            try esc()
+            try require(try node(16, 3).value == firstSheet, "repick committed before confirmation")
+            print("formula · unchanged errors, malformed sheet navigation, explicit Apply and retry of refused pick")
             try require(!window.isVisible && !window.isKeyWindow, "formula replay showed window")
             return
         }

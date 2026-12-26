@@ -66,9 +66,13 @@ make -C test/sheet check
   inserts a reference through **^25**. Pick again to replace that reference,
   even with a reverse drag. Editing, moving the caret or changing focus ends
   this replacement. Ordinary grid selection uses **^16**. A grid or heading
-  click leaves malformed formulas editable. Return intentionally saves errors
-  when no completion is open. While choosing a name the highlighted function
-  is the primary action. The bar previews valid expressions on a temporary copy of the page and
+  click or sheet command leaves a malformed draft editable. Use Return or
+  Apply to save an error intentionally when no completion is open. You can
+  navigate away from a saved error without writing. To pick a reference at
+  an unchanged empty operand, open the picker explicitly. If a replacement
+  would exceed the byte limit, the previous pick stays available for retry.
+  While choosing a name the highlighted function is the primary action.
+  The bar previews valid expressions on a temporary copy of the page and
   shows syntax errors at the parser’s original scalar offsets. Applying a
   formula with an error keeps its source editable. If the complete formatted
   number cannot fit, the preview reads **Result too wide**. The Apply formula

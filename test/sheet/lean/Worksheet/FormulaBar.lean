@@ -132,8 +132,8 @@ def projection (s : Model) (context : Option BarContext) : Option Formula.Value 
 
 /-- Keep one serial only while the actual source, selection and control
 agree. No serial is reused after Undo, a mark, focus transfer or a read. -/
-def syncBar (s : Model) (focus : Option ControlRef) (openPicker discover dismiss : Bool) : Model :=
-  let reveal := toolsVisible s || openPicker || (discover && s.field.anchor == s.field.caret &&
+def syncBar (s : Model) (focus : Option ControlRef) (openPicker discover dismiss acceptedPick : Bool) : Model :=
+  let reveal := toolsVisible s || acceptedPick || openPicker || (discover && s.field.anchor == s.field.caret &&
     (candidates s).any (fun x => x.start < s.field.caret))
   let context := focus.bind fun ref =>
     if barActive s && reveal &&
@@ -166,7 +166,10 @@ operand or over an explicitly selected argument. -/
 def picking (s : Model) :=
   let f := s.field
   let after := (f.text.drop f.hi).dropWhile Char.isWhitespace
+  -- Opening unchanged text at an empty operand is navigation. A real
+  -- selection, an explicit picker or an existing pick expresses intent.
   (pickedStart? s).isSome || barActive s && f.marked.isNone && isFormula s &&
+    (s.editing || s.offerNames || f.lo != f.hi) &&
     !(s.reuse.isSome && f.text == ['=']) &&
     (f.lo != f.hi || after.isEmpty || after.head?.any (fun c => "),+-*/".toList.contains c)) &&
     (candidates s).any fun item => item.start == f.lo && item.stop == f.hi

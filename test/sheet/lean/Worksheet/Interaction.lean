@@ -194,15 +194,17 @@ def formulaActions (s : Window) (pointer : Bool) (a : Cairn.Action) : List Cairn
     let target := match a with
       | .press r | .doublePress r | .drag r _ => r.claim
       | _ => 0
-    if barActive m && m.field.marked.isSome && [16,20,24,33,35].contains target then []
-    else if m.reuse.isSome && [16,20,24,33,35].contains target then
+    let grid := [16,20].contains target
+    let sheet := [24,33,35].contains target
+    if barActive m && m.field.marked.isSome && (grid || sheet) then []
+    else if m.reuse.isSome && (grid || sheet) then
       let released := match a with
         | .drag _ d => d.released
         | _ => true
       if released && liveBar m then [.press (barRef m 41 0)] else []
     -- Return deliberately stores even invalid authored text. An implicit
     -- navigation gesture cannot turn a partial draft into a workbook error.
-    else if pointer && [16,20].contains target && m.inField && (diagnostic m).isSome then []
+    else if (sheet || (grid && pointer)) && m.editing && (diagnostic m).isSome then []
     else [a]
 
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
@@ -236,7 +238,8 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   let replacement := match e with
     | .setMarked _ _ _ (some _) | .insertText _ (some _) => true
     | _ => picked.any (·.2)
-  let t := if replacement && c.app.notice == .tooLong then { s.app with notice := .tooLong } else c.app
+  let rollback := replacement && c.app.notice == .tooLong
+  let t := if rollback then { s.app with notice := .tooLong } else c.app
   let switched := t.slot != s.app.slot
   let r := if switched then cancelPress r else r
   let t := if r.ui.pressed.any (·.claim == 43) then t else { t with basis := (0, none), preview := none }
@@ -269,8 +272,10 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | .key k _ => [Key.home, .finish, .left, .right].contains k
     | _ => false
   let t := syncBar t (applyFocus effects ui).focus picker discover (dismiss || completion)
+    (picked.any (·.2) && !rollback)
   let pointing := match picked with
-    | some (sel, true) => if liveBar t && t.notice == .ready then some sel else none
+    | some (sel, true) =>
+      if rollback then s.app.pointing else if liveBar t && t.notice == .ready then some sel else none
     | _ =>
       if !liveBar t || t.barSerial != s.app.barSerial || s.ui.windowFocused != ui.windowFocused ||
           acts.any (fun a => match a with | .edit _ .copy => false | .edit .. | .blur .. => true | _ => false)

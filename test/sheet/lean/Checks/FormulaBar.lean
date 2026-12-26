@@ -172,4 +172,47 @@ def blocked (w : Screen) :=
   (app.update afterDraftUndo.app (.press (barRef started.app 41 0))) == (afterDraftUndo.app, [])
 #guard shows (insertFunction full) "Clear a destination and leave it outside the selection."
 
+-- An error which has already been saved does not trap the selection.
+def savedAtC (text : String) := send (click launch ⟨16,3⟩) #[.paste text]
+#guard ["=SUM(", "=A17"].all fun text =>
+  let saved := savedAtC text
+  [bar saved, againAt saved 3].all fun openCell =>
+    [click openCell ⟨16,9⟩, click openCell (headerRef 1)].all fun left =>
+      !left.app.inField && left.app.doc == saved.app.doc && left.app.book.past == saved.app.book.past &&
+        left.app.page.selection != saved.app.page.selection && left.app.page.cells == saved.app.page.cells
+#guard source (click (insertFunction (bar (savedAtC "=SUM("))) ⟨16,1⟩) == "=SUM(A1"
+def originalCall := send (bar (savedAtC "=SUM(A1)")) #[.key .home {}]
+def selectArg := send originalCall ((Array.replicate 5 (.key .right {})) ++
+  Array.replicate 2 (.key .right {shift := true}))
+#guard [click selectArg ⟨16,1⟩, click (click selectArg ⟨16,9⟩) ⟨16,1⟩].all fun back =>
+  source back == "=SUM(A1)" && !back.app.editing &&
+    source (click back ⟨16,17⟩) == "=SUM(A3)" && back.app.book == originalCall.app.book
+
+def badSheet := send launch #[shortcut 'n' true, .insertText "=SUM("]
+def switchByDouble (s : Screen) (n : Nat) :=
+  let p := (Grid.rect s ⟨35,n⟩).center
+  send s #[.pointerDown p .primary 2 {}, .pointerUp p .primary {}]
+def sheetRoutes (s : Screen) :=
+  [send s #[shortcut 'n' true], command s newRef, click s (scopedRef s.app newRef),
+   click s ⟨35,0⟩, command s ⟨35,0⟩, switchByDouble s 0, switchByDouble s 1] ++
+  [0,1,2,3].map fun k => command s ⟨33,k⟩
+#guard [badSheet, send badSheet #[.setMarked "一" 1 0 none]].all fun before =>
+  before.app.slot == 1 && (sheetRoutes before).all fun after =>
+    after.app.book == before.app.book && after.app.doc == before.app.doc &&
+    after.app.field == before.app.field && after.app.inField && !after.app.naming
+#guard (command (send launch #[.insertText "=1/0"]) newRef).app.slot == 1 &&
+  (click (send launch #[.insertText "=1/0"]) ⟨16,9⟩).app.value ⟨0,0⟩ == .error .divZero &&
+  (click badSheet (barRef badSheet.app 41 1)).app.value ⟨0,0⟩ == .error .parse
+#guard (command proposal newRef).app.book == row.app.book
+
+def nearlyFull := "=" ++ String.ofList (List.replicate 1019 '1') ++ "+"
+def lastPick := pickA nearlyFull
+def refusedPick :=
+  let p := (Grid.rect lastPick ⟨16,1⟩).center
+  let q := (Grid.rect lastPick ⟨16,10⟩).center
+  send lastPick #[.pointerDown p .primary 1 {}, .pointerMove q, .pointerUp q .primary {}]
+#guard refusedPick.app.notice == .tooLong && lastPick.app.field == refusedPick.app.field &&
+  lastPick.app.pointing == refusedPick.app.pointing && lastPick.app.book == refusedPick.app.book &&
+  source (click refusedPick ⟨16,9⟩) == nearlyFull ++ "A2"
+
 end Sheet.Desktop.Tests.FormulaBar
