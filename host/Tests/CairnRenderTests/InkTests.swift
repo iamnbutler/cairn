@@ -42,6 +42,53 @@ func overhang(_ f: Font, _ s: String, scale: Float) throws -> (left: Double, rig
 }
 
 @Suite struct InkTests {
+    @Test func exactScalarCache() {
+        for (a, b) in [("é", "e\u{301}"), ("각", "각"), ("😀+é", "😀+e\u{301}")] {
+            for order in [[a,b], [b,a]] {
+                let cache = TextSystem()
+                for word in order {
+                    let text = "=" + word + "+12"
+                    let line = cache.shape(Font(), text)
+                    #expect(line.offsets.count == text.unicodeScalars.count + 1)
+                    #expect(line.offsets == TextSystem().shape(Font(), text).offsets)
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [Float(1), 2]) func scalarColors(_ scale: Float) throws {
+        let s = "😀e\u{301} + AV"
+        let font = Font(size: 24)
+        let draw = text(4, 32, s, font: font, color: rgb(0))
+        let blue = Draw.textColor(start: 6, stop: 8, color: rgb(0x0000ff))
+        let red = Draw.textColor(start: 7, stop: 8, color: rgb(0x800000))
+        func renderLine(_ draws: [Draw]) throws -> Image {
+            try render(frame(200, 44, draws), scale: scale)
+        }
+        let plain = try renderLine([draw])
+        let tinted = try renderLine([blue, red, draw])
+        let x = TextSystem.shared.shape(font, s).offsets
+        let start = Int((4 + x[6]) * Int32(scale))
+        let split = Int((4 + x[7]) * Int32(scale))
+        var blueInk = 0, redInk = 0, drift = 0
+        for y in 0..<plain.height {
+            for i in 0..<plain.width {
+                let p = plain.pixel(i, y), q = tinted.pixel(i, y)
+                if i < start - 2 && p != q || p.g != q.g { drift += 1 }
+                if i >= start && i < split && q.b > q.r { blueInk += 1 }
+                if i > split && q.r > q.b { redInk += 1 }
+            }
+        }
+        #expect(blueInk > 8 && redInk > 8 && drift == 0)
+        for prefix: [Draw] in [[blue, text(0,0,"")], [blue, .pushClip(R(0,0,1,1)), .popClip],
+            [.pushClip(R(0,0,0,0)), blue, draw, .popClip],
+            [.textColor(start: 0, stop: .max, color: rgb(0xff0000))], [blue, .popClip]] {
+            let next = try renderLine(prefix + [draw, red])
+            #expect(next.bgra == plain.bgra)
+        }
+        #expect(try renderLine([draw]).bgra == plain.bgra)
+    }
+
     static let rtl: Set<String> = ["abאבc", "عربي"]
 
     /// Upright left-to-right text (Latin, accents, CJK, Hangul, emoji, at 11–40 pt, both

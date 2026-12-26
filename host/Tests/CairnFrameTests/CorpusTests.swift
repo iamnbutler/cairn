@@ -88,15 +88,32 @@ enum Corpus {
 
     /// A frame with one text draw whose string bytes are `text`.
     static func textFrame(_ text: [UInt8]) -> [UInt8] {
+        drawFrame(nil, text: text)
+    }
+
+    static func drawFrame(_ record: [UInt8]?, text: [UInt8] = []) -> [UInt8] {
         func u32(_ n: Int) -> [UInt8] { (0..<4).map { UInt8((n >> (8 * $0)) & 0xFF) } }
-        let draw: [UInt8] = [1, 0, 0, 0] + u32(0) + u32(0) + u32(0) + u32(12) + u32(400) + u32(0)
+        let plain: [UInt8] = [1, 0, 0, 0] + u32(0) + u32(0) + u32(0) + u32(12) + u32(400) + u32(0)
             + [0, 0, 0, 255] + u32(text.count) + text
+        let draw = record ?? plain
         let canvas: [UInt8] = u32(10) + u32(10) + u32(1) + u32(draw.count) + draw + u32(0) + u32(0)
             + [0, 0, 0, 0] + [0, 0, 0, 0]
         let status: [UInt8] = u32(0) + u32(0) + u32(0) + u32(0) + u32(0) + u32(0) + u32(0)
         let surface: [UInt8] = [0, 1, 0, 0] + u32(0) + u32(0) + u32(0) + u32(0) + u32(0) + canvas + status
         return Array("CAFR".utf8) + [13, 0, 0, 0] + u32(1) + u32(surface.count) + surface
             + u32(0) + u32(0) + u32(0) + u32(0) + [UInt8](repeating: 0, count: 12)
+    }
+
+    @Test func strictTextColors() throws {
+        let record: [UInt8] = [7,0,0,0, 1,0,0,0, 4,0,0,0, 10,20,30,255]
+        let frame = try Frame(bytes: Self.drawFrame(record))
+        #expect(frame.draws == [.textColor(start: 1, stop: 4, color: Color(r: 10, g: 20, b: 30, a: 255))])
+        for end in record.indices {
+            #expect(throws: FrameDecodeError.self) { try Frame(bytes: Self.drawFrame(Array(record.prefix(end)))) }
+        }
+        #expect(throws: FrameDecodeError.badCode(8, at: 56)) {
+            try Frame(bytes: Self.drawFrame([8] + record.dropFirst()))
+        }
     }
 
     @Test func rejectsInvalidUTF8() throws {

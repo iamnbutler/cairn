@@ -86,6 +86,8 @@ public struct Paint: Hashable, Sendable {
 public enum Draw: Equatable, Sendable {
     case rect(Rect, fill: Color?, radius: UInt32, border: Border?)
     case text(origin: Point, font: Font, color: Color, string: String)  // origin: baseline left
+    /// Half-open scalar override for the immediately following text draw.
+    case textColor(start: UInt32, stop: UInt32, color: Color)
     case pushClip(Rect)
     case popClip
     case paint(Rect, Paint)

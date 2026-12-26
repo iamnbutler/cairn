@@ -231,7 +231,23 @@ image     [6, 0, 0, 0]                                                36 + strin
           4  rect: the node's box (the host paints nothing outside it)
           20 rect: dest, where the whole picture goes (may overhang the box)
           36 string: the source, as `loadImage` named it
+
+textColor [7, 0, 0, 0]                                                16
+          4  u32 start scalar
+          8  u32 stop scalar (exclusive)
+          12 color
 ```
+
+A consecutive sequence of `textColor` draws applies only to an immediately
+following `text` on this canvas. Any other draw, skipped or empty text, or end
+of canvas discards the sequence. A range must satisfy
+`start < stop ≤ scalar count` or it is ignored. Later overrides win on overlap.
+Adjacent spans are independent. The host shapes the entire line once and
+uses the color at each glyph’s source index. Color glyphs keep their own ink.
+Fields omit these records for placeholders and secure input.
+
+Tag 7 is opt-in for matching readers. Older readers **reject** a colored
+frame. Uncolored v13 and v14 frames, session headers and events are unchanged.
 
 `width` is `0` standard, `1` condensed, `2` expanded, `3` compressed (the system font's width
 axis); `tabular` (bool) asks for monospaced digits. Text metrics measure with all three, so a

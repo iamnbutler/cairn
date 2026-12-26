@@ -91,6 +91,7 @@ def jdraw : Draw → String
     jobj [("text", jstr s), ("at", jpoint o),
           ("font", jarr [jnat f.family, jnat f.size, jnat f.weight, jbool f.italic,
                          jnat f.width.code, jint f.tracking, jbool f.tabular]), ("color", jcolor c)]
+  | .textColor a b c => jobj [("textColor", jarr [jnat a, jnat b]), ("color", jcolor c)]
   | .pushClip r => jobj [("push", jrect r)]
   | .popClip => jobj [("pop", "true")]
   | .shape r fill radius border corner shadow =>
@@ -825,6 +826,7 @@ def colourAt (m : TextMetrics) (draws : List Draw) (clear : Color) (p : Point) :
     match d with
     | .pushClip r => clips := r :: clips
     | .popClip => clips := clips.drop 1
+    | .textColor .. => pure ()
     | .rect r fill rad border =>
       unless clips.all (has · p) && has r p do continue
       unless deep r p 1 do return none

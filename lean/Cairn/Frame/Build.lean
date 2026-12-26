@@ -133,7 +133,8 @@ def fieldDraws (focus : Option ControlRef) (ts : TextStyle) (c : Control) (v : F
   (if v.paintSelection then sel else []).map (fun s => .rect s (some (if focus == some c.ref then selectionColor else inactiveSelectionColor)) 0 none) ++
     (if v.text.isEmpty then
       (if v.placeholder.isEmpty then [] else [.text origin ts.font (halfAlpha ts.color) v.placeholder])
-    else [.text origin ts.font ts.color v.text]) ++
+    else (if v.secure then [] else v.colors.map fun span =>
+      Draw.textColor span.start span.stop span.color) ++ [.text origin ts.font ts.color v.text]) ++
     (if v.paintSelection && focus == some c.ref && v.anchor == v.caret then [.rect caret (some ts.color) 0 none] else [])
 
 mutual
@@ -368,6 +369,7 @@ def clipDepth : Nat → List Draw → Option Nat
   | d + 1, .popClip :: ds => clipDepth d ds
   | d, .rect .. :: ds => clipDepth d ds
   | d, .text .. :: ds => clipDepth d ds
+  | d, .textColor .. :: ds => clipDepth d ds
   | d, .shape .. :: ds => clipDepth d ds
   | d, .paint .. :: ds => clipDepth d ds
   | d, .image .. :: ds => clipDepth d ds
@@ -388,6 +390,7 @@ theorem clipDepth_noClip {ds : List Draw} (h : NoClip ds) (d : Nat) (rest : List
     cases x with
     | rect r f rad b => simpa [clipDepth] using ih
     | text o f c s => simpa [clipDepth] using ih
+    | textColor a b c => simpa only [List.cons_append, clipDepth] using ih
     | shape r f rad b c sh => simpa [clipDepth] using ih
     | paint r p => simpa [clipDepth] using ih
     | image r d src => simpa [clipDepth] using ih
@@ -423,8 +426,10 @@ theorem noClip_fieldDraws (focus : Option ControlRef) (ts : TextStyle) (c : Cont
   · split at hd
     · split at hd <;> simp_all only [String.isEmpty_iff, List.not_mem_nil, List.mem_cons, or_false,
         ne_eq, reduceCtorEq, not_false_eq_true, and_self]
-    · simp_all only [String.isEmpty_iff, List.mem_cons, List.not_mem_nil, or_false, ne_eq,
-        reduceCtorEq, not_false_eq_true, and_self]
+    · split at hd <;> simp only [List.mem_append, List.mem_map, List.mem_cons,
+        List.not_mem_nil, false_or, or_false] at hd
+      · subst d; exact ⟨nofun, nofun⟩
+      · rcases hd with ⟨_, _, rfl⟩ | rfl <;> exact ⟨nofun, nofun⟩
   · split at hd <;> simp_all only [Bool.and_eq_true, beq_iff_eq, List.mem_cons, List.not_mem_nil,
       or_false, ne_eq, reduceCtorEq, not_false_eq_true, and_self, not_and]
 

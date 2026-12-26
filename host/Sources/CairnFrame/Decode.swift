@@ -179,6 +179,11 @@ extension Frame {
             let rect = r.rect(4), dest = r.rect(20)
             r.i += 36
             return .image(rect, dest: dest, source: try r.string())
+        case 7:
+            try r.need(16)
+            let span = Draw.textColor(start: r.u32(4), stop: r.u32(8), color: r.color(12))
+            r.i += 16
+            return span
         default:
             throw FrameDecodeError.badCode(tag, at: r.i)
         }

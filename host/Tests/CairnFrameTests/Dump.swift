@@ -27,6 +27,7 @@ enum Dump {
             return "text \(o.x) \(o.y) font=\(f.family),\(f.size),\(f.weight),\(bit(f.italic)),"
                 + "\(f.width.rawValue),\(f.tracking),\(bit(f.tabular)) color=\(color(c)) \(str(s))"
         case let .pushClip(r): return "push \(rect(r))"
+        case let .textColor(a, b, c): return "textColor \(a) \(b) \(color(c))"
         case .popClip: return "pop"
         case let .shape(r, fill, radius, border, corner, shadow):
             return "shape \(rect(r)) fill=\(opt(fill, color)) radius=\(radius) border="

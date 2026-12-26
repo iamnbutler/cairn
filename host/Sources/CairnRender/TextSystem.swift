@@ -10,6 +10,7 @@ struct GlyphRun: @unchecked Sendable {
     let glyphs: [CGGlyph]
     let positions: [CGPoint]
     let advances: [CGSize]
+    let utf16Indices: [CFIndex]
 }
 
 /// A shaped single line: what the renderer draws and what Lean lays out with, from one CTLine.
@@ -36,7 +37,15 @@ public final class TextSystem: @unchecked Sendable {
     /// The cache is cleared (not evicted piecemeal) when it reaches this many lines.
     static let lineCapacity = 8192
 
-    private struct LineKey: Hashable { let font: Font; let string: String }
+    // Swift String equality folds equivalent spellings with different scalar
+    // counts. A line contains offsets for one exact sequence of scalars.
+    private struct LineKey: Hashable {
+        let font: Font
+        let string: String
+        static func == (a: Self, b: Self) -> Bool {
+            a.font == b.font && a.string.utf8.elementsEqual(b.string.utf8)
+        }
+    }
 
     func ctFont(_ f: Font) -> CTFont {
         lock.lock(); defer { lock.unlock() }
@@ -110,7 +119,7 @@ public final class TextSystem: @unchecked Sendable {
             }
             let color = CTFontGetSymbolicTraits(runFont).contains(.traitColorGlyphs)
             runs.append(GlyphRun(font: FontKey(font: runFont), isColor: color,
-                                 glyphs: glyphs, positions: pos, advances: adv))
+                                 glyphs: glyphs, positions: pos, advances: adv, utf16Indices: indices))
         }
 
         // Every caret offset comes from this one line (never from measuring prefixes, which

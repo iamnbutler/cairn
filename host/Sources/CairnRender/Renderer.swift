@@ -275,9 +275,17 @@ public final class Renderer {
                        fresh: inout [MTLTexture], stats: inout RenderStats) {
         var clips: [PixelRect] = [bounds]
         rects.reserveCapacity(draws.count)
+        var spans: [(UInt32, UInt32, Color)] = []
         for d in draws {
+            if case let .textColor(a, b, color) = d {
+                spans.append((a, b, color))
+                continue
+            }
+            // Even an empty or clipped draw consumes the entire prefix.
+            defer { if !spans.isEmpty { spans.removeAll(keepingCapacity: true) } }
             let clip = clips[clips.count - 1]
             switch d {
+            case .textColor: break
             case .pushClip(let r):
                 clips.append(clip.intersect(PixelRect.covering(r, scale: scale)))
             case .popClip:
@@ -304,7 +312,7 @@ public final class Renderer {
                 }
             case let .text(origin, font, color, string):
                 guard !clip.isEmpty, !string.isEmpty else { stats.skipped += 1; continue }
-                appendText(origin: origin, font: font, color: color, string: string, scale: scale,
+                appendText(origin: origin, font: font, color: color, string: string, spans: spans, scale: scale,
                            clip: clip, glyphs: &glyphs, batches: &batches, stats: &stats)
             case let .shape(r, fill, radius, border, corner, shadow):
                 let px = PixelRect.covering(r, scale: scale)
@@ -350,10 +358,23 @@ public final class Renderer {
         }
     }
 
-    private func appendText(origin: Point, font: Font, color: Color, string: String, scale: Float,
+    private func appendText(origin: Point, font: Font, color: Color, string: String,
+                            spans: [(UInt32, UInt32, Color)], scale: Float,
                             clip: PixelRect, glyphs: inout [GlyphInstance],
                             batches: inout [Batch], stats: inout RenderStats) {
         let line = TextSystem.shared.shape(font, string)
+        // Keep the whole CTLine and its exact positions. A ligature takes
+        // the color of the scalar at the glyph's source index.
+        var colors: [Color] = []
+        if !spans.isEmpty {
+            let boundaries = string.unicodeScalars.reduce(into: [0]) { offsets, scalar in
+                offsets.append(offsets.last! + scalar.utf16.count)
+            }
+            colors = Array(repeating: color, count: boundaries.last!)
+            for (a, b, c) in spans where a < b && b < boundaries.count {
+                for j in boundaries[Int(a)]..<boundaries[Int(b)] { colors[j] = c }
+            }
+        }
         let tint = premultiplied(color)
         let smoothing = FontSmoothing.key(color)
         let s = Double(scale)
@@ -361,6 +382,8 @@ public final class Renderer {
         for run in line.runs {
             for i in 0..<run.glyphs.count {
                 let p = run.positions[i]
+                let index = run.utf16Indices[i]
+                let override = colors.indices.contains(index) ? colors[index] : nil
                 // Core Graphics quantises a glyph's x to a quarter point (measured against
                 // SwiftUI: exact at 2x), so text lands where AppKit and SwiftUI put it.
                 let xpt = Double(origin.x) + Double(p.x)
@@ -375,12 +398,12 @@ public final class Renderer {
                     if bin == bins { bin = 0; bx += 1 }
                 }
                 let g = atlas.glyph(run.font, run.glyphs[i], bin: bin, scale: scale, isColor: run.isColor,
-                                    smoothing: smoothing)
+                                    smoothing: override.map(FontSmoothing.key) ?? smoothing)
                 guard g.page >= 0 else { continue }
                 glyphs.append(GlyphInstance(
                     rect: SIMD4(Float(bx) + Float(g.left), Float(oy) - Float(g.top), Float(g.w), Float(g.h)),
                     uv: SIMD4(Float(g.x), Float(g.y), Float(g.x) + Float(g.w), Float(g.y) + Float(g.h)),
-                    color: tint,
+                    color: override.map(premultiplied) ?? tint,
                     misc: SIMD4(run.isColor ? 1 : 0, 0, 0, 0)))
                 stats.glyphs += 1
                 if var last = batches.last, last.kind == .glyphs, last.clip == clip,

@@ -21,6 +21,7 @@ public enum DebugJSON {
                       Int(font.width.rawValue), Int(font.tracking), font.tabular] as [Any],
              "color": color(c)]
         case let .pushClip(r): ["push": rect(r)]
+        case let .textColor(start, stop, c): ["textColor": [Int(start), Int(stop)], "color": color(c)]
         case .popClip: ["pop": true]
         case let .shape(r, fill, radius, border, corner, shadow):
             ["shape": rect(r), "fill": opt(fill, color), "radius": Int(radius),

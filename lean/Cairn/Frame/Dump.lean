@@ -46,6 +46,7 @@ def draw : Draw → String
       s!"{f.tracking},{bit f.tabular} color={color c} {str s}"
   | .pushClip r => s!"push {rect r}"
   | .popClip => "pop"
+  | .textColor a b c => s!"textColor {a} {b} {color c}"
   | .shape r fill radius border corner shadow =>
     s!"shape {rect r} fill={opt color fill} radius={radius} border=" ++
       opt (fun b => s!"{b.width}:{color b.color}") border ++

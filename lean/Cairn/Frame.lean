@@ -15,6 +15,8 @@ inductive Draw where
   | rect (r : Rect) (fill : Option Color) (radius : Nat) (border : Option Border)
   /-- `origin` is the left end of the baseline. -/
   | text (origin : Point) (font : Font) (color : Color) (s : String)
+  /-- Consecutive prefixes apply only to the immediately following text draw. -/
+  | textColor (start stop : Nat) (color : Color)
   | pushClip (r : Rect)
   | popClip
   /-- A rounded rect with what `rect` lacks: continuous corners and a soft shadow painted under

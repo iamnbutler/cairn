@@ -274,6 +274,13 @@ structure TextStyle where
   color : Color := ⟨0, 0, 0, 255⟩
 deriving Repr, BEq, Inhabited
 
+/-- A paint-only override on a half-open scalar range of one shaped line. -/
+structure TextColor where
+  start : Nat
+  stop : Nat
+  color : Color
+deriving Repr, BEq, Inhabited
+
 /-- What a text field shows. Indices are Unicode scalar positions into `text`. The editing
 model that produces this lives in `Cairn.Text`. -/
 structure FieldView where
@@ -296,6 +303,8 @@ structure FieldView where
   /-- Preferred leftward text offset in points, e.g. the scroll at a field
   press. Layout keeps the caret visible and stops at the end of the text. -/
   preferredScroll : Int := 0
+  /-- Later colors win. Ignored for placeholders and secure fields. -/
+  colors : List TextColor := []
 deriving Repr, BEq, Inhabited
 
 /-- Which lines a wrapped text keeps when it has more than `maxLines`: the first ones, or the

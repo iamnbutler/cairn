@@ -79,6 +79,13 @@ prediction holds no typed text; `text.shadow` fuzzes the shadow on plain fields 
 
 ## Renderer and text (workstream F)
 
+Field color spans trust Core Text’s glyph source indices into the full UTF-16
+line. Metal maps scalar ranges to those indices before tinting glyphs.
+`InkTests.scalarColors` compares colored and plain ink at both scales, including
+a surrogate pair and a combining mark. The shape cache distinguishes exact UTF-8
+spellings since canonically equivalent strings can have different scalar counts
+(`InkTests.exactScalarCache`).
+
 See docs/render.md for the design.
 
 ### Text metrics match what is painted (`assume`)

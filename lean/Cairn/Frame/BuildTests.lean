@@ -79,6 +79,19 @@ private def mirror (showSelection selected : Bool) : Laid :=
     passive.ax == before.ax && passive.textInput == before.textInput &&
     passive.textInput.any fun t => t.caret == caret && t.marked == some (2, 5)
 
+private def colored (text : String) (secure : Bool) (colors : List TextColor) :=
+  ofLaid live (.field ⟨10, 40, 200, 24⟩ win {} {} field
+    { text, caret := 1, anchor := 1, colors, secure, placeholder := "Name" }
+    ⟨14, 57⟩ caret [])
+
+#guard let spans := [TextColor.mk 0 1 selectionColor]
+       let before := colored "é" false []
+       let after := colored "é" false spans
+       after.ax == before.ax && after.textInput == before.textInput &&
+         after.draws.contains (.textColor 0 1 selectionColor) &&
+         (colored "•" true spans).draws == (colored "•" true []).draws &&
+         (colored "" false spans).draws == (colored "" false []).draws
+
 end Frame.Examples
 
 
