@@ -29,6 +29,7 @@ def check_link():
 def check_audit():
     theorems = report("audit.json")["theorems"]
     for name in ("Sheet.Codec.decode_encode", "Sheet.Workbook.decode_encode", "Sheet.Workbook.decode_checked", "Sheet.Checks.Codec.fixture_roundtrip",
+                 "Sheet.Desktop.Recovery.clear_iff", "Sheet.Desktop.Recovery.no_clear_draft",
                  "Sheet.Desktop.Client.consent_required", "Sheet.Desktop.Client.late_dirty",
                  "Sheet.Desktop.Files.enqueue_order", "Sheet.Desktop.Files.freeze_snapshot",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",

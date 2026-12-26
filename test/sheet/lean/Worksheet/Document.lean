@@ -1,5 +1,5 @@
 module
-public import Worksheet.Interaction
+public import Worksheet.Recovery
 
 /-! A window has one serial mutation stream and independent New/Open requests.
 Only the typed bootstrap can install a file. No ordinary World effect names a path. -/
@@ -69,9 +69,13 @@ def boot : Bootstrap → Model
       | .ok b =>
         send { s with files.loading := some (displayName name, bytes, b) } (.accept o.lease)
   | .recovered _ bytes =>
-    match Workbook.decode bytes with
-    | .error e => notify { blank with verified := false, files.blocked := true } e.message
-    | .ok b => adopt blank "Untitled" bytes b none
+    match Recovery.decode bytes with
+    | some i => Recovery.resume (adopt blank "Untitled — Recovered" .empty i.book none) i
+    | none =>
+      -- Preserve the original raw-workbook bootstrap for embedding clients.
+      match Workbook.decode bytes with
+      | .error e => notify { blank with verified := false, files.blocked := true } e.message
+      | .ok b => adopt blank "Untitled" bytes b none
 
 def valid (s : Model) (a : Attempt) : Bool :=
   s.files.consent.any fun c => c.attempt == a && c.draft == s.draft
@@ -285,7 +289,9 @@ def profile : Profile Model := ⟨receiveFile, status, vote⟩
 after adoption. Never touch a refused editor or give a stale Edit item power. -/
 def run (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let s := if s.app.files.reveal then
-      let visible := revealCell s.app ((s.ui.setScroll xAxis 0).setScroll yAxis 0) s.app.page.selection.focus
+      let sel := s.app.page.selection
+      let endpoint := if s.app.editing && !s.app.naming then sel.origin else sel.focus
+      let visible := revealCell s.app ((s.ui.setScroll xAxis 0).setScroll yAxis 0) endpoint
       let (ui, laid) := Runtime.lay (documentApp cfg) cfg s.app s.pointer [] visible
       Runtime.cancelPress { s with ui, laid, app.files.reveal := false }
     else s
