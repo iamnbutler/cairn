@@ -133,21 +133,32 @@ make -C test/sheet check
 
 Select a rectangle and use the toolbar or **Insert → Table**. The selected
 cells remain ordinary editable cells. A leading row of labels and blanks
-starts as a header if it contains a label. Use **Header row** to
+starts as a header if it contains a label. The same applies to a labeled
+corner followed by consecutive four-digit periods when the rows have text
+labels and the body has numeric data. Use **Header row** to
 include or exclude that row from the sums. Edit header cells directly.
 **Rename** opens the optional table name in the bar. Return accepts it,
 clearing it removes the name, and Escape cancels the draft. Toggle alternating
 rows and column totals independently. Explicit cell fills take precedence over
 bands. The Items panel shows exact numeric sums under the column labels or
 letters. An em dash means no numeric results. Errors, blanks and text contribute
-nothing. No formulas or labels are written into neighboring cells.
+nothing. The panel flags excluded errors. No formulas or labels are written into neighboring cells.
 
 **Insert → Chart** requires at least one numeric result. A horizontal range
 starts as a row series. Otherwise the first column with the most numbers
-wins. Use the series button to cycle, the direction button to switch rows
+wins. The chart excludes active table headers, including numeric ones,
+from the plot and scale. With a text corner, text headings and numeric body
+data, a first column of consecutive four-digit periods instead labels the
+remaining series. When those periods run across the top of a range
+outside a table, a new chart starts on a measured row instead. Periods require
+at least two unpadded literal values stepping by one in either direction.
+Gaps, repeats, formulas and zero-padded codes fall back to ordinary data.
+The rule only suggests defaults. Editing cells does not reselect the
+series or reapply a header you switched off. Use the series button to cycle, the direction button to switch rows
 and columns and the type button to switch bars and dots. The first column
 (or first row) supplies text labels when available. Coordinates identify
-other points. Every mark uses the committed rational result and a common
+other points. When no text categories are available the heading is **Cell**.
+Every mark uses the committed rational result and a common
 scale spanning the series and zero. A hollow mark means zero. A label,
 a blank result or an error has no numeric mark. Changes to referenced
 cells update the chart even when the formula text stays the same.
@@ -178,6 +189,16 @@ footer measure complete signed numbers in their display font. When a number
 really overflows, select the hash button and use ⌘C to copy its full accessible
 value. This focus is read-only. Escape or Tab returns to the editor with
 your draft and selection intact. Click a cell to paste there.
+
+The overflow control exposes the exact committed value to accessibility
+and Copy, even when **Value** or **Original** uses a rounded number format.
+Totals and chart points use the same rule. An integer or terminating decimal
+copies as unformatted numeric text. A recurring fraction, or a decimal
+expansion too long for a cell, copies as a constant formula such as
+`=-1/3`, built from the result alone. Copy still supplies the whole value
+if it exceeds 1,024 bytes. Paste into a cell then refuses that source
+without changing existing data or undo and redo history. Ordinary grid
+Copy keeps the original sources. Pasted text such as `1/3` remains a label.
 
 Drag a letter divider to preview a 40–640 point width. Release commits once,
 even after hundreds of moves. A return to the original point retains the original

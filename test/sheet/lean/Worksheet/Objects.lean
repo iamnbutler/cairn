@@ -40,24 +40,64 @@ def numericValue (s : Model) (p : Pos) : Option Rat :=
   | .number q => some q
   | _ => none
 
+def tableAt (s : Model) (p : Pos) : Option (Selection × Workbook.Table) :=
+  s.page.objects.findSome? fun a => match a.kind with
+    | .table t => if a.area.contains p then some (a.area,t) else none
+    | _ => none
+
+def tableHeading (s : Model) (p : Pos) : Bool :=
+  (tableAt s p).any fun (area,t) => t.header && p.row == area.origin.row
+
+def plotted (s : Model) (p : Pos) : Option Rat :=
+  if tableHeading s p then none else numericValue s p
+
+/-- Only a literal, unpadded four-digit number can act as a period.
+A formula that happens to evaluate to one stays an ordinary measurement. -/
+def period? (s : Model) (p : Pos) : Option Nat := do
+  let cell := s.page.get p
+  let text := cell.source
+  guard (!cell.legacyLabel && text.length == 4 && !text.startsWith "0" && text.toSlice.all Char.isDigit)
+  text.toNat?
+
+def consecutive (s : Model) (cells : List Pos) : Bool :=
+  match cells.mapM (period? s) with
+  | some (a :: b :: rest) =>
+    let step := (b : Int) - a
+    step.natAbs == 1 && (b :: rest).zipIdx.all fun (n,i) => (n : Int) == a + step * (i+1 : Nat)
+  | _ => false
+
+/-- A text corner, consecutive period axis, named opposite axis and
+independent numeric support. Interior cells can be missing. No parsing of
+labels or automatic change to the cell types or to an existing series. -/
+def periodAxis (s : Model) (area : Selection) (across : Bool) : Bool :=
+  (s.page.get area.origin).isLabel &&
+    consecutive s (starts area (!across)).tail &&
+    (starts area across).tail.all (fun p => (s.page.get p).isLabel) &&
+    Formula.positions.any fun p => area.contains p && p.row != area.origin.row &&
+      p.col != area.origin.col && (numericValue s p).isSome
+
 def hasNumbers (s : Model) :=
-  Formula.positions.any fun p => s.page.selection.contains p && (numericValue s p).isSome
+  Formula.positions.any fun p => s.page.selection.contains p && (plotted s p).isSome
 
 def canInsert (s : Model) (chart : Bool) :=
   objectsReady s && s.page.objects.length < Workbook.maxObjects &&
     if chart then hasNumbers s else !s.page.objects.any (·.blocks s.page.selection)
 
 def sourceSeries (s : Model) (area : Selection) (across : Bool) : Workbook.Chart :=
-  let count := fun p => ((points area { first := p, across }).filterMap (numericValue s)).length
-  let first := (starts area across).foldl (fun best p => if count best < count p then p else best) area.origin
+  let count := fun p => ((points area { first := p, across }).filterMap (plotted s)).length
+  let series := starts area across
+  let choices := if periodAxis s area across then series.tail else series
+  let first := choices.foldl (fun best p => if count best < count p then p else best) (choices.headD area.origin)
   { first, across }
 
 def newItem (s : Model) (chart : Bool) : Workbook.Artifact :=
   let area := s.page.selection
   let first := starts area false
-  let header := first.any (fun p => (s.page.get p).isLabel) &&
-    first.all fun p => s.value p == .blank
-  ⟨area, if chart then .chart (sourceSeries s area (area.anchor.row == area.focus.row))
+  let header := (first.any (fun p => (s.page.get p).isLabel) &&
+    first.all fun p => s.value p == .blank) || periodAxis s area true
+  let across := area.anchor.row == area.focus.row ||
+    ((tableAt s area.origin).isNone && periodAxis s area true)
+  ⟨area, if chart then .chart (sourceSeries s area across)
     else .table { header }⟩
 
 def inserted (s : Model) (chart : Bool) := s.page.objects ++ [newItem s chart]

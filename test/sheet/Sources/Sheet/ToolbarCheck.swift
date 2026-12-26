@@ -434,7 +434,14 @@ enum ToolbarCheck {
                     return r
                 }
             }
+            func chartText(_ label: String) -> Bool {
+                frame.draws.contains { draw in
+                    guard case let .text(p, _, _, text) = draw else { return false }
+                    return p.x >= frame.size.w - 272 && p.y < frame.size.h - 37 && text == label
+                }
+            }
             let original = bars()
+            try require(chartText("Trail") && chartText("Oak") && chartText("Change"), "named categories")
             try require(original.map(\.w) == [24, 48, 56] && original[0].x + 24 == original[1].x &&
                         original[2].x + 56 == original[1].x, "expected common signed baseline \(original)")
             try require(["Text", "Blank", "#DIV/0!", "0", "Later"].allSatisfy(shown), "mixed value kinds")
@@ -537,7 +544,8 @@ enum ToolbarCheck {
                                 remove.h > 0 && remove.y + remove.h < lines.y &&
                                 lines.y + lines.h <= height - 37 && freeze.control!.key > 256,
                                 "panel crowded at \(height)")
-                    try require(isTable || shown("Cell"), "missing coordinate heading")
+                    try require(isTable || (chartText("Cell") && chartText("Set 1") && chartText("A2")),
+                                "missing coordinate heading")
                     let bottom = isTable ? "13620" : "1601"
                     try require(frame.draws.contains { draw in
                         guard case let .text(p, font, _, text) = draw, text == bottom, p.x >= 750 else { return false }
@@ -547,6 +555,36 @@ enum ToolbarCheck {
                     if height == 580 { try snap(isTable ? "table-full" : "chart-full") }
                 }
             }
+            try resize(minimum)
+            try choose(51, 5)
+            try require(chartText("Cell") && chartText("Set 2") && chartText("B2") &&
+                        chartText("1602") && !chartText("Set 1"), "numeric column mislabeled as category")
+            try snap("chart-next")
+
+            try once { try press(24) }
+            try paste("Region\t2023\t2024\nEast\t10\t20\nWest\t5\t7")
+            try once { try press(47) }
+            try require(["Region", "East", "2023", "2024"].allSatisfy(chartText) &&
+                        bars().map(\.w) == [52, 104], "horizontal period axis")
+            try snap("period-across")
+            try once { try press(31) }
+            try once { try menu("^46") }
+            try require(["2023", "2024", "15", "27"].allSatisfy(chartText), "period header and totals")
+            try snap("period-headers")
+            try choose(51, 1)
+            try require(chartText("2038") && chartText("2051"), "numeric header toggle")
+            try once { try press(31) }
+            try once { try press(47) }
+            try require(bars().map(\.w) == [104, 52] && chartText("2023"), "header entered scale")
+            try choose(51, 5)
+            try require(bars().map(\.w) == [104, 36] && chartText("2024"), "next period series")
+            try snap("period-chart")
+            try once { try press(24) }
+            try paste("Year\tSales\n2023\t10\n2024\t20\n2025\t15")
+            try once { try menu("^47") }
+            try require(["Year", "Sales", "2023", "2024", "2025"].allSatisfy(chartText) &&
+                        bars().map(\.w) == [52, 104, 78], "direct period categories")
+            try snap("period-axis")
             print("objects · menu and toolbar, no-gap drafts, table and chart, signed bars \(original) → \(changed), private v4")
             return
         }

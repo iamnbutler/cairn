@@ -33,7 +33,7 @@ def restored := command removed undoRef
 
 def bars (w : Screen) : List (Int × Int × Color) :=
   (Frame.ofLaid w.ui w.laid).draws.toList.filterMap fun
-    | .rect r (some c) _ _ => if r.h == 10 && (c == chartInk || c == lossInk) then some (r.x,r.w,c) else none
+    | .rect r (some c) _ _ => if (r.h == 10 || (r.h == 9 && r.w == 1)) && (c == chartInk || c == lossInk) then some (r.x,r.w,c) else none
     | _ => none
 
 def altered := send (click chart (cellRef ⟨1,1⟩)) #[.paste "1"]
@@ -288,5 +288,152 @@ def expected (t : Workbook.Table) : Workbook.Page :=
   middle.app.page == { corrected.app.page with objects :=
     [⟨ready.app.page.selection,.table {}⟩,⟨secondArea,.table { stripes := false, name := "Other" }⟩] } &&
   (command middle undoRef).app.book.current == corrected.app.book.current
+
+def coordinates := send Save.fresh #[.paste "Set 1\tSet 2\n1\t2\n3\t4"]
+def numericChart := add (add coordinates 46) 47
+def byB := pick numericChart 51 5
+def products := send Save.fresh #[.paste "Product\tUnits\nApples\t1"]
+def namedChart := add (add products 46) 47
+#guard shows numericChart "Cell" && shows byB "Cell" && shows byB "Set 2" &&
+  shows namedChart "Product" && shows namedChart "Apples" && !shows namedChart "Cell"
+
+def periods := send Save.fresh #[.paste "Region\t2023\t2024\nEast\t10\t20\nWest\t5\t7"]
+def yearTable := add periods 46
+def rawYears := pick yearTable 51 1
+def plottedYears := add yearTable 47
+def panelSums (w : Screen) (x y : String) : Bool := Id.run do
+  let some a := w.app.artifact | return false
+  let .table t := a.kind | return false
+  return columnSum w.app a.area t 1 == x && columnSum w.app a.area t 2 == y
+
+#guard panelSums yearTable "15" "27" && shows yearTable "2023" && shows yearTable "2024" &&
+  panelSums rawYears "2038" "2051" && panelSums (command rawYears undoRef) "15" "27"
+#guard (bars plottedYears).map (·.2.1) == [104,52] &&
+  (bars (pick plottedYears 51 5)).map (·.2.1) == [104,36] &&
+  (bars (add rawYears 47)).map (·.2.1) == [104,1,1] && shows table "Excl. errors"
+
+def firstPoint (w : Screen) : Option Pos := do
+  let .chart series := (← w.app.artifact).kind | none
+  return series.first
+def directPeriods := add periods 47
+#guard firstPoint directPeriods == some ⟨1,0⟩ &&
+  (bars directPeriods).map (·.2.1) == [52,104] &&
+  ["Region","East","2023","2024"].all (shows directPeriods) &&
+  firstPoint (pick directPeriods 51 5) == some ⟨2,0⟩ &&
+  firstPoint (add rawYears 47) == some ⟨0,1⟩ && firstPoint plottedYears == some ⟨0,1⟩
+
+def seriesData (a b c : String) : Screen :=
+  send Save.fresh #[.paste s!"Year\tSales\n{a}\t10\n{b}\t\n{c}\t15"]
+def years := seriesData "2023" "2024" "2025"
+#guard [years,add years 46,seriesData "2025" "2024" "2023"].all fun base =>
+  let w := add base 47
+  firstPoint w == some ⟨0,1⟩ && (bars w).length == 2 &&
+    ["Year","2023","2024","2025","Blank"].all (shows w) &&
+    firstPoint (pick w 51 5) == some ⟨0,0⟩
+#guard [seriesData "0001" "0002" "0003",seriesData "2023" "2023" "2024",
+    seriesData "2023" "2024" "2022", seriesData "2021" "2023" "2025",
+    seriesData "2023" "=2024" "2025"].all fun base =>
+  firstPoint (add base 47) == some ⟨0,0⟩ && (bars (add base 47)).length == 3
+
+#guard ["East\t10\t20\nWest\t5\t7","2023\t10\t20\n2024\t5\t7",
+  "Region\t0001\t0002\nEast\t10\t20\nWest\t5\t7"].all fun text =>
+  let w := add (send Save.fresh #[.paste text]) 46
+  w.app.artifact.any fun a => match a.kind with | .table t => !t.header | _ => false
+
+def reopenedBook (w : Screen) := Workbook.decode (bytesOf w.app.book.current)
+#guard let selected := pick (add years 47) 51 5
+  let changed := send (click selected (cellRef ⟨2,0⟩)) #[.paste "1998"]
+  firstPoint selected == some ⟨0,0⟩ && firstPoint changed == firstPoint selected &&
+    firstPoint (command changed undoRef) == firstPoint selected &&
+    (reopenedBook changed).toOption.any (fun b => b.active.objects == selected.app.page.objects) &&
+    (reopenedBook rawYears).toOption.any (fun b => b.active.objects == rawYears.app.page.objects)
+
+def repeats (n : Nat) := String.ofList (List.replicate n '7')
+def copies (w : Screen) (key : Nat) (text : String) : Bool :=
+  let r := contextual w.app 55 key
+  let selected := pick w 55 key
+  let copied := send selected #[.copy]
+  selected.ui.focus == some r && (Frame.ofLaid selected.ui selected.laid).ax.any
+    (fun n => n.control == some r && n.value == text) &&
+    copied.effects == #[.setClipboard text] && copied.app.field == w.app.field && copied.app.book == w.app.book
+
+def longValue := repeats 60 ++ ".125"
+#guard (List.range 5).all fun i =>
+  let base := pick (send Save.fresh #[.paste longValue]) 50 i
+  copies base 3 longValue && copies (send base #[.insertText "8"]) 3 longValue
+
+def signedSource := "=-" ++ repeats 60 ++ "-1/3"
+def signedExact := "=-2" ++ String.ofList (List.replicate 59 '3') ++ "2/3"
+def ratio := send Save.fresh #[.paste (signedSource ++ "\t0")]
+#guard copies ratio 0 signedExact && copies (pick (add ratio 46) 51 2) 10 signedExact &&
+  copies (add ratio 47) 33 signedExact
+#guard let w := send Save.fresh #[.paste ("=-" ++ repeats 180 ++ "-1/3\t0")]
+  copies (command w inspectorRef) 0 ("=-2" ++ String.ofList (List.replicate 179 '3') ++ "2/3")
+#guard let single := click ratio (cellRef ⟨0,0⟩)
+  let b := click (pick single 55 3) (cellRef ⟨0,1⟩)
+  let pasted := send b #[.paste signedExact]
+  copies single 3 signedExact && Live.value pasted ⟨0,1⟩ == Live.value single &&
+    Live.source pasted ⟨0,1⟩ == signedExact &&
+    (command pasted undoRef).app.book.current == b.app.book.current
+
+-- Copy a result, paste its clipboard text, then recompute an independent
+-- SUM. For an oversized literal, the old number and prior Redo must survive.
+def copyBoundary (source d1 exact : String) (fits : Bool) : Bool := Id.run do
+  let src := send Save.fresh #[.paste (source ++ "\t42\t=SUM(B1)\t" ++ d1)]
+  let changed := send (click src ⟨16,5⟩) #[.paste "77",.undo]
+  let selected := click changed ⟨16,1⟩
+  let copied := send (pick selected 55 3) #[.copy]
+  let #[.setClipboard value] := copied.effects | return false
+  if value != exact || copied.app.book != selected.app.book then return false
+  let target := click copied ⟨16,2⟩
+  let after := send target #[.paste value]
+  if fits then
+    return Live.source after ⟨0,1⟩ == value && Live.value after ⟨0,1⟩ == Live.value selected &&
+      Live.value after ⟨0,2⟩ == Live.value selected &&
+      (send after #[.undo]).app.book.current == target.app.book.current
+  else
+    return after.app.book == target.app.book && after.app.doc == target.app.doc &&
+      after.app.notice == .rejectedPaste .tooLarge && Live.source after ⟨0,1⟩ == "42" &&
+      Live.value after ⟨0,2⟩ == .number 42 && Live.source (send after #[.redo]) ⟨0,4⟩ == "77"
+
+def squared (n : Nat) := toString ((repeats n).toNat?.getD 0 ^ 2)
+#guard (squared 512).length == Workbook.maxSourceBytes &&
+  copyBoundary "=D1*D1" (repeats 512) (squared 512) true &&
+  copyBoundary "=-D1*D1" (repeats 512) ("-" ++ squared 512) false
+#guard copyBoundary "=D1*D1" (repeats 600) (squared 600) false &&
+  copyBoundary "=-1/(D1*D1)" (toString (2^600 : Nat)) ("=-1/" ++ toString (2^1200 : Nat)) true
+#guard copyBoundary signedSource "0" signedExact true &&
+  exactAmount (mkRat 1 (10^13)) == "0.0000000000001"
+
+-- Independent review found wider labels with a formula destination or 15
+-- imported frozen rows. Exercise the actual view under enlarged metrics.
+def roomySource := send Save.fresh #[.paste "Label\tPrice\tCount\nOak\t-1\t11\nFern\t1.25\t1"]
+def roomyTable := add roomySource 46
+def roomyChart := add roomyTable 47
+
+def roomyFit (s : Model) (width height : Int) : Bool :=
+  let size : Size := ⟨width,height⟩
+  let layout := Layout.layout Save.roomyType size (view s { size, focus := some (editor s) } Save.roomyType)
+  -- The last grid column can be horizontally offscreen in Items. All
+  -- inspector targets, including Remove and both display controls, must
+  -- remain entirely visible and the last row must fit vertically.
+  Layout.checkPressable size layout && Layout.controlRectsNonempty layout &&
+    (Runtime.targets layout).all (fun t => ![12,44,49,50,51,52,53,55].contains t.ref.claim ||
+      (t.visible.nonempty && t.visible == t.node.rect)) &&
+    (Runtime.find layout (cellRef ⟨15,0⟩)).any (fun t => t.visible == t.node.rect) &&
+    (Runtime.find layout gridlinesRef).isSome &&
+    (Runtime.find layout (scopedRef s freezeBox)).isSome == s.reuse.isNone
+
+def roomyStates (w : Screen) (rows : Nat) : Bool :=
+  let frozen := perform w.app (.freeze rows)
+  [0,1,2].all fun panel =>
+    let base := inspect frozen panel
+    let proposal := beginFormula base
+    frozen.frozenRows == rows && proposal.reuse.isSome &&
+      [base,proposal].all fun s => [864,944].all fun width =>
+        [580,619,620,621,639,640,641,727,728].all (roomyFit s width)
+
+#guard [0,1,15].all (roomyStates roomyTable)
+#guard [0,1,15].all (roomyStates roomyChart)
 
 end Sheet.Desktop.Tests.Objects

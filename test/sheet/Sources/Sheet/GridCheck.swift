@@ -217,6 +217,69 @@ enum GridCheck {
             print("no-gap summary destination", try cell(6).value, "board", board.string(forType: .string) ?? "")
             try require(try cell(6).value == expected && board.string(forType: .string) == expected,
                         "overflow clipboard ordering")
+
+            // Copy must transfer a number, even if its display is rounded,
+            // decorated or a fraction. B1 starts as 23 and C1 sums it.
+            let whole = String(repeating: "7", count: 60)
+            let positive = whole + ".125"
+            let negative = "=-" + whole + "-1/3"
+            let denominator = "1" + String(repeating: "0", count: 35)
+            let third = "-2" + String(repeating: "3", count: 59) + "2/3"
+            let tiny = "0." + String(repeating: "0", count: 34) + "1"
+            func roundTrip(_ input: String, _ style: UInt32, _ exact: String, _ result: String) throws {
+                try click(cell(1))
+                try settle([.paste(input + "\t23\t=SUM(B1)")])
+                try click(cell(1))
+                try settle()
+                guard let format = frame.ax.first(where: {
+                    $0.control?.claim == 50 && $0.control!.key % 256 == style
+                }) else { throw SaveCheck.Failure("missing number style") }
+                click(format)
+                try settle()
+                guard let target = frame.ax.first(where: {
+                    $0.control?.claim == 55 && $0.control!.key % 256 == 3
+                }) else { throw SaveCheck.Failure("missing overflow for style \(style)") }
+                board.clearContents()
+                try require(board.setString("9988", forType: .string), "unrelated seed")
+                click(target)
+                try send(#selector(NSText.copy(_:)))
+                try click(cell(2))
+                try send(#selector(NSText.paste(_:)))
+                try drainPaste()
+                let copied = board.string(forType: .string)
+                print("exact copy", style, copied ?? "", "B1", try cell(2).value, "SUM", try cell(3).value)
+                try require(try copied == exact && target.value == exact && frame.textInput?.text == exact &&
+                            cell(2).value == result && cell(3).value == result, "lossy numeric Copy style \(style)")
+                try settle([.undo])
+                try require(try cell(2).value == "23" && cell(3).value == "23", "Copy added history")
+            }
+            for style: UInt32 in 0...4 { try roundTrip(positive, style, positive, positive) }
+            try roundTrip(negative, 0, "=" + third, third)
+            try roundTrip(tiny, 0, tiny, "1/" + denominator)
+            print("exact amount · every number style, signed ratio, 35 places, immediate Paste, dependent sum and Undo")
+
+            try click(cell(1))
+            try settle([.paste("=D1*D1\t42\t=SUM(B1)\t" + String(repeating: "7", count: 600))])
+            try click(cell(5))
+            try settle([.paste("77"), .undo])
+            try click(cell(1))
+            try settle()
+            let product = try cell(1).value
+            guard product.utf8.count == 1200,
+                  let full = frame.ax.first(where: { $0.control?.claim == 55 && $0.value == product })
+            else { throw SaveCheck.Failure("missing full product") }
+            board.clearContents()
+            try require(board.setString("9988", forType: .string), "large clipboard seed")
+            click(full)
+            try send(#selector(NSText.copy(_:)))
+            try click(cell(2))
+            try send(#selector(NSText.paste(_:)))
+            try drainPaste()
+            try require(try board.string(forType: .string) == product && cell(2).value == "42" &&
+                        cell(3).value == "42", "oversized amount changed cells or lost precision")
+            try settle([.redo])
+            try require(try cell(5).value == "77", "oversized Paste lost Redo")
+            print("exact amount · full 1200 bytes copied, Paste refused, 42 and Redo preserved")
             return
         }
         try settle([.undo])

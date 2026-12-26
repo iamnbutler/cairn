@@ -739,14 +739,15 @@ move ^54 tableEditor (s : Model) (k : Nat) "Edit table name" in ^1 where
 
 move ^55 copyAmount (s : Model) (k : Nat) "Select and copy full amount" in ^1 where
   does "Select an overflowing amount, then choose Copy."
-  sees "The full value goes to the clipboard without changing the document or draft."
+  sees "Copy the exact committed amount, independently of rounding, without changing the document or draft."
   enabled := currentKey s k && (amountFor s (k % 256)).isSome
   on press
     emit := (s, [.focus ⟨55,k⟩])
     post t := t = s
     sound := by intro s k _; rfl
   on edit (op : TextOp)
-    emit := (s, if op == .copy then [.setClipboard ((amountFor s (k % 256)).getD "")] else [])
+    emit := (s, if op == .copy then
+      ((amountFor s (k % 256)).map fun n => Effect.setClipboard (exactAmount n)).toList else [])
     post t := t = s
     sound := by intro s k op _; rfl
 
@@ -1021,5 +1022,15 @@ def appFor (metrics : TextMetrics) : App Model :=
 
 /-- The replay and fuzzer use Cairn's deterministic default metrics. -/
 def app : App Model := appFor .mono
+
+/-- The actual dispatch writes exactly one value on Copy. All other edits,
+including Cut and Paste, leave both the entire model and the board alone. -/
+theorem copyAmount_effect (s : Model) (k : Nat) (op : TextOp) (q : Rat)
+    (fresh : currentKey s k) (source : amountFor s (k % 256) = some q) :
+    app.update s (.edit ⟨55,k⟩ op) =
+      (s, if op == .copy then [.setClipboard (exactAmount q)] else []) := by
+  change (if copyAmount.enabled s k then copyAmount.edit.emit s k op else (s, [])) = _
+  simp only [copyAmount.enabled, fresh, source, Option.isSome_some, Bool.and_true, ↓reduceIte,
+    copyAmount.edit.emit, Option.map_some, Option.toList_some]
 
 end Sheet.Desktop

@@ -31,7 +31,7 @@ def check_audit():
     for name in ("Sheet.Codec.decode_encode", "Sheet.Workbook.decode_encode", "Sheet.Workbook.decode_checked", "Sheet.Checks.Codec.fixture_roundtrip",
                  "Sheet.Desktop.Tests.Save.save_dispatch", "Sheet.Desktop.Tests.Save.undo_before_done",
                  "Sheet.Desktop.Tests.Save.refused_bytes", "Sheet.Desktop.editor_identity",
-                 "Sheet.Desktop.objects_exact", "Sheet.Desktop.context_fits", "Sheet.Desktop.Scale.inside",
+                 "Sheet.Desktop.copyAmount_effect", "Sheet.Desktop.objects_exact", "Sheet.Desktop.context_fits", "Sheet.Desktop.Scale.inside",
                  "Sheet.Desktop.metadata_target", "Sheet.Desktop.change_exact", "Sheet.Desktop.metadata_exact", "Sheet.Desktop.width_exact",
                  "Sheet.Desktop.choice_safe", "Sheet.Desktop.begin_safe", "Sheet.Desktop.freeze_exact", "Sheet.Desktop.editor_fits", "Sheet.Desktop.add_active", "Sheet.Desktop.picked_range",
                  "Sheet.Workbook.Page.recalc_eq", "Sheet.Desktop.save_roundtrip",
@@ -82,6 +82,10 @@ def check_clipboard_order():
     require("worksheet grid PASS" in lines, "missing no-gap clipboard replay")
     amount = "-" + "8" * 59 + "7"
     require(f"no-gap summary destination {amount} board {amount}" in lines, "lost full summary during ordered Paste")
+    require("exact amount · every number style, signed ratio, 35 places, immediate Paste, dependent sum and Undo" in lines,
+            "missing exact numeric clipboard replay")
+    require("exact amount · full 1200 bytes copied, Paste refused, 42 and Redo preserved" in lines,
+            "missing oversized numeric clipboard replay")
     for cut in ("false", "true"):
         require(any(line.startswith(f"no-gap cut={cut} destination=67 ") for line in lines),
                 f"missing private clipboard destination for cut={cut}")

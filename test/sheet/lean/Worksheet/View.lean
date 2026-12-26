@@ -55,13 +55,37 @@ def summary (s : Model) : Summary :=
     | .blank => { a with count := a.count + 1,
                          texts := a.texts + if (s.page.get p).isLabel then 1 else 0 }) {}
 
-def columnSum (s : Model) (area : Selection) (t : Workbook.Table) (col : Fin colCount) : String :=
+def columnTotal (s : Model) (area : Selection) (t : Workbook.Table) (col : Fin colCount) : Option Rat :=
   let body := (points area { first := ⟨area.origin.row,col⟩ }).filter fun p =>
     !t.header || p.row != area.origin.row
   let values := body.filterMap (numericValue s)
-  if values.isEmpty then "—" else number values.sum
+  if values.isEmpty then none else some values.sum
 
-def amountFor (s : Model) (k : Nat) : Option String :=
+def columnSum (s : Model) (area : Selection) (t : Workbook.Table) (col : Fin colCount) : String :=
+  ((columnTotal s area t col).map number).getD "—"
+
+/-- One place cancels at most one factor each of two and five. Stop as
+soon as a decimal is impossible or would exceed the source budget. -/
+def decimalPlaces (d : Nat) : Nat → Option Nat
+  | 0 => if d == 1 then some 0 else none
+  | fuel + 1 =>
+    if d == 1 then some 0 else
+    let factor := d.gcd 10
+    if factor == 1 then none else (decimalPlaces (d / factor) fuel).map Nat.succ
+
+/-- Only a committed rational can supply the two literals. This never embeds
+a user string, formats the source cell or copies an address into the result.
+Keep the complete result even when the receiving cell would reject it. -/
+def exactAmount (q : Rat) : String :=
+  if q.den == 1 then toString q.num else
+  let constant := "=" ++ toString q.num ++ "/" ++ toString q.den
+  match decimalPlaces q.den Workbook.maxSourceBytes with
+  | none => constant
+  | some places =>
+    let literal := fixedDecimal q places
+    if literal.utf8ByteSize ≤ Workbook.maxSourceBytes then literal else constant
+
+def amountFor (s : Model) (k : Nat) : Option Rat :=
   let multiple := s.page.selection.anchor != s.page.selection.focus
   let info := s.inspector && s.visiblePanel == .info
   match k with
@@ -69,12 +93,12 @@ def amountFor (s : Model) (k : Nat) : Option String :=
     guard multiple
     let a := summary s
     guard (a.numbers > 0)
-    return number a.sum
-  | 1 => if info && multiple then (summary s).low.map number else none
-  | 2 => if info && multiple then (summary s).high.map number else none
+    return a.sum
+  | 1 => if info && multiple then (summary s).low else none
+  | 2 => if info && multiple then (summary s).high else none
   | 3 => do
-    guard (info && !multiple && (numericValue s s.page.selection.origin).isSome)
-    return display s s.page.selection.origin
+    guard (info && !multiple)
+    numericValue s s.page.selection.origin
   | _ => do
     guard (s.inspector && s.visiblePanel == .objects)
     let a ← s.artifact
@@ -82,13 +106,11 @@ def amountFor (s : Model) (k : Nat) : Option String :=
     | .table t =>
       let p ← Pos.ofNat? a.area.origin.row.val (k - 10)
       guard (k ≥ 10 && a.area.contains p && t.totals)
-      let total := columnSum s a.area t p.col
-      guard (total != "—")
-      return total
+      columnTotal s a.area t p.col
     | .chart c =>
       let p ← position (k - 32)
       guard ((points a.area c).contains p)
-      return number (← numericValue s p)
+      plotted s p
 
 def ink : Color := ⟨39, 44, 51, 255⟩
 def muted : Color := ⟨88, 97, 108, 255⟩
@@ -337,11 +359,6 @@ def cellText (metrics : TextMetrics) (text : String) (style : Workbook.Style)
   else if fits 12 4 then (4, .text { font := font 12, color } text)
   else (5, .text { font := font 13, color } (if width ≥ 46 then "###" else "##"))
 
-def tableAt (s : Model) (p : Pos) : Option (Selection × Workbook.Table) :=
-  s.page.objects.findSome? fun a => match a.kind with
-    | .table t => if a.area.contains p then some (a.area,t) else none
-    | _ => none
-
 def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color :=
   let active := s.page.selection.origin == p
   let selected := s.page.selection.contains p && !active
@@ -493,11 +510,12 @@ def fitLabel (m : TextMetrics) (str : String) (space size weight : Nat) : String
 
 def overflow (s : Model) (ui : UI) (k : Nat) (name value : String) : Node :=
   let ref := contextual s 55 k
+  let exact := ((amountFor s k).map exactAmount).getD value
   let selected := ui.focus == some ref
   .box { width := .fixed 44, height := .fixed 16, justify := .center, align := .center, radius := 4,
          background := some (if selected then gridStroke ui else if ui.hover == some ref then tint else band) }
     (if s.generation < 16777216 then
-      some { ref, label := "Select " ++ name ++ " for Copy", value, selected } else none)
+      some { ref, label := "Select exact " ++ name ++ " for Copy", value := exact, selected } else none)
     [label (if selected then "⌘C" else "###") 12 600 (if selected then paper else accent)]
 
 def stat (m : TextMetrics) (s : Model) (ui : UI) (available : Nat) (name value : String)
@@ -526,12 +544,20 @@ def displayToggle (ui : UI) (ref : ControlRef) (name : String) (on : Bool)
         none (if on then [label "✓" 12 750 paper] else []),
       label name size 500 ink ]
 
+def freezeTitle (s : Model) :=
+  if s.frozenRows > 1 then s!"Freeze 1–{s.frozenRows}" else "Freeze row 1"
+
+def freezeSummary (s : Model) :=
+  if s.frozenRows == 1 then "1 row frozen" else s!"{s.frozenRows} rows frozen"
+
 /-- The two worksheet controls survive panel switches. Only Freeze waits for
 a pending formula destination. The wide panel fits them on the same line. -/
 def displayOptions (m : TextMetrics) (s : Model) (ui : UI) (wide : Bool) : Node :=
-  let name := if s.frozenRows > 1 then s!"Freeze 1–{s.frozenRows}" else "Freeze row 1"
-  let size := if !wide then 13 else if textWidth m name 12 500 > 110 then 11 else 12
-  let freeze := if s.reuse.isSome then label ("Frozen rows   " ++ toString s.frozenRows) 12 500 muted
+  let name := freezeTitle s
+  -- Keep the check glyph, gap and two insets (26 pt) in each column.
+  let size := if !wide then 13 else if textWidth m name 12 500 + 26 > 140 ||
+    textWidth m "Gridlines" 12 500 + 26 > 112 then 11 else 12
+  let freeze := if s.reuse.isSome then label (freezeSummary s) 12 500 muted
     else displayToggle ui (scopedRef s freezeBox) name (s.frozenRows > 0) 24 size
   let lines := displayToggle ui gridlinesRef "Gridlines" s.gridlines 24 size
   if wide then
@@ -613,7 +639,7 @@ def formatPanel (m : TextMetrics) (s : Model) (ui : UI) (width : Nat) : Node :=
     Node.box { width := .fill, gap := 5 } none (sectionHeading name :: items)
   let left := rowOf 27 5 [style 7 "Auto", style 8 "Left"]
   let right := rowOf 27 5 [style 9 "Center", style 10 "Right"]
-  let tools := if s.reuse.isSome then [label "Finish the formula" 12 500 muted] else
+  let tools := if s.reuse.isSome then [label "Finish formula" 12 500 muted] else
     [numberChoices s ui, line, rowOf 28 5 [style 5 "Bold", style 6 "Italic"],
      group "Alignment" [left, right], group "Fill" [rowOf 26 6 (colors.take 4), rowOf 26 6 (colors.drop 4)]]
   fittedPanel m ui width 12
@@ -662,26 +688,34 @@ def mark (scale : Scale) (dots : Bool) (value : Option Rat) : Node :=
     ([segment 0 112 1 0 rule,
       .box { width := .fill, height := .fill, padding := ⟨0,0,0,baseline⟩ } none [separator]] ++ data)
 
-def category (s : Model) (area : Selection) (c : Workbook.Chart) (p : Pos) : String :=
+def category (s : Model) (area : Selection) (c : Workbook.Chart) (p : Pos) (periods : Bool) : String :=
   let key := if c.across then { p with row := area.origin.row } else { p with col := area.origin.col }
-  if (s.page.get key).isLabel then (s.page.get key).source else address p
+  if (s.page.get key).isLabel || (periods && key != p) then (s.page.get key).source else address p
 
 def chartBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (c : Workbook.Chart) : List Node :=
   let data := points area c
-  let scale := scaleFor (data.filterMap (numericValue s))
+  let scale := scaleFor (data.filterMap (plotted s))
   let rowHeight := min 34 ((ui.size.h.toNat - 318) / max 1 data.length)
-  let header := !c.across && (s.page.get c.first).isLabel &&
-    (tableAt s c.first).any fun (r,t) => t.header && r.origin.row == c.first.row
+  let periods := periodAxis s area c.across
+  let header := if c.across then
+      periods && c.first.row != area.origin.row && (s.page.get c.first).isLabel &&
+        (tableAt s area.origin).all (·.2.header)
+    else if (tableAt s c.first).isSome then tableHeading s c.first
+    else periods && (s.page.get c.first).isLabel
+  let named := header && (s.page.get area.origin).isLabel && (c.across ||
+    (c.first.col != area.origin.col && (periods ||
+      data.tail.any (fun p => (s.page.get { p with col := area.origin.col }).isLabel))))
   let baseline := scale.x 0
   let axis (inset : Nat) : Node :=
     .box { width := if inset == 0 then .fixed 112 else .fill, height := .fixed 16,
            padding := ⟨0,0,0,inset + min 103 (baseline - 3)⟩, justify := .center } none [label "0" 11 550 muted]
   let rows := data.map fun p =>
-    let name := if header && p == c.first && p.col == area.origin.col then "Cell"
-                else category s area c p
+    let name := if header && p == c.first && !named then "Cell"
+                else category s area c p periods
     let weight := if header && p == c.first then 650 else 500
     let result := if header && p == c.first then
         label (fitLabel m (display s p) 73 12 650) 12 650 ink
+      else if tableHeading s p then label "Header" 11 500 muted
       else match s.value p with
       | .number n =>
         let str := number n
@@ -692,7 +726,7 @@ def chartBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (c : Wo
     rowOf rowHeight 4 [
       .box { width := .fixed 63, height := .fill, justify := .center } none [
         label (fitLabel m name 63 12 weight) 12 weight (if weight == 650 then ink else muted) ],
-      (if header && p == c.first then axis 0 else mark scale c.dots (numericValue s p)),
+      (if header && p == c.first then axis 0 else mark scale c.dots (plotted s p)),
       .box { width := .fill, height := .fill, justify := .center, align := .finish } none [result]]
   let title := if c.across then "Row " ++ toString (c.first.row.val + 1) else "Column " ++ letter c.first.col
   let option := fun k name ax =>
@@ -711,12 +745,17 @@ def tableBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (t : Wo
     if objectPanel s then displayToggle ui (contextual s 51 k) title on height
     else rowOf height 6 [label title 13 500 muted, label (if on then "On" else "Off") 12 600 muted]
   let rows := (starts area false).map fun p =>
-    let header := if t.header && (s.page.get p).isLabel then display s p else "Column " ++ letter p.col
+    let header := if t.header && !(display s p).isEmpty then display s p else "Column " ++ letter p.col
     let value := columnSum s area t p.col
     let result := if textWidth m value 12 600 ≤ 144 then label value 12 600 ink
       else overflow s ui (10 + p.col.val) header value
     rowOf 20 8 [label (fitLabel m header 104 12 500) 12 500 muted,
       .box { width := .fill, align := .finish } none [result]]
+  let errors := Formula.positions.any fun p =>
+    area.contains p && (!t.header || p.row != area.origin.row) &&
+      match s.value p with | .error _ => true | _ => false
+  let heading := rowOf 18 5 ([label "Numeric sums" 13 650 ink] ++
+    if errors then [.box { width := .fill } none [], label "Excl. errors" 11 500 muted] else [])
   let title := if t.name.isEmpty then "Untitled table" else t.name
   [rowOf 28 6 [
       .box { width := .fixed 165 } none [label (fitLabel m title 165 15 650) 15 650 ink],
@@ -725,7 +764,7 @@ def tableBody (m : TextMetrics) (s : Model) (ui : UI) (area : Selection) (t : Wo
       toggle 1 "Header row" t.header, toggle 2 "Alternating rows" t.stripes,
       toggle 3 "Column totals" t.totals]] ++
     if t.totals then [line, .box { width := .fill, gap := 2 } none
-      (sectionHeading "Numeric sums" :: rows)] else []
+      (heading :: rows)] else []
 
 def objectInspector (m : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : Workbook.Artifact) : Node :=
   let n := s.page.objects.length
@@ -794,9 +833,9 @@ def inspector (metrics : TextMetrics) (s : Model) (ui : UI) (width : Nat) (a : S
       line, numberChoices s ui,
       line, .box { width := .fill, gap := 4 } none [
         label "Display" 13 650 ink,
-        if s.reuse.isSome then label ("Frozen rows   " ++ toString s.frozenRows) 13 500 muted
+        if s.reuse.isSome then label (freezeSummary s) 13 500 muted
         else displayToggle ui (scopedRef s freezeBox)
-          (if s.frozenRows > 1 then s!"Freeze rows 1–{s.frozenRows}" else "Freeze row 1") (s.frozenRows > 0),
+          (freezeTitle s) (s.frozenRows > 0),
         displayToggle ui gridlinesRef "Gridlines" s.gridlines ],
       .box { height := .fill } none [], line,
       .box { width := .fill, gap := 7 } none [
