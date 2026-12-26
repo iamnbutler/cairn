@@ -19,7 +19,7 @@ def sheetCmd (w : Screen) (k : Nat) := command w ⟨33,k⟩
 def style (w : Screen) (k : Nat) := click w (scopedRef w.app ⟨36,k⟩)
 
 def amounts := send Save.fresh #[.paste "0.1\t0.2\t=A1+B1\t\t0\tTax\t=A1+\n"]
-#guard summary amounts.app == { count := 6, sum := mkRat 6 10, low := some 0, high := some (mkRat 3 10) }
+#guard summary amounts.app == { count := 6, numbers := 4, errors := 1, texts := 1, sum := mkRat 6 10, low := some 0, high := some (mkRat 3 10) }
 #guard value amounts c == .number (mkRat 3 10) && display amounts.app c == "0.3" &&
   value amounts ⟨0,6⟩ == .error .parse && source amounts ⟨0,6⟩ == "=A1+"
 def corrected := enter (click amounts ⟨16,7⟩) "=SUM(A1:B1)"
@@ -233,4 +233,11 @@ def east := send atHome #[.scroll ⟨260,220⟩ 900 0]
 #guard [true,false].all fun command =>
   visibleLast (send west #[.key .finish { command }]) && Grid.visible (send east #[.key .home { command }]) 1
 
+def textLikeNumbers := send Save.fresh #[.paste "1,000\t50%\t$12.50\tLabel\t0.5\t=1/0"]
+#guard (summary textLikeNumbers.app) ==
+  { count := 6, numbers := 1, texts := 4, errors := 1, sum := mkRat 1 2, low := some (mkRat 1 2), high := some (mkRat 1 2) }
+#guard ["Numbers", "Errors", "Text", "Numeric sum", "0.5"].all (shows textLikeNumbers) &&
+  [1,2,3,4].all (fun key => shows (click textLikeNumbers ⟨16,key⟩) "Text") &&
+  shows old "Text" && !(shows other "Text")
+#guard formatted (mkRat (-20) 100) .currency == "-$0.20" && formatted (mkRat (-20) 100) .general == "-0.2"
 end Sheet.Desktop.Tests.Live

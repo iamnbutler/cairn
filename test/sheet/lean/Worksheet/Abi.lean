@@ -12,7 +12,7 @@ def cfg : Runtime.Config := { metrics := TextMetrics.host }
 
 @[export cairn_app_init]
 def appInit (w h scalePercent : UInt32) : Runtime.State Model :=
-  Runtime.initState app cfg w h scalePercent
+  Runtime.initState (appFor cfg.metrics) cfg w h scalePercent
 
 @[export cairn_app_step]
 def appStep (s : Runtime.State Model) (events : ByteArray) : Runtime.State Model :=

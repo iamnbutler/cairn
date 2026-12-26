@@ -49,7 +49,11 @@ make -C test/sheet check
   The source spelling is significant. Changing `007` to `7`, `1.0` to `1.00` or
   `=1+1` to `=2` creates a write. Moving a caret or selecting a substring leaves
   the document untouched. The [v3 policy](../../docs/workbook.md#bounds-and-file-format)
-  preserves v2 labels even if their text looks like a new number.
+  preserves v2 labels even if their text looks like a new number. To convert a
+  legacy `1.5` label to an amount, enter a different spelling such as `1.50`
+  or use mixed grid paste. Re-entering the exact same text in the bar keeps
+  its legacy type. `1,000`, `50%` and `$12.50` remain text. For numeric percent or
+  currency, enter `0.5` or `12.50` and choose the format in the inspector.
 - Each draft change must fit the UTF-8 budget of 64 bytes for a name, 128 for
   a label or 1,024 for a number or formula. A rejected change leaves the previous
   draft and selection intact. A failure at commit, for instance exceeding the
@@ -70,7 +74,10 @@ make -C test/sheet check
 - For an optional example, paste [values.tsv](values.tsv) into A1. The dates,
   headings and row 15 formulas are ordinary editable cells. Try replacing D6:E7
   with a 2 × 2 rectangle, then Undo. Nothing in the app inserts sample content.
-  Select the data to see a count of nonempty sources and exact numeric summaries.
+  Select a label to see **Type  Text**. For a range, Count includes all nonempty
+  sources. Mixed selections show how many numbers contribute to the summary,
+  with separate counts for text and errors. Sum, minimum and maximum ignore
+  text, blanks and errors. A formula in the grid can still propagate errors.
   Values keep their full precision when displayed with rounding.
 
 ## Layout and format
@@ -80,8 +87,10 @@ the selection. General shows a terminating decimal with up to twelve places or
 the exact fraction. Decimal, dollar currency and percent show two places.
 An existing format, unchanged rename or unchanged width preserves Redo. Stored
 alignment, weight, italic and fill also render. Only number formats have editing
-controls in this version. Narrow columns use hash marks for numbers that cannot
-fit. Select the cell to see its source or inspect the value through accessibility.
+controls in this version. Negative amounts display the ASCII minus before the dollar sign, as in
+`-$0.20`. The grid uses the same Core Text advances and font settings as
+layout. Hash marks indicate numeric overflow. Select the cell to see its
+source or inspect the full value through accessibility.
 
 Drag a letter divider to preview a 40–640 point width. Release commits once,
 even after hundreds of moves. A return to the original point retains the original
@@ -210,7 +219,10 @@ signed v1 file. The command replay uses a held request queue to reopen the
 exact bytes dispatched by Save. It also checks disabled, stale, customized,
 hidden and overflow commands. Grid tests exercise AX, marked text, text
 selection, private clipboard ordering, a 400-move resize followed by two Undos
-and explicit vs implicit typing across tabs.
+and explicit vs implicit typing across tabs. The command replay opens the
+[checked v3 test fixture](amounts.sheet) to compare draw strings, bounds and
+ink at both scales for regular, bold italic, bold and italic amounts. The file
+is input to this test only.
 
 See `build/toolbar-check/*-combined.png` for offscreen evidence. Capture combines
 the AppKit window's cached titlebar with the same frame rendered from Cairn

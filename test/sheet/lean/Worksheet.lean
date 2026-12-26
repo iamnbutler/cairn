@@ -779,11 +779,15 @@ def menuBar (s : Model) : List MenuItem :=
       .button inspectorRef (if s.inspector then "Hide Inspector" else "Show Inspector") true
         (some { key := .char 'i', mods := { command := true, option := true } }) ] ]
 
-def app : App Model :=
-  { machine.toApp [.window 1 "Untitled" view, .menuBar 9 menuBar] claimInfos (some (editor initial)) with
+def appFor (metrics : TextMetrics) : App Model :=
+  { machine.toApp [.window 1 "Untitled" (fun s ui => view s ui metrics), .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
     retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 27) ||
       target.any (fun r => [16, 26, 20, 24, 35, 36].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
+
+
+/-- The replay and fuzzer use Cairn's deterministic default metrics. -/
+def app : App Model := appFor .mono
 
 end Sheet.Desktop

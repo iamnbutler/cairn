@@ -19,11 +19,11 @@ def Model.value (s : Model) (p : Pos) : Formula.Value :=
   | some c => c.values.get p
   | none => .error .limit
 
-def fixedDecimal (q : Rat) (places : Nat) : String :=
+def fixedDecimal (q : Rat) (places : Nat) (prefixText : String := "") :=
   let scale := 10 ^ places
   let n := (q.num.natAbs * scale * 2 + q.den) / (q.den * 2)
   let frac := toString (n % scale)
-  (if q.num < 0 && n != 0 then "−" else "") ++ toString (n / scale) ++
+  (if q.num < 0 && n != 0 then "-" else "") ++ prefixText ++ toString (n / scale) ++
     (if places == 0 then "" else "." ++ String.ofList (List.replicate (places - frac.length) '0') ++ frac)
 
 def formatted (q : Rat) : Workbook.NumberFormat → String
@@ -34,7 +34,7 @@ def formatted (q : Rat) : Workbook.NumberFormat → String
       | none => toString q
   | .integer => fixedDecimal q 0
   | .decimal => fixedDecimal q 2
-  | .currency => "$" ++ fixedDecimal q 2
+  | .currency => fixedDecimal q 2 "$"
   | .percent => fixedDecimal (100 * q) 2 ++ "%"
 
 def number (q : Rat) : String :=
@@ -50,6 +50,9 @@ def display (s : Model) (p : Pos) : String :=
 
 structure Summary where
   count : Nat := 0
+  numbers : Nat := 0
+  texts : Nat := 0
+  errors : Nat := 0
   sum : Rat := 0
   low : Option Rat := none
   high : Option Rat := none
@@ -59,9 +62,12 @@ def summary (s : Model) : Summary :=
   Formula.positions.foldl (fun a p =>
     if !s.page.selection.contains p || (s.page.get p).source.isEmpty then a else
     match s.value p with
-    | .number n => { count := a.count + 1, sum := a.sum + n,
-                     low := some (min n (a.low.getD n)), high := some (max n (a.high.getD n)) }
-    | _ => { a with count := a.count + 1 }) {}
+    | .number n =>
+      { a with count := a.count + 1, numbers := a.numbers + 1, sum := a.sum + n,
+               low := some (min n (a.low.getD n)), high := some (max n (a.high.getD n)) }
+    | .error _ => { a with count := a.count + 1, errors := a.errors + 1 }
+    | .blank => { a with count := a.count + 1,
+                         texts := a.texts + if (s.page.get p).isLabel then 1 else 0 }) {}
 
 def ink : Color := ⟨39, 44, 51, 255⟩
 def muted : Color := ⟨88, 97, 108, 255⟩
@@ -177,17 +183,20 @@ def cellFill : Workbook.Fill → Color
 def clipped (text : String) (n : Nat) :=
   if text.length > n then (text.take (n-1)).toString ++ "…" else text
 
-def cellText (text : String) (style : Workbook.Style) (numeric : Bool) (width : Nat) (color : Color) : Node :=
-  let font := if width < 88 then 13 else 14
+/-- Use the same font and integer advance as layout. A numeric run that
+cannot fit must never resemble a shorter, valid amount. Keep AX unabridged. -/
+def cellText (metrics : TextMetrics) (text : String) (style : Workbook.Style)
+    (numeric : Bool) (width : Nat) (color : Color) : Node :=
+  let font : Font := { size := if width < 88 then 13 else 14, tabular := true,
+                       weight := if style.bold then 700 else 400, italic := style.italic }
   let budget := width - (if width < 88 then 10 else 14)
-  let str := if !numeric || text.length * (font * 8 / 10) ≤ budget then text
+  let str := if !numeric || (text.length ≤ budget && metrics.width font text ≤ (budget : Int)) then text
     else if budget ≥ 36 then "###" else "##"
-  .text { font := { size := font, tabular := true, weight := if style.bold then 700 else 400,
-                    italic := style.italic }, color } str
+  .text { font, color } str
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
-def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
+def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
   let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
@@ -240,7 +249,7 @@ def cell (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
             value })
     [fill, .box { width := .fill, height := .fill, align, justify := .center, clip := true,
                   padding := if width < 88 then ⟨0,5,0,5⟩ else ⟨0,7,0,7⟩, border := if focus then some ⟨2, ink⟩ else none }
-      none (if value.isEmpty then [] else [cellText value style numeric width color])]
+      none (if value.isEmpty then [] else [cellText metrics value style numeric width color])]
 
 def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
   let ref := headerRef k
@@ -268,7 +277,7 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) : Node :=
 
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
-def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
+def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
   let sel := s.page.selection
   let cols := List.finRange colCount
   let selected := fun c => sel.contains ⟨sel.origin.row, c⟩
@@ -285,7 +294,7 @@ def grid (g : Geometry) (s : Model) (ui : UI) : Node :=
     let number := guide ui (colCount + r.val) g.index (toString (r.val + 1)) (sel.contains ⟨r, sel.origin.col⟩)
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [
       number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
-        none (cols.map fun c => cell g s ui ⟨r, c⟩) ]
+        none (cols.map fun c => cell metrics g s ui ⟨r, c⟩) ]
   let pinned := if s.frozenRows == 0 then [] else
     -- The trailing grip owns five points beyond the last data column.
     -- End the frozen divider at the visible cells, including after a pan.
@@ -338,12 +347,18 @@ def inspector (s : Model) (ui : UI) (width : Nat) (a : Summary) : Node :=
   let item := stat available
   let title := "Selection"
   let addressSize := if (title.length + (rangeName sel).length) * 11 ≤ available then 13 else 12
+  let mixed := a.count != a.numbers
   let stats := if sel.anchor == sel.focus then
     [item (if s.editing then "Original" else "Value") (if (w.get p).source.isEmpty then "Empty"
-      else if (display s p).isEmpty then "Blank" else clipped (display s p) 12)]
+      else if (display s p).isEmpty then "Blank" else clipped (display s p) 12)] ++
+    (if (w.get p).isLabel then [item "Type" "Text"] else [])
   else
-    [item "Count" (toString a.count), item "Sum" (number a.sum)] ++
-    (if ui.size.h < 640 && ([some a.sum, a.low, a.high].any (·.any fun v => (number v).length > 9)) then [] else [
+    [item "Count" (toString a.count)] ++
+    (if mixed then [item "Numbers" (toString a.numbers)] else []) ++
+    (if a.texts > 0 then [item "Text" (toString a.texts)] else []) ++
+    (if a.errors > 0 then [item "Errors" (toString a.errors)] else []) ++
+    [item (if mixed then "Numeric sum" else "Sum") (number a.sum)] ++
+    (if ui.size.h < 640 && (mixed || [some a.sum, a.low, a.high].any (·.any fun v => (number v).length > 9)) then [] else [
      item "Minimum" ((a.low.map (fun n => number n)).getD "—"),
      item "Maximum" ((a.high.map (fun n => number n)).getD "—")])
   .box { width := .fixed width, height := .fill, background := some wash,
@@ -378,8 +393,11 @@ def status (s : Model) (a : Summary) : Node :=
     [label state 12 550 color] ++ warning ++
     [label selection 12 450 muted, .box { width := .fill } none []] ++
     (if !s.inspector && s.page.selection.anchor != s.page.selection.focus then
-      [label ("Count  " ++ toString a.count) 12 500 muted,
-       label ("Sum  " ++ number a.sum) 12 600 ink] else [])
+      [label ("Count  " ++ toString a.count) 12 500 muted] ++
+      (if a.count == a.numbers then [] else [label ("Numbers  " ++ toString a.numbers) 12 500 muted]) ++
+      (if a.texts > 0 then [label ("Text  " ++ toString a.texts) 12 500 muted] else []) ++
+      (if a.errors > 0 then [label ("Errors  " ++ toString a.errors) 12 600 red] else []) ++
+      [label ("Sum  " ++ number a.sum) 12 600 ink] else [])
 
 def tabTitle (name : String) (width : Nat) : String :=
   let budget := (width - 15) / 8
@@ -412,7 +430,7 @@ def tabs (s : Model) (ui : UI) : Node :=
       (some { ref, label := name, checked := some active })
       [label title 13 (if active then 600 else 450) (if active then paper else muted)])
 
-def view (s : Model) (ui : UI) : Node :=
+def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let g := geometry s ui.size
   let side := g.side
   let margin := g.margin
@@ -420,7 +438,7 @@ def view (s : Model) (ui : UI) : Node :=
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
     entry s ui margin,
     .box { width := .fill, height := .fill, padding := ⟨4, margin, min 12 margin, margin⟩ } none
-      [grid g s ui] ]
+      [grid metrics g s ui] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     tabs s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none

@@ -29,7 +29,7 @@
 27	move	active	8b667597a78f9337	Freeze or unfreeze the first row
 28	move	active	a3ea5695438ffd53	Adjust the focused column
 29	move	active	6279f85849da3ec2	Save the worksheet
-30	move	active	9c493d5542e73085	Clear contents
+30	move	active	7c28c96ce4be4db3	Clear contents
 31	move	active	32c1625abdbb61bc	Undo a write
 32	move	active	c30aadb9d7ef8ba2	Redo a write
 33	move	active	5bdc0488bd291a53	Manage active sheet

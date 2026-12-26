@@ -367,7 +367,7 @@ enum SaveCheck {
         try click(16, 4)
         try step(.paste("0.1\t0.2\t=D1+E1\t-0.20\t=1+"))
         let migrated = try cells()
-        try require(migrated.prefix(7) == ["-1", "0", "", "0.1", "0.2", "0.3", "−0.2"], "migration \(migrated.prefix(8))")
+        try require(migrated.prefix(7) == ["-1", "0", "", "0.1", "0.2", "0.3", "-0.2"], "migration \(migrated.prefix(8))")
         try choose(29)
         try step(execute(1))
         try start()

@@ -228,7 +228,7 @@ def restored := send quietRead #[.reply 3 (.bytes (bytesOf reverse))]
 def refusedQuiet := send quietRead #[.reply 3 (.bytes .empty)]
 #guard !refusedQuiet.app.inspector && !refusedQuiet.app.gridlines && !refusedQuiet.app.verified &&
   refusedQuiet.app.book == quiet.app.book && shows refusedQuiet "Invalid file"
-#guard summary reopened.app == { count := 4, sum := -63, low := some (-18446744073709551616),
+#guard summary reopened.app == { count := 4, numbers := 4, sum := -63, low := some (-18446744073709551616),
                                    high := some 18446744073709551617 }
 
 -- A caret or selection is not itself a draft. Reproduce with both history
@@ -308,7 +308,7 @@ def roomyType : TextMetrics where
 
 def fitsMinimum (s : Model) : Bool :=
   let size := app.minSize s
-  let l := Layout.layout roomyType size (view s { size, focus := some (editor s) })
+  let l := Layout.layout roomyType size (view s { size, focus := some (editor s) } roomyType)
   Layout.checkPressable size l && Layout.controlsNonempty l
 
 def largeRange := (send (click fresh ⟨16, 119⟩)

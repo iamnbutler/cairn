@@ -234,9 +234,9 @@ def draftOpen := command draftClosed panel
 #guard (send draftClosed #[.menuSelect 9 undoRef]).app == draftClosed.app
 #guard (send draftOpen #[shortcut 'z']).app == { draftUndo.app with gridlines := false }
 #guard (command closed lines).app == closed.app
-#guard summary pasted.app == { count := 4, sum := 480, low := some 69, high := some 188 }
+#guard summary pasted.app == { count := 4, numbers := 4, sum := 480, low := some 69, high := some 188 }
 #guard summary edge.app == {} && shows edge "Empty"
-#guard summary (send launch #[.paste "0"]).app == { count := 1, sum := 0, low := some 0, high := some 0 }
+#guard summary (send launch #[.paste "0"]).app == { count := 1, numbers := 1, sum := 0, low := some 0, high := some 0 }
 
 -- Blank space and a checkbox must not interrupt composition between down and up.
 def primary (p : Point) : Event := .pointerDown p .primary 1 {}

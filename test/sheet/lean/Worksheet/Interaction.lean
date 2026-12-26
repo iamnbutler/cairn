@@ -146,6 +146,7 @@ def gridMotion (s : Window) (e : Event) : Bool :=
   | _ => false
 
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
+  let app := appFor cfg.metrics
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
   else
@@ -215,6 +216,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
 
 /-- Delegate world events unchanged, cancelling capture on a document switch. -/
 def windowStep (cfg : Runtime.Config) (s : Window) (event : Event) : Window × List Effect :=
+  let app := appFor cfg.metrics
   let e := localEvent s event
   match e with
   | .clock .. | .subEvent .. => Runtime.step app cfg s e

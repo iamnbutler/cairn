@@ -81,7 +81,11 @@ for labels. Direct references to them return blank, scalar arithmetic uses zero
 and aggregates skip them. For a row containing a label, 7, zero and a blank,
 COUNT returns 2 and AVERAGE returns 7/2. All references are local to one page.
 The UI formats a rational using the style's intent. Formatting never changes
-the source, the rational or its use by other cells.
+the source, the rational or its use by other cells. Decoration is never parsed
+as an amount. `1,000`, `50%` and `$12.50` are labels. The inspector identifies
+text explicitly and separates the numeric subset of a mixed selection from
+text and errors. To convert an imported v2 `1.5` label, change the spelling to
+`1.50` or use mixed grid paste. Exact re-entry in the editor is a no-op.
 
 `.paste` requires a rectangular block of unquoted whole numbers with no empty fields.
 `.pasteMixed` accepts all source kinds, including explicit empty fields. Neither

@@ -339,13 +339,24 @@ enum ToolbarCheck {
         try paste("-987654\t123456789\n-333333\t0")
         try require(shown("-987654") && shown("122135802") && shown("123456789") &&
                     shown("Sum") && !shown("Sum  122135802") && node(16, 2).value == "123456789", "numeric detail hidden")
+        let details = Set(["-987654", "122135802", "123456789"])
+        var checked = Set<String>()
         for draw in frame.draws {
-            if case let .text(_, font, _, text) = draw, font.size != 15, ["-987654", "122135802", "123456789"].contains(text) {
-                let width = TextSystem.shared.shape(font, text).offsets.last ?? 0
-                let visible = frame.ax.filter { $0.role == .text && $0.label == text }
-                try require(!visible.isEmpty && visible.allSatisfy { $0.rect.w + 1 >= width }, "clipped \(text)")
+            if case let .text(p, font, _, text) = draw, font.size != 15, details.contains(text) {
+                // Grid and inspector can now both fit the same value, in different
+                // fonts. Compare each run with the AX box at its own baseline.
+                let width = TextSystem.shared.shape(font, text).width
+                let visible = frame.ax.filter { n in
+                    let r = n.rect
+                    return ((n.role == .text && n.label == text) || (n.control?.claim == 16 && n.value == text)) &&
+                        r.x <= p.x && p.x < r.x + r.w && r.y <= p.y && p.y < r.y + r.h
+                }
+                try require(!visible.isEmpty && visible.allSatisfy { p.x + width <= $0.rect.x + $0.rect.w + 1 },
+                            "clipped \(text) at \(p), \(width) vs \(visible.map(\.rect))")
+                if font.size == 12 { checked.insert(text) }
             }
         }
+        try require(checked == details, "missing inspector details \(checked)")
         try checkGuidance("Save your edits")
         try once { try key("z") }
         try resize(size)
@@ -893,6 +904,78 @@ enum ToolbarCheck {
         toolbar.displayMode = .iconOnly
         try settle()
         try workbook()
+        // amounts.sheet was encoded by Sheet.Workbook. Rows 1–4 use regular,
+        // bold italic, bold and italic tabular amounts. Read through File → Reopen.
+        func money() throws {
+            try once { try press(29) }
+            guard case .writeFile = try request(12) else { throw SaveCheck.Failure("money Save") }
+            try settle([.reply(id: 12, .done)])
+            let bytes = try Data(contentsOf: DemoFile.package.appendingPathComponent("amounts.sheet"))
+            try once { try press(37) }
+            try require(try request(13) == .readFile(path: DemoFile.name), "money Reopen")
+            try settle([.reply(id: 13, .bytes(Array(bytes))), .pointerExit])
+            let amounts = ["$123.45", "$1234.50", "-$0.20", "-$1234.50", "$100000.00"]
+            for windowSize in [minimum, size] {
+                try resize(windowSize)
+                for scale in [1, 2] {
+                    try settle([.scale(percent: UInt32(scale * 100))])
+                    let image = try Renderer().image(frame, scale: Float(scale))
+                    var overflow = 0
+                    for row in 0..<4 {
+                        for (col, amount) in amounts.enumerated() {
+                            let cell = try node(16, UInt32(1 + row * 8 + col))
+                            let r = cell.rect
+                            let runs: [(Point, Font, String)] = frame.draws.compactMap { draw in
+                                guard case let .text(p, font, _, value) = draw,
+                                    p.y > r.y, p.y < r.y + r.h, p.x >= r.x, p.x < r.x + r.w else { return nil }
+                                return (p, font, value)
+                            }
+                            guard runs.count == 1, let (point, font, text) = runs.first else {
+                                throw SaveCheck.Failure("amount runs at \(cell.label)")
+                            }
+                            let shaped = TextSystem.shared.shape(font, text)
+                            let expected = TextSystem.shared.shape(font, amount).width
+                            let fits = expected <= r.w - 10
+                            try require(cell.value == amount && font.tabular && font.size == 13 &&
+                                (font.weight == 700) == (row == 1 || row == 2) && font.italic == (row == 1 || row == 3) &&
+                                text == (fits ? amount : "###") && point.x >= r.x + 5 &&
+                                point.x + shaped.width <= r.x + r.w - 5 &&
+                                point.y - shaped.ascent >= r.y && point.y + shaped.descent <= r.y + r.h,
+                                "wrong amount or bounds \(cell.label) \(text) \(r) \(point) width \(expected)")
+                            if row == 0 && (col == 0 || col == 2 || (col == 1 && windowSize == size)) {
+                                try require(text == amount, "ordinary amount hidden \(amount)")
+                            }
+                            if !fits { overflow += 1 }
+                            // Verify the on-screen ink itself is within the cell.
+                            let xs = (Int(r.x + 2) * scale)..<(Int(r.x + r.w - 2) * scale)
+                            let ys = (Int(r.y + 2) * scale)..<(Int(r.y + r.h - 2) * scale)
+                            let ink = xs.filter { x in ys.contains { y in image.pixel(x, y).r < 120 } }
+                            try require(!ink.isEmpty && ink.first != xs.lowerBound && ink.last != xs.upperBound - 1,
+                                        "missing or clipped ink at \(cell.label)")
+                        }
+                    }
+                    try require(overflow > 0 && frame.textInput?.text == "123.45", "amount overflow or source")
+                    let name = "amounts-\(windowSize.w)-\(scale)x"
+                    if scale == 2 { try capture(window, frame, name) }
+                    else {
+                        try image.writePNG(to: DemoFile.package.appendingPathComponent("build/toolbar-check/\(name).png"))
+                    }
+                    print("toolbar · \(name) verified 20 formatted runs, \(overflow) true overflows")
+                }
+            }
+            try click(16, 5)
+            try require(frame.textInput?.text == "100000.00", "overflow lost source")
+            try click(16, 41)
+            try require(shown("Type") && shown("Text") && frame.textInput?.text == "1,000", "text not distinguished")
+            try capture(window, frame, "text-type")
+            try settle([.key(.finish, Mods(shift: true))])
+            try require(shown("Numbers") && shown("Text") && shown("Errors") && shown("Numeric sum") &&
+                        shown("0.5"), "mixed summary")
+            try resize(minimum)
+            try capture(window, frame, "mixed-summary")
+            try resize(size)
+        }
+        try money()
         let attached = try element("^16#23")
         window.contentView = nil
         let detachedSeq = engine.lastSeq
