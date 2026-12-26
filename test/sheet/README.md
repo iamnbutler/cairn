@@ -119,7 +119,10 @@ Draft Undo takes precedence. In a cell, Undo back to the unmarked original and
 Undo once more to reach committed history. During a rename both directions stay
 in the field until submit or cancel, independent of the selected cell's text.
 A divergent draft blocks committed Redo. One history spans all pages and retains
-up to 32 snapshots. Creating, undoing and creating again never recycles a page id.
+up to 32 snapshots. Redo restores the complete state from just before Undo,
+including the active tab and selections. If you edited Sheet 2, switched to
+Sheet 1 and pressed Undo, Redo returns to Sheet 1 with the edit restored on
+Sheet 2. Creating, undoing and creating again never recycles a page id.
 
 The [model](lean/Worksheet/Model.lean) maps a full document page id to a session
 slot. A loaded book gets a new dictionary, above all previously allocated slots,

@@ -120,6 +120,10 @@ def interrupted (make : Screen → Screen) (ref : ControlRef) : Bool := Id.run d
     done.app.book == switched.app.book && done.app.doc == switched.app.doc
 #guard [grip 0, cellRef a, headerRef 0].all fun ref =>
   interrupted (command · ⟨35,0⟩) ref && interrupted (sheetCmd · 1) ref && interrupted (sheetCmd · 2) ref
+-- A raw Undo has no menu or keyboard pre-cancellation. Only the page
+-- transition can retire this held divider or rectangle before move/up.
+#guard interrupted (send · #[.undo]) (grip 0)
+#guard interrupted (send · #[.undo]) (cellRef a)
 def divider := (Grid.rect signed (grip 0)).center
 def held := send signed (#[primary divider] ++ (Array.range 400).map fun i =>
   .pointerMove ⟨divider.x + 4 + (i*7%63 : Nat), divider.y⟩)
@@ -213,6 +217,12 @@ def recoveredH16 (w : Screen) := visibleLast w && source w lastCell == "KEEP"
 #guard away.app.page.id == 1 && Grid.visible atHome 1 && atHome.ui.scrollOf xAxis == 0
 #guard [away,menuAway].all fun w =>
   recoveredH16 (send w #[.undo]) && recoveredH16 (command w undoRef) && recoveredH16 (send w #[shortcut 'z'])
+-- Redo restores the complete snapshot from just before Undo, including
+-- the page that was active at that time, even after a cross-tab write.
+def beforeUndo := command away undoRef
+def exactRedo := command beforeUndo redoRef
+#guard exactRedo.app.book == away.app.book && exactRedo.app.page.id == 1 &&
+  recoveredH16 (command exactRedo undoRef)
 def redoAway := tab (send changedH16 #[.undo, .key .home { command := true }]) 1
 #guard visibleLast (send redoAway #[shortcut 'z' true]) &&
   source (send redoAway #[shortcut 'z' true]) lastCell == "CHANGE"
