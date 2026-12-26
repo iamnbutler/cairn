@@ -40,33 +40,48 @@ public struct DocumentRecovery: Sendable {
     let candidates: [UUID]
 
     public init(_ url: URL, limit: UInt32) throws {
-        guard url.isFileURL, url.baseURL == nil, (url.host ?? "").isEmpty,
-              url.query == nil, url.fragment == nil, !url.path.utf8.contains(0),
-              url.standardizedFileURL.path == url.path else { throw DocumentFailure.unsafe }
+        let (parent, name) = try Path.literalName(url, directory: true)
         root = url
         self.limit = limit
-        let parent = url.deletingLastPathComponent().path
         let fd = try Path.Handle(open(parent, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY))
-        let name = url.lastPathComponent
-        guard !name.isEmpty, !name.contains("/"), name != ".", name != "..",
-              mkdirat(fd.fd, name, 0o700) == 0 || errno == EEXIST else { throw DocumentFailure.unsafe }
+        guard mkdirat(fd.fd, name, 0o700) == 0 || errno == EEXIST else { throw DocumentFailure.unsafe }
         folder = try Path.Handle(openat(fd.fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW))
         try Path.requirePrivate(folder, mode: 0o700)
         guard flock(folder.fd, LOCK_EX | LOCK_NB) == 0 else { throw DocumentFailure.busy }
         // Check volume and pinned parent before enumerating.
-        let probe = try Path(url.appendingPathComponent(UUID().uuidString), maxBytes: limit)
+        let probe = try Path(url.appendingPathComponent(UUID().uuidString), maxBytes: limit, noFollowParent: true)
         _ = try probe.privateSnapshot(in: folder, matching: .init(file: nil, bytes: nil))
-        candidates = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted().compactMap {
-            guard let id = UUID(uuidString: String($0.prefix(36))),
-                  $0 == Self.name(id) else { return nil }
-            return id
+        candidates = try Self.scan(folder)
+    }
+
+    private static func scan(_ folder: Path.Handle) throws -> [UUID] {
+        let fd = fcntl(folder.fd, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { throw DocumentFailure.io(errno) }
+        guard let stream = fdopendir(fd) else {
+            let code = errno
+            close(fd)
+            throw DocumentFailure.io(code)
+        }
+        defer { closedir(stream) }
+        var result = [UUID]()
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw DocumentFailure.io(errno) }
+                return result.sorted { $0.uuidString < $1.uuidString }
+            }
+            let count = Int(entry.pointee.d_namlen)
+            let file = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(count), as: UTF8.self) }
+            if let id = UUID(uuidString: String(file.prefix(36))), file == name(id) {
+                result.append(id)
+            }
         }
     }
 
     static func name(_ id: UUID) -> String { id.uuidString + ".recovery" }
 
     func path(_ id: UUID) throws -> Path {
-        try Path(root.appendingPathComponent(Self.name(id)), maxBytes: limit)
+        try Path(root.appendingPathComponent(Self.name(id)), maxBytes: limit, noFollowParent: true)
     }
 }
 

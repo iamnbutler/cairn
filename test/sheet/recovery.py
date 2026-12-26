@@ -88,10 +88,12 @@ def checkpoint(data):
 
 
 def exercise(root, child):
-    def run(home, scenario, crash=False):
+    def run(home, scenario, crash=False, parent=None):
         home.mkdir(mode=0o700, exist_ok=True)
         env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home),
                    PATH="/usr/bin:/bin", LANG="en_US.UTF-8")
+        if parent:
+            env["WORKSHEET_TEMP_PARENT"] = str(parent)
         result = subprocess.run([child, "--recovery-check", scenario, home], timeout=45,
                                 env=env, cwd=home, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -108,6 +110,29 @@ def exercise(root, child):
             require(path.stat().st_mode & 0o777 == 0o600, "item mode")
             result[path] = path.read_bytes()
         return result
+
+    # Keep the literal /private prefix on both sides of mkdir and restart.
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="cairn-recovery-") as tmp:
+        parent = Path(tmp)
+        home = root / parent.name
+        run(home, "sheet", True, parent)
+        before = items(parent)
+        require(len(before) == 1, "first launch missed literal path")
+        folder = parent / "Recovery"
+        unknown = folder / "future.recovery"
+        scratch = folder / (".cairn-" + str(uuid.uuid4()).upper())
+        scratch.mkdir()
+        for path in (unknown, scratch / "data"):
+            path.write_bytes(b"preserve")
+        run(home, "restore-sheet", parent=parent)
+        require(not next(iter(before)).exists(), "literal path restore didn't retire")
+        run(home, "empty", parent=parent)
+        real = folder.rename(parent / "Real")
+        folder.symlink_to(real, target_is_directory=True)
+        run(home, "unavailable", parent=parent)
+        require(folder.is_symlink() and unknown.read_bytes() == (scratch / "data").read_bytes() == b"preserve",
+                "unexpected recovery cleanup")
+        print("literal /private/tmp first launch, restart, stranded scratch and symlink PASS")
 
     run(root / "paths", "storage")
     unavailable = root / "denied"

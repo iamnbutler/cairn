@@ -54,8 +54,9 @@ struct LocalDocumentPath {
     private let key: String
     private let maxBytes: UInt32
 
-    init(_ url: URL, maxBytes: UInt32) throws {
-        self.maxBytes = maxBytes
+    // Foundation's standardizedFileURL can drop /private only once the
+    // leaf exists. Parse the same literal bytes before and after creation.
+    static func literalName(_ url: URL, directory: Bool = false) throws -> (parent: String, name: String) {
         guard url.isFileURL, url.baseURL == nil,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               (parts.host ?? "").isEmpty, parts.user == nil, parts.password == nil, parts.port == nil,
@@ -64,14 +65,22 @@ struct LocalDocumentPath {
               let path = parts.percentEncodedPath.removingPercentEncoding,
               path.utf8.first == 47, !path.utf8.contains(0) else { throw Failure.unsafe }
         // Split on bytes. A combining mark can share a Character with '/'.
-        let components = path.utf8.dropFirst().split(separator: 47, omittingEmptySubsequences: false)
+        var components = path.utf8.dropFirst().split(separator: 47, omittingEmptySubsequences: false)
             .map { String(decoding: $0, as: UTF8.self) }
+        if directory && components.last == "" { components.removeLast() }
         guard let leaf = components.last,
               !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0 == "..namedfork" })
         else { throw Failure.unsafe }
-        parent = "/" + components.dropLast().joined(separator: "/")
+        return ("/" + components.dropLast().joined(separator: "/"), leaf)
+    }
+
+    init(_ url: URL, maxBytes: UInt32, noFollowParent: Bool = false) throws {
+        self.maxBytes = maxBytes
+        let (parent, leaf) = try Self.literalName(url)
+        self.parent = parent
         name = leaf
-        directory = try Handle(open(parent, O_DIRECTORY | O_RDONLY | O_CLOEXEC))
+        let flags = O_DIRECTORY | O_RDONLY | O_CLOEXEC | (noFollowParent ? O_NOFOLLOW_ANY : 0)
+        directory = try Handle(open(parent, flags))
         var volume = statfs()
         guard fstatfs(directory.fd, &volume) == 0 else { throw Failure.io(errno) }
         let localAPFS = withUnsafeBytes(of: volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }

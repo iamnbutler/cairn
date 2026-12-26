@@ -11,7 +11,7 @@ import Darwin
     let check = SaveCheck.require
     let scenario: String
     let home: URL
-    var folder: URL { home.appendingPathComponent("Recovery") }
+    let folder: URL
     var original: URL { home.appendingPathComponent("Original.sheet") }
     var offers: [String] = []
     var issues: [DocumentRecovery.Issue] = []
@@ -20,9 +20,10 @@ import Darwin
     let escape = Event.key(.escape, Mods())
     let enter = Event.key(.enter, Mods())
 
-    init(_ scenario: String, _ home: URL) {
+    init(_ scenario: String, _ home: URL, _ parent: URL) {
         self.scenario = scenario
         self.home = home
+        folder = parent.appendingPathComponent("Recovery")
     }
 
     static func run(_ app: LeanApp, _ size: Size) -> Int32 {
@@ -33,10 +34,16 @@ import Darwin
               args[0].hasSuffix("/RecoveryChild") else { return 64 }
         let root = URL(fileURLWithPath: args[3], isDirectory: true)
         guard root.resolvingSymlinksInPath().path == args[3] else { return 65 }
+        var parent = root
+        if let path = env["WORKSHEET_TEMP_PARENT"] {
+            guard root.lastPathComponent.hasPrefix("cairn-recovery-"),
+                  path == "/private/tmp/" + root.lastPathComponent else { return 65 }
+            parent = URL(fileURLWithPath: path, isDirectory: true)
+        }
         NSApplication.shared.setActivationPolicy(.prohibited)
         guard NSApp.activationPolicy() == .prohibited else { return 66 }
         do {
-            try RecoveryCheck(args[2], root).exercise(app, size)
+            try RecoveryCheck(args[2], root, parent).exercise(app, size)
             print("recovery PASS \(args[2])")
             return 0
         } catch {
@@ -451,21 +458,32 @@ import Darwin
     }
 
     func measure(_ w: DocumentWindow) throws {
+        func send(_ event: Event, _ stage: String) throws {
+            let through = w.engine.send([event])
+            do { try w.drain() }
+            catch {
+                throw SaveCheck.Failure("\(stage) failed at \(through), admitted \(w.engine.lastSeq), " +
+                    "published \(w.engine.latest?.throughSeq ?? 0), shown \(w.view.shown?.throughSeq ?? 0) · \(error)")
+            }
+        }
         let row = (1...8).map(String.init).joined(separator: "\t")
         let grid = Array(repeating: row, count: 16).joined(separator: "\n")
         for i in 0..<4 {
             if i > 0 { try w.shortcut("n", shift: true); try w.drain() }
-            try w.input(.paste(grid))
+            try send(.paste(grid), "populate \(i)")
         }
         let before = try files()[0]
-        let identity = try before.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-        for i in 0..<12 { try w.input(.pointerHover(.init(x: Int32(i), y: 74))) }
-        let again = try before.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-        try check(identity?.isEqual(again) == true, "idle rewrote checkpoint")
+        let pin = try FileHandle(forReadingFrom: before)
+        defer { try? pin.close() }
+        var identity = stat(), observed = stat()
+        try check(fstat(pin.fileDescriptor, &identity) == 0, "stat checkpoint")
+        for i in 0..<12 { try send(.pointerHover(.init(x: Int32(i), y: 74)), "hover \(i)") }
+        try check(lstat(before.path, &observed) == 0 && observed.st_ino == identity.st_ino, "idle rewrote checkpoint")
         let start = Date()
-        for _ in 0..<12 { try w.input(.insertText("8")) }
+        for i in 0..<12 { try send(.insertText("8"), "edit \(i)") }
         let elapsed = Date().timeIntervalSince(start)
-        try check(w.text == String(repeating: "8", count: 12), "burst lost text")
+        try check(w.text == String(repeating: "8", count: 12) &&
+                  lstat(before.path, &observed) == 0 && observed.st_ino != identity.st_ino, "burst lost edits")
         print("4 × 128 populated cells, 12 hover frames same inode, 12 drained edits including checkpoint and frame \(elapsed)s")
         try quit([w])
     }
@@ -475,6 +493,12 @@ import Darwin
         func refuses(_ message: String, _ body: () throws -> Void) throws {
             do { try body() } catch { return }
             throw SaveCheck.Failure("accepted " + message)
+        }
+        for suffix in ["/../Recovery", "/./Recovery", "//Recovery", "/Recovery//", "/%2e%2e/Recovery",
+                       "/Recovery%2fchild", "/Recovery%00", "/Recovery?query", "/Recovery#fragment", "/..namedfork"] {
+            let base = URL(fileURLWithPath: home.path, isDirectory: false).absoluteString
+            let candidate = URL(string: base + suffix)!
+            try refuses("nonliteral root " + suffix) { _ = try RecoveryDirectory(candidate, limit: limit) }
         }
         let store = try RecoveryDirectory(folder, limit: limit)
         try refuses("second writer") { _ = try RecoveryDirectory(folder, limit: limit) }
@@ -516,6 +540,8 @@ import Darwin
         let alias = home.appendingPathComponent("Alias")
         try fm.createSymbolicLink(at: alias, withDestinationURL: folder)
         try refuses("symlink root") { _ = try RecoveryDirectory(alias, limit: limit) }
+        try refuses("symlink ancestor") { _ = try RecoveryDirectory(alias.appendingPathComponent("New"), limit: limit) }
+        try check(!fm.fileExists(atPath: folder.appendingPathComponent("New").path), "created via symlink")
         try check(chmod(folder.path, 0o755) == 0, "directory mode")
         try refuses("public directory") { _ = try RecoveryDirectory(folder, limit: limit) }
         try check(try Data(contentsOf: original) == Data(b), "link target changed")

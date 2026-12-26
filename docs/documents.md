@@ -158,7 +158,10 @@ presenters. Call the launch delegate to run startup review.
    a local APFS volume, owner-only mode 0700, no extended ACL and an
    exclusive advisory lock for the process lifetime. A second instance
    without the lock can still edit and save ordinary documents. It cannot
-   participate in recovery. Do not share the store with another writer.
+   participate in recovery. Repair any startup problem and relaunch to
+   acquire the store. The host validates literal path components, rejects
+   symlink traversal and scans through the locked directory descriptor.
+   Do not share the store with another writer.
 2. A registered Lean thread with a 64 MiB stack checks candidates one
    at a time. `inspect` consumes a bounded byte array and returns a UTF-8
    summary or empty on rejection. A choice holds the UUID, exact bytes and
@@ -191,6 +194,7 @@ rechecks. A post-rename failure can leave the new generation installed.
 Retain its pin and reread before another mutation. Cleanup checks the same
 identity and bytes before unlink. No temporary name is eligible for restore.
 An abrupt exit can strand a private scratch directory and its contents.
+Startup leaves those directories and unrecognized names untouched.
 There is no purge by age, global quota, directory fsync or guarantee against
 power loss. Writers bypassing the advisory lock can race a final comparison
 and rename or unlink. Checksums detect accidental damage and provide no

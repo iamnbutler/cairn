@@ -355,7 +355,8 @@ to the sheet or specific table being edited.
 copy is all that may survive a crash during processing or replacement.
 If the titlebar says **Recovery unavailable**, edits still work. Save to
 a file before closing. An unavailable store, unreadable copies and failed
-cleanup are reported separately. An older item may reappear after an
+cleanup are reported separately. If the store was unavailable at startup,
+relaunch after addressing the problem. An older item may reappear after an
 unconfirmed write, deletion failure or interrupted close.
 
 The store is local plaintext under
@@ -363,7 +364,8 @@ The store is local plaintext under
 Files contain the complete workbook, display name and uncommitted text,
 including sensitive entries. Keep this folder private. Copies can remain
 until you restore and save, close with Don’t Save, or explicitly discard.
-Unrecognized, malformed and newer versions are left in place. Backups and
+Unrecognized, malformed and newer versions are left in place. An abrupt
+exit can also leave private scratch files that contain your data. Backups and
 filesystem snapshots can keep older versions. This feature provides no
 encryption, secure erasure, cross-device handoff or power-loss guarantee.
 
