@@ -257,4 +257,21 @@ def extendTo (s : Screen) (key : Nat) (through : Option Nat := none) : Screen :=
   selection extended == [10,18,26] && (extended.app.page.get ⟨1,1⟩).source == "7" &&
     extended.ui.focus == some (editor extended.app) && !extended.app.editing
 
+-- The second operand is itself a formula. Its precedent is not a
+-- direct read of A1. Reversed ranges, repeated names and case are legal.
+#guard
+  let data := send launch #[.paste "=SUM(B4+E8)\t=sum(C3:B2,b2)"]
+  let indirect := send (click data ⟨16,61⟩) #[.paste "=F8"]
+  let five := send (click indirect ⟨16,62⟩) #[.paste "5"]
+  let four := send (click five ⟨16,26⟩) #[.paste "4"]
+  let a := click four ⟨16,1⟩
+  let b := click a ⟨16,2⟩
+  let inputs := inputColors a.app
+  display a.app ⟨0,0⟩ == "9" && inputs.length == 2 &&
+    inputs.lookup ⟨3,1⟩ == some blue && inputs.lookup ⟨7,4⟩ == some rose &&
+    (inputColors b.app).length == 4 &&
+    (Formula.rectangle ⟨1,1⟩ ⟨2,2⟩).all (fun p => (inputColors b.app).lookup p == some blue) &&
+    [extendTo a 2, click a ⟨16,26⟩, command a newRef, send a #[.insertText "=B1"]].all
+      (fun t => (inputColors t.app).isEmpty)
+
 end Sheet.Desktop.Tests.Grid

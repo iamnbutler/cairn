@@ -203,6 +203,7 @@ def feedback (s : Model) : String × Color :=
 
 def violet : Color := ⟨103, 56, 169, 255⟩
 def blue : Color := ⟨16, 78, 160, 255⟩
+def rose : Color := ⟨158, 40, 106, 255⟩
 def amber : Color := ⟨126, 60, 6, 255⟩
 def issueInk : Color := ⟨159, 34, 45, 255⟩
 
@@ -212,7 +213,37 @@ def diagnostic (s : Model) : Option Formula.Diagnostic :=
   | .error d => some d
   | .ok _ => none
 
-def syntaxColors (s : Model) : List TextColor :=
+/-- Only a single committed formula supplies read-only outlines. Use the
+evaluator's direct reads (no transitive traversal). Source spans only
+group those reads so both ends of a range share one ink. -/
+def inputColors (s : Model) : List (Pos × Color) := Id.run do
+  if s.inField || s.editing || s.naming || s.page.selection.anchor != s.page.selection.focus ||
+      !isFormula s then return []
+  let src := (s.page.get s.page.selection.origin).source
+  let .ok expr := Formula.parse src | return []
+  let reads := (Formula.dependencies expr).eraseDups
+  let names := reads.map fun p => (address p, p)
+  let mut marks : List (Pos × Color) := []
+  let mut span := false
+  let mut last := s.page.selection.origin
+  let mut index := 0
+  for token in Formula.tokens src do
+    if token.kind == .reference then
+      let some p := names.lookup token.text.toUpper | continue
+      if !span then index := index + 1
+      let color := match index % 4 with
+        | 1 => blue
+        | 2 => rose
+        | 3 => amber
+        | _ => violet
+      let area : Selection := ⟨if span then last else p, p⟩
+      for q in reads do
+        if area.contains q && (marks.lookup q).isNone then marks := (q, color) :: marks
+      last := p
+    span := token.text == ":"
+  return marks
+
+def syntaxColors (s : Model) (inputs : List (Pos × Color) := []) : List TextColor :=
   if !isFormula s || s.field.marked.isSome then [] else
   let issue := diagnostic s
   let items := choices s
@@ -220,7 +251,9 @@ def syntaxColors (s : Model) : List TextColor :=
     let shade := match t.kind with
       | .name | .function _ => violet
       | .number => amber
-      | .reference => blue
+      | .reference =>
+        let name := t.text.toUpper
+        ((inputs.find? fun (p, _) => address p == name).map Prod.snd).getD blue
       | .invalid => issueInk
       | _ => ink
     let bad := issue.any (fun d => d.start == t.start && d.stop == t.stop) &&
@@ -308,7 +341,7 @@ def formulaTools (metrics : TextMetrics) (s : Model) (ui : UI) (margin : Nat) (w
   | _, _ => normal
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
-def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
+def entry (s : Model) (ui : UI) (margin : Nat) (inputs : List (Pos × Color)) : Node :=
   let name := if s.tableName.isSome then "Table" else if s.naming then "Name" else address s.page.selection.origin
   let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
@@ -338,7 +371,7 @@ def entry (s : Model) (ui : UI) (margin : Nat) : Node :=
         { font := { size := 15, tabular := true }, color := ink }
         { ref := bar, role := .textField, label := if s.tableName.isSome then "Table name" else if s.naming then "Sheet name" else "Value at " ++ name }
         { s.field.view focus with
-          colors := syntaxColors s
+          colors := syntaxColors s inputs
           preferredScroll := if ui.focus == some bar then s.fieldScroll else 0
           placeholderColor := some muted
           placeholder := if s.tableName.isSome then "Table name" else if s.naming then "Sheet name" else "Value or formula",
@@ -397,7 +430,8 @@ def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color 
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
-def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Node :=
+def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
+    (input : Option Color) : Node :=
   let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
@@ -433,6 +467,10 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
   let referenced := (s.pointing.orElse fun _ => s.reuse).any (·.contains p)
   let bg := if referenced then (if ui.windowFocused then ⟨227, 240, 255, 255⟩ else band)
     else tablePaper ui s p style
+  let mark := if selected then none else input
+  let bg := match mark with
+    | some c => if bg == paper || bg == wash then selectedPaper paper c else bg
+    | none => bg
   let edge : Insets := if !selected then {} else
     ⟨if p.row == sel.origin.row then 2 else 0,
      if p.col == max sel.anchor.col sel.focus.col then 2 else 0,
@@ -442,7 +480,8 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos) 
   let color := match s.value p with | .error _ => issueInk | _ => if header then ⟨18,57,73,255⟩ else ink
   let (inset, run) := cellText metrics value style numeric width color
   -- Keep interior rules inside the outline, without cutting through its corners.
-  let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
+  let inner : Node := .box { width := .fill, height := .fill, background := some bg,
+                              border := mark.map fun c => ⟨2, c⟩ } none []
   let face := if selected && s.gridlines then
       let right := if p.col == max sel.anchor.col sel.focus.col then 0 else 1
       let bottom := if p.row == max sel.anchor.row sel.focus.row then 0 else 1
@@ -484,7 +523,8 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) (enabled : Bool) : 
 
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
-def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
+def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
+    (inputs : List (Pos × Color)) : Node :=
   -- A live drag previews its extent while the original replacement span
   -- remains available until release.
   let drag : Option Selection := do
@@ -509,7 +549,7 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) : Node :=
     let number := guide ui (colCount + r.val) g.index (toString (r.val + 1)) (sel.contains ⟨r, sel.origin.col⟩)
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [
       number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
-        none (cols.map fun c => cell metrics g s ui ⟨r, c⟩) ]
+        none (cols.map fun c => cell metrics g s ui ⟨r, c⟩ (inputs.lookup ⟨r,c⟩)) ]
   let pinned := if s.frozenRows == 0 then [] else
     -- The trailing grip owns five points beyond the last data column.
     -- End the frozen divider at the visible cells, including after a pan.
@@ -975,10 +1015,11 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let side := g.side
   let margin := g.margin
   let a := summary s
+  let inputs := inputColors s
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
-    entry s ui margin, formulaTools metrics s ui margin (if s.inspector then ui.size.w - side - 1 else ui.size.w),
+    entry s ui margin inputs, formulaTools metrics s ui margin (if s.inspector then ui.size.w - side - 1 else ui.size.w),
     .box { width := .fill, height := .fill, padding := ⟨0, margin, 4, margin⟩ } none
-      [grid metrics g s ui] ]
+      [grid metrics g s ui inputs] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     tabs metrics s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none
@@ -1002,7 +1043,9 @@ def darkPalette : List (Color × Color) :=
    (accent, active), (tint, ⟨25,72,74,255⟩), (red, ⟨255,146,142,255⟩),
    (⟨232,234,237,255⟩, ⟨53,58,65,255⟩), (⟨190,196,201,255⟩, ⟨96,102,108,255⟩),
    (⟨227,240,255,255⟩, ⟨36,62,98,255⟩), (⟨18,57,73,255⟩, ⟨225,249,255,255⟩),
-   (blue, ⟨145,199,255,255⟩), (violet, ⟨212,176,255,255⟩),
+   (blue, ⟨145,199,255,255⟩), (violet, ⟨212,176,255,255⟩), (rose, ⟨255,164,211,255⟩),
+   (selectedPaper paper blue, ⟨36,62,98,255⟩), (selectedPaper paper rose, ⟨78,42,66,255⟩),
+   (selectedPaper paper amber, ⟨76,53,32,255⟩), (selectedPaper paper violet, ⟨59,46,82,255⟩),
    (amber, ⟨255,200,124,255⟩), (issueInk, ⟨255,157,159,255⟩),
    (chartInk, ⟨67,203,188,255⟩), (lossInk, ⟨251,157,108,255⟩),
    (Frame.selectionColor, ⟨54,119,192,115⟩)] ++ surfaces.flatMap fun (a,b) =>

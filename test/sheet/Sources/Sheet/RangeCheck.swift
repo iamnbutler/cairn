@@ -31,6 +31,27 @@ extension DocumentWindow {
         try drain()
     }
 
+    func expectInputs(_ expected: [UInt32: UInt32]) throws {
+        // Match grid borders with the actual attributed source spans.
+        var outlines = [UInt32: Color]()
+        for node in shown.ax where node.control?.claim == 16 {
+            for draw in shown.draws {
+                if case let .rect(r, _, _, border?) = draw, border.width == 2,
+                   r.x == node.rect.x, r.y == node.rect.y, r.w == node.rect.w - 1, r.h == node.rect.h - 1 {
+                    outlines[node.control!.key] = border.color
+                }
+            }
+        }
+        try SaveCheck.require(Set(outlines.keys) == Set(expected.keys), "outlined \(outlines.keys)")
+        for (key, start) in expected {
+            try SaveCheck.require(shown.draws.contains {
+                if case let .textColor(i, _, color) = $0 { return i == start && color == outlines[key] }
+                return false
+            }, "formula color mismatch at \(key)")
+        }
+        try SaveCheck.require(Set(outlines.values).count == Set(expected.values).count, "shared ink")
+    }
+
     func expectCells(_ keys: [UInt32], line: Int = #line) throws {
         let actual = shown.ax.filter { $0.selected && $0.control?.claim == 16 }.compactMap { $0.control?.key }
         try SaveCheck.require(actual == keys && window.firstResponder === view &&
@@ -61,11 +82,19 @@ extension DocumentCheck {
         try neighbors()
         try d.pressCell(1)
         try check(d.text == "=SUM(B4+E8)", "lost formula")
+        try d.expectCells([1])
+        try d.expectInputs([26: 5, 61: 8])
         try d.pair("inputs")
+        try d.pressCell(3)
+        try d.expectInputs([2: 5, 10: 5, 18: 5, 26: 5, 34: 5, 42: 5])
+        try d.pair("input-range")
         try d.toolbar(11)
         try d.drain()
         try check(!d.has("Info"), "inspector still open")
+        try d.pressCell(1)
+        try d.pair("inputs-wide")
         try d.pressCell(18)
+        try d.expectInputs([:])
         try d.mouse(.leftMouseDown, d.target(18))
         for key: UInt32 in [10,2,26,2] {
             try d.mouse(.leftMouseDragged, d.target(key))
