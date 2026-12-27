@@ -12,8 +12,8 @@ extension DocumentWindow {
         try SaveCheck.require(shown.size == Size(w: Int32(w), h: Int32(h)), "content size")
     }
 
-    func pair(_ name: String) throws {
-        try input(.pointerExit)
+    func pair(_ name: String, duringDrag: Bool = false, probe: () throws -> Void = {}) throws {
+        if !duringDrag { try input(.pointerExit) }
         let baseline = shown
         for (appearance, suffix) in [(NSAppearance.Name.aqua, ""), (.darkAqua, "-dark")] {
             window.appearance = NSAppearance(named: appearance)
@@ -29,6 +29,7 @@ extension DocumentWindow {
                     }
                     return false
                 }, "appearance, focus or geometry changed at \(name)\(suffix)")
+            try probe()
             try ToolbarCheck.capture(window, shown, name + suffix)
         }
         window.appearance = NSAppearance(named: .aqua)

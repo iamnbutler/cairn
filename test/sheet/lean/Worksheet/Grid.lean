@@ -77,4 +77,103 @@ def chooseHeader (s : Model) (k : Nat) (hit : Option ControlRef) : Model :=
 
 def inlineAt (s : Model) (p : Pos) := s.inCell && p == s.page.selection.origin
 
+def fixedDecimal (q : Rat) (places : Nat) (prefixText : String := "") :=
+  let scale := 10 ^ places
+  let n := (q.num.natAbs * scale * 2 + q.den) / (q.den * 2)
+  let frac := toString (n % scale)
+  (if q.num < 0 && n != 0 then "-" else "") ++ prefixText ++ toString (n / scale) ++
+    (if places == 0 then "" else "." ++ String.ofList (List.replicate (places - frac.length) '0') ++ frac)
+
+/-- One place cancels at most one factor each of two and five. Stop as
+soon as a decimal is impossible or would exceed the source budget. -/
+def decimalPlaces (d : Nat) : Nat → Option Nat
+  | 0 => if d == 1 then some 0 else none
+  | fuel + 1 =>
+    if d == 1 then some 0 else
+    let factor := d.gcd 10
+    if factor == 1 then none else (decimalPlaces (d / factor) fuel).map Nat.succ
+
+/-- An exact rational supplies the two literals. This never embeds
+a user string, formats the source cell or copies an address into the result.
+Keep the complete result even when the receiving cell would reject it. -/
+def exactAmount (q : Rat) : String :=
+  if q.den == 1 then toString q.num else
+  let constant := "=" ++ toString q.num ++ "/" ++ toString q.den
+  match decimalPlaces q.den Workbook.maxSourceBytes with
+  | none => constant
+  | some places =>
+    let literal := fixedDecimal q places
+    if literal.utf8ByteSize ≤ Workbook.maxSourceBytes then literal else constant
+
+/-- A series is ordered by coordinates, regardless of which end the user
+grabbed first. Compute in the same rationals used by the evaluator. -/
+structure Series where
+  first : Pos
+  last : Pos
+  initial : Rat
+  step : Rat
+
+def Series.vertical (a : Series) := a.first.col == a.last.col
+
+def Series.amount (a : Series) (p : Pos) : Rat :=
+  let i : Int := if a.vertical then (p.row.val : Int) - a.first.row.val
+                 else (p.col.val : Int) - a.first.col.val
+  a.initial + Rat.ofInt i * a.step
+
+def series? (s : Model) : Option Series := do
+  let sel := s.page.selection
+  guard (!s.inField && !s.editing && !s.naming && s.generation < 16777216 &&
+    sel.anchor != sel.focus && (sel.anchor.row == sel.focus.row || sel.anchor.col == sel.focus.col))
+  let last : Pos := ⟨max sel.anchor.row sel.focus.row, max sel.anchor.col sel.focus.col⟩
+  guard (if last.col == sel.origin.col then sel.origin.row.val > 0 || last.row.val + 1 < rowCount
+         else sel.origin.col.val > 0 || last.col.val + 1 < colCount)
+  let seeds ← (Formula.rectangle sel.origin last).mapM fun p => do
+    let c := s.page.get p
+    guard (!c.legacyLabel && Formula.isAmount c.source)
+    let .number q := s.value p | none
+    return (p, q)
+  let (_, a) :: (_, b) :: rest := seeds | none
+  let series : Series := ⟨sel.origin, last, a, b - a⟩
+  guard (rest.all fun (p, q) => series.amount p == q)
+  return series
+
+def seriesRef (s : Model) := contextual s 62 0
+
+def Series.extend (a : Series) (p : Pos) : Option Workbook.SeriesFill := do
+  guard (if a.vertical then p.col == a.first.col else p.row == a.first.row)
+  let original : Selection := ⟨a.first, a.last⟩
+  guard (!original.contains p)
+  let back := p.row < a.first.row || p.col < a.first.col
+  let area : Selection := ⟨if back then a.last else a.first, p⟩
+  let cells := (Formula.rectangle area.anchor p).filter fun q => !original.contains q
+  let values ← cells.mapM fun q => do
+    let text := exactAmount (a.amount q)
+    guard (text.utf8ByteSize ≤ Workbook.maxSourceBytes && !text.startsWith "=")
+    return (q, text)
+  return ⟨area, values⟩
+
+def fillPlan (s : Model) (finish : Option Pos) : Option Workbook.SeriesFill := do
+  (← series? s).extend (← finish)
+
+/-- A drag must actually preview the destination. Ignore jitter, diagonals,
+release-only motion, a return inside the source, or an unmatched release. -/
+def fillEndpoint (s : Model) (d : Drag) : Option Pos := do
+  let some ⟨16, k⟩ := d.hit | none
+  let p ← position k
+  let a ← series? s
+  guard ((if a.vertical then d.dy else d.dx).natAbs ≥ 6)
+  guard ((a.extend p).isSome)
+  return p
+
+def releasedFill (s : Model) (d : Drag) : Option Workbook.SeriesFill := do
+  guard (d.released && !d.first && s.fillTo == fillEndpoint s d)
+  fillPlan s s.fillTo
+
+def dragSeries (s : Model) (d : Drag) : Model :=
+  if !d.released then { s with fillTo := fillEndpoint s d } else
+  let t := { s with fillTo := none }
+  match releasedFill s d with
+  | none => t
+  | some f => changeBook t (.fill f)
+
 end Sheet.Desktop

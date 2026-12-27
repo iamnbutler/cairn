@@ -7,13 +7,6 @@ public import Worksheet.Grid
 namespace Sheet.Desktop
 open Cairn
 
-def fixedDecimal (q : Rat) (places : Nat) (prefixText : String := "") :=
-  let scale := 10 ^ places
-  let n := (q.num.natAbs * scale * 2 + q.den) / (q.den * 2)
-  let frac := toString (n % scale)
-  (if q.num < 0 && n != 0 then "-" else "") ++ prefixText ++ toString (n / scale) ++
-    (if places == 0 then "" else "." ++ String.ofList (List.replicate (places - frac.length) '0') ++ frac)
-
 def formatted (q : Rat) : Workbook.NumberFormat → String
   | .general =>
     if q.den == 1 then toString q.num
@@ -63,27 +56,6 @@ def columnTotal (s : Model) (area : Selection) (t : Workbook.Table) (col : Fin c
 
 def columnSum (s : Model) (area : Selection) (t : Workbook.Table) (col : Fin colCount) : String :=
   ((columnTotal s area t col).map number).getD "—"
-
-/-- One place cancels at most one factor each of two and five. Stop as
-soon as a decimal is impossible or would exceed the source budget. -/
-def decimalPlaces (d : Nat) : Nat → Option Nat
-  | 0 => if d == 1 then some 0 else none
-  | fuel + 1 =>
-    if d == 1 then some 0 else
-    let factor := d.gcd 10
-    if factor == 1 then none else (decimalPlaces (d / factor) fuel).map Nat.succ
-
-/-- Only a committed rational can supply the two literals. This never embeds
-a user string, formats the source cell or copies an address into the result.
-Keep the complete result even when the receiving cell would reject it. -/
-def exactAmount (q : Rat) : String :=
-  if q.den == 1 then toString q.num else
-  let constant := "=" ++ toString q.num ++ "/" ++ toString q.den
-  match decimalPlaces q.den Workbook.maxSourceBytes with
-  | none => constant
-  | some places =>
-    let literal := fixedDecimal q places
-    if literal.utf8ByteSize ≤ Workbook.maxSourceBytes then literal else constant
 
 def amountFor (s : Model) (k : Nat) : Option Rat :=
   let multiple := s.page.selection.anchor != s.page.selection.focus
@@ -431,10 +403,22 @@ def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color 
   if !selected then base else if base == paper then gridTint ui else
     selectedPaper base (gridStroke ui)
 
+/-- The square is inset so that the last row and column never clip it.
+The cell and grip have disjoint hit boxes in the stack's top layer. -/
+def seriesHandle (s : Model) (ui : UI) : Node :=
+  let ref := seriesRef s
+  let hot := ui.hover == some ref || ui.pressed == some ref
+  let side := if hot then 11 else 10
+  .box { width := .fixed 12, height := .fill, justify := .finish } none [
+    .box { width := .fill, height := .fixed 12, align := .finish, justify := .finish }
+      (some { ref, drag := true, label := "Drag to extend number series" }) [
+        .box { width := .fixed side, height := .fixed side, radius := 2,
+               background := some (gridStroke ui), border := some ⟨1,paper⟩ } none [] ] ]
+
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
 def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
-    (input : Option (Selection × Color)) : Node :=
+    (input : Option (Selection × Color)) (corner : Bool) (preview : Option Rat) : Node :=
   let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
@@ -458,7 +442,8 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
   let header := (tableAt s p).any fun (area,t) => t.header && area.origin.row == p.row
   let style := (w.get p).style
   let style := { style with bold := header || style.bold }
-  let numeric := match s.value p with | .number _ => true | _ => false
+  let shown := (preview.map fun q => formatted q style.format).getD value
+  let numeric := preview.isSome || match s.value p with | .number _ => true | _ => false
   let align : Cairn.Align := match style.align with
     | .auto => if numeric then .finish else .start
     | .left => .start
@@ -482,8 +467,10 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
      if p.row == max sel.anchor.row sel.focus.row then 2 else 0,
      if p.col == sel.origin.col then 2 else 0⟩
   let shade := if outlined then stroke else if s.gridlines then rule else paper
-  let color := match s.value p with | .error _ => issueInk | _ => if header then ⟨18,57,73,255⟩ else ink
-  let (inset, run) := cellText metrics value style numeric width color
+  let color := if preview.isSome then blue else match s.value p with
+    | .error _ => issueInk
+    | _ => if header then ⟨18,57,73,255⟩ else ink
+  let (inset, run) := cellText metrics shown style numeric (if corner then width - 6 else width) color
   -- Keep interior rules inside the outline, without cutting through its corners.
   let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
   let face := if outlined && s.gridlines then
@@ -494,12 +481,15 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
     else inner
   let fill : Node := .box { width := .fill, height := .fill, background := some shade,
                             padding := if outlined then edge else ⟨0, 1, 1, 0⟩ } none [face]
-  .box { axis := .stack, width := .fixed width, height := .fill, clip := true }
-    (some { ref, label := address p, selected, drag := true,
-            value })
-    [fill, .box { width := .fill, height := .fill, align, justify := .center, clip := true,
-                  padding := ⟨0,inset,0,inset⟩, border := if focus then some ⟨2, ink⟩ else none }
-      none (if value.isEmpty then [] else [run])]
+  let body : Control := { ref, label := address p, selected, drag := true, value }
+  let text : Node :=
+    .box { width := .fill, height := .fill, align, justify := .center, clip := true,
+           padding := ⟨0, if corner then 10 else inset, 0, inset⟩, border := if focus then some ⟨2, ink⟩ else none }
+      none (if shown.isEmpty then [] else [run])
+  let stack : Style := { axis := .stack, width := .fixed width, height := .fill, clip := true }
+  if !corner then .box stack (some body) [fill, text] else
+    .box stack none [fill, text, .box { axis := .row, width := .fill, height := .fill } none [
+      .box { width := .fill, height := .fill } (some body) [], seriesHandle s ui ]]
 
 def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
   let ref := headerRef k
@@ -538,6 +528,14 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
     return ⟨← position k, ← position j⟩
   let s := { s with pointing := drag.orElse fun _ => s.pointing }
   let sel := s.page.selection
+  let series := series? s
+  let preview := if ui.pressed == some (seriesRef s) then s.fillTo.bind fun p =>
+    series.bind fun a => (a.extend p).map fun f => (a, f)
+    else none
+  let body := fun (p : Pos) =>
+    let planned := preview.filter fun (_, f) => f.area.contains p && !sel.contains p
+    let mark := (planned.map fun (_, f) => (f.area, blue)).orElse fun _ => inputs.lookup p
+    cell metrics g s ui p mark (series.any (·.last == p)) (planned.map fun (a, _) => a.amount p)
   let cols := List.finRange colCount
   let selected := fun (c : Fin colCount) => sel.contains ⟨sel.origin.row, c⟩
   let bg := fun c => if selected c then gridTint ui else wash
@@ -553,7 +551,7 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
     let number := guide ui (colCount + r.val) g.index (toString (r.val + 1)) (sel.contains ⟨r, sel.origin.col⟩)
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [
       number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
-        none (cols.map fun c => cell metrics g s ui ⟨r, c⟩ (inputs.lookup ⟨r,c⟩)) ]
+        none (cols.map fun c => body ⟨r,c⟩) ]
   let pinned := if s.frozenRows == 0 then [] else
     -- The trailing grip owns five points beyond the last data column.
     -- End the frozen divider at the visible cells, including after a pan.
@@ -943,6 +941,9 @@ def status (metrics : TextMetrics) (ui : UI) (s : Model) (a : Summary) : Node :=
   let selection := if kind == red || s.notice == .ready || s.notice == .updated then
       if s.page.selection.anchor == s.page.selection.focus then "" else "Selected " ++ rangeName s.page.selection
     else message
+  let selection := if ui.pressed == some (seriesRef s) then
+      (s.fillTo.map fun p => "Fill through " ++ address p ++ " · Esc to cancel").getD "Drag along the series"
+    else selection
   let inInspector := s.inspector && s.visiblePanel == .info && s.canClose && s.files.binding.isSome
   let warning := if color != red || inInspector then [] else
     let detail := if s.editing then "Editing" else if s.doc.dirty then "Unsaved changes"

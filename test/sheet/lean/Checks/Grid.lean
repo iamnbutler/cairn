@@ -274,4 +274,68 @@ def extendTo (s : Screen) (key : Nat) (through : Option Nat := none) : Screen :=
     [extendTo a 2, click a ⟨16,26⟩, command a newRef, send a #[.insertText "=B1"]].all
       (fun t => (inputColors t.app).isEmpty)
 
+def dragFill (s : Screen) (target : Nat) : Screen :=
+  let start := (rect s (seriesRef s.app)).center
+  let finish := (rect s ⟨16,target⟩).center
+  send s #[primary start, .pointerMove finish, upAt finish]
+
+def seedNumbers := send (click launch ⟨16,2⟩) #[.paste "1\n2\n3"]
+#guard
+  let s := seedNumbers
+  let ref := seriesRef s.app
+  let h := (rect s ref).center
+  let p := (rect s ⟨16,42⟩).center
+  let preview := send s #[primary h, .pointerMove p]
+  let next := send preview #[upAt p]
+  let undo := send next #[.undo]
+  let redo := send undo #[.redo]
+  hitRef s.laid h == some ref && Layout.checkPressable s.ui.size s.laid &&
+    Layout.controlRectsNonempty s.laid && preview.app.fillTo == some ⟨5,1⟩ &&
+    preview.app.book == s.app.book && preview.app.doc == s.app.doc &&
+    next.app.fillTo.isNone && next.app.page.copyTSV == "1\n2\n3\n4\n5\n6\n" &&
+    next.ui.focus == some (editor next.app) && next.app.book.past.length == s.app.book.past.length + 1 &&
+    undo.app.book.current == s.app.book.current && redo.app.book == next.app.book &&
+    history.check next.app && (Workbook.decode (bytesOf next.app.book.current)).toOption == some next.app.book.current
+
+#guard
+  let s := seedNumbers
+  let h := (rect s (seriesRef s.app)).center
+  let point := fun key => (rect s ⟨16,key⟩).center
+  let p := point 42
+  let preview := send s #[primary h, .pointerMove p]
+  let quiet := fun (t : Screen) => t.app.book == s.app.book && t.app.fillTo.isNone
+  quiet (send s #[primary h, upAt h]) && quiet (send s #[primary h, upAt p]) &&
+    quiet (send preview #[upAt (point 34)]) && quiet (dragFill s 43) && quiet (dragFill s 10) &&
+    [Event.key .escape {}, .windowFocus false, .pointerExit, .pointerHover p, .resize ⟨980,640⟩].all
+      (fun stop => quiet (send preview #[stop, .pointerMove p, upAt p]))
+
+#guard
+  let s := send (click launch ⟨16,27⟩) #[.paste "9\t6\t3"]
+  let back := extendTo (click s ⟨16,29⟩) 27
+  let up := send (click launch ⟨16,25⟩) #[.paste "-2\n-0.75\n0.5"]
+  let tenth := send launch #[.paste "0.1\t0.2\t0.3"]
+  (dragFill back 25).app.page.copyTSV == "15\t12\t9\t6\t3\n" &&
+    (dragFill back 32).app.page.copyTSV == "9\t6\t3\t0\t-3\t-6\n" &&
+    (dragFill up 1).app.page.copyTSV == "-5.75\n-4.5\n-3.25\n-2\n-0.75\n0.5\n" &&
+    (dragFill tenth 6).app.page.copyTSV == "0.1\t0.2\t0.3\t0.4\t0.5\t0.6\n"
+
+-- An 8-point drift from the grip center crosses the column boundary.
+-- Only the source column may change. A true diagonal cancels.
+#guard
+  let s := seedNumbers
+  let h := (rect s (seriesRef s.app)).center
+  let r := rect s ⟨16,42⟩
+  let drift : Point := ⟨h.x + 8, r.center.y⟩
+  let done := send s #[primary h, .pointerMove drift, upAt drift]
+  let above : Point := ⟨h.x, h.y - 12⟩
+  hitRef s.laid drift == some ⟨16,43⟩ &&
+    done.app.page.copyTSV == "1\n2\n3\n4\n5\n6\n" && (done.app.page.get ⟨5,2⟩).source.isEmpty &&
+    selection (send s #[primary above, upAt above]) == [18] &&
+    (dragFill s 43).app.book == s.app.book &&
+    app.update done.app (.drag (seriesRef s.app) ⟨h,drift,some ⟨16,42⟩,false,true⟩) == (done.app, [])
+
+#guard ["1", "1\n2\n4", "1\n\n3", "a\nb", "1\n=2", "1\t2\n3\t4", "1\t2\t3\t4\t5\t6\t7\t8"].all fun text =>
+  let s := send launch #[.paste text]
+  (series? s.app).isNone && (find s.laid (seriesRef s.app)).isNone
+
 end Sheet.Desktop.Tests.Grid

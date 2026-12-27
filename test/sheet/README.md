@@ -63,8 +63,12 @@ never the Save destination. File → New always opens a blank workbook.
   app restores its previous pan. Undo and Redo reveal the restored focus.
   An explicit grid navigation key reveals even a destination already selected.
   Pan and window presentation stay in the session.
-- Click a cell, drag a rectangle in any direction, or extend it with Shift and
-  the arrow keys. The top-left corner is the write origin and appears in the bar.
+- Click a cell or drag a rectangle in any direction. Shift-click, Shift-drag
+  and Shift-arrow extend from the original anchor, even when crossing it.
+  The top-left corner is the write origin and appears in the bar. There is
+  one contiguous selection. Command-click selects a single cell.
+  After typing a number, you can drag from empty space to its right into
+  another cell. Drag across the text itself to select characters.
   **Edit → Select All** (⌘A) selects A1:H16 on the active grid. In an
   editor it selects text and leaves the cell selection alone.
   Arrows move from the focus end. Drag headings to select rows or columns.
@@ -72,6 +76,14 @@ never the Save destination. File → New always opens a blank workbook.
   at A1 transfers focus to Gridlines without submitting, in every panel.
   Space toggles Gridlines while keeping focus there. Tab returns to the grid.
   With the inspector hidden Tab wraps.
+- Select two or more evenly spaced numbers in one row or column to show
+  the square in the lower-right corner. Drag along the same axis past
+  either end. The grid previews the new values in blue. For example,
+  select B1:B3 containing 1, 2, 3 and drag to B6 to fill 4, 5, 6.
+  Release over the previewed destination to replace those cells, keeping
+  their formats. Escape cancels. One Undo restores the old cells and
+  selection. This works on signed numbers and decimals. Mixed ranges,
+  formulas and irregular steps have no handle.
 - **Tab submits when moving to a neighbor.** Start at C1 containing `99`.
   Type `=SUM(` or `=A17` with no completion open. Tab writes exactly that
   source, including the error, and moves to D1. Shift-Tab writes it and moves
@@ -86,7 +98,10 @@ never the Save destination. File → New always opens a blank workbook.
   argument picking and proposed destinations have dedicated gestures below.
 - Type labels, ordinary signed decimals or [formulas](../../docs/sheet-formula.md)
   such as `=SUM(B2:B14)`. Formula references are local to a sheet. The grid shows
-  computed values or errors. Select an error to correct its original text.
+  computed values or errors. Select a formula to see its direct inputs
+  outlined in colors matching the bar. An input range has one perimeter.
+  These outlines leave the selection and the cell formats alone.
+  Select an error to correct its original text.
   The source spelling is significant. Changing `007` to `7`, `1.0` to `1.00` or
   `=1+1` to `=2` creates a write. Moving a caret or selecting a substring leaves
   the document untouched. The [legacy label policy](../../docs/workbook.md#bounds-and-file-format)
@@ -288,6 +303,7 @@ Hover a button to see its command and shortcut, when available.
 | Insert → Sheet | ⇧⌘N | ^24 |
 | Sheet actions, name editor and tabs | | ^33, ^56, ^35 |
 | Cells, headers, shared editor | | ^16, ^20, ^25 |
+| Drag the corner to extend a numeric series | | ^62 |
 | Resize, freeze and width commands | | ^43, ^44, ^45 |
 | Inspector, gridlines, row spacing and formats | | ^11, ^12, ^21, ^50 |
 | Insert → Table, Chart | | ^46, ^47 |
@@ -517,6 +533,11 @@ The [ledger](claims.lock) records old meanings and retirements.
 field effects, mixed paste and history. Successful Add selects the fresh id.
 Switch changes only the active id after submit. Undo after Delete restores
 the submitted snapshot. The allocator stays above all previous ids.
+[Checks.Grid](lean/Checks/Grid.lean) exercises pointer anchors, formula
+inputs, exact series in both directions, cancellation and history.
+[RangeCheck](Sources/Sheet/RangeCheck.swift) drives the linked window's
+mouse responders, verifies the painted formula colors, copies to a private
+board, and saves and reopens a filled workbook in an isolated directory.
 [Checks.Save](lean/Checks/Save.lean) checks the request bytes, a late success
 after Undo and protection after a failed read.
 [Checks.Live](lean/Checks/Live.lean) exercises spelling, v2 interpretation,

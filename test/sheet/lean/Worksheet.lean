@@ -356,6 +356,34 @@ move ^30 clearContents (s : Model) (k : Nat) "Clear contents" in ^9 where
       apply change_exact s .clear _ rfl rfl
       intro h; simp only [perform, h]
 
+theorem fill_exact (s : Model) (f : Workbook.SeriesFill) :
+    checkedWrite s (changeBook s (.fill f)) (s.page.fill f) := by
+  apply change_exact s (.fill f) _ rfl rfl
+  intro h; simp only [perform, h]
+
+move ^62 fillSeries (s : Model) (k : Nat) "Extend a numeric series" in ^1 where
+  does "Drag the corner of an evenly spaced row or column of numbers."
+  sees "Preview leaves the workbook alone. Release writes the extension in one undoable step."
+  enabled := k == (seriesRef s).key && (series? s).isSome
+  on drag (d : Drag)
+    emit := focusEditor (dragSeries s d)
+    post t := if !d.released then t = { s with fillTo := fillEndpoint s d } else
+      t.fillTo = none ∧
+      match releasedFill s d with
+      | none => sameDocument s t
+      | some f => checkedWrite s t (s.page.fill f)
+    sound := by
+      intro s k d _
+      simp only [post, emit, focusEditor, dragSeries]
+      split
+      · rfl
+      · cases releasedFill s d with
+        | none => exact ⟨rfl, rfl, rfl⟩
+        | some f =>
+          constructor
+          · unfold changeBook; dsimp only; split <;> rfl
+          · exact fill_exact { s with fillTo := none } f
+
 retire ^18 move "Resize a column" because "^26 uses durable workbook snapshots and preserves the page allocator."
 
 retire ^26 move "Resize a column" because "^43 suspends this metadata write while reviewing a formula destination."
@@ -1030,7 +1058,14 @@ invariant ^6 history "Undo and redo share a 32-snapshot limit" for machine where
     (Move.all_cons (reopenWorksheet.preserves _ fun s _ _ h => by
       change bounded (requestRead s).1
       unfold requestRead; split <;> exact h)
-      Move.all_nil))))))))))))))))))))))))))))))))))
+    (Move.all_cons (fillSeries.preserves _ fun s k d _ h => by
+      change bounded (dragSeries s d)
+      unfold dragSeries; split
+      · exact h
+      · dsimp only; split
+        · exact h
+        · exact change_bound (.fill _) h)
+      Move.all_nil)))))))))))))))))))))))))))))))))))
   receive := receive_bound
 
 def claimInfos : List ClaimInfo := claims%
@@ -1086,7 +1121,7 @@ def appFor (metrics : TextMetrics) : App Model :=
   { machine.toApp [.window 1 "Untitled" (fun s ui => view s ui metrics), .menuBar 9 menuBar] claimInfos (some (editor initial)) with
     initEffects := bootstrap.2
     retainField := fun target => target.isNone || target == some gridlinesRef || target.any (·.claim == 44) ||
-      target.any (fun r => [16, 43, 20, 24, 35, 40, 41, 49, 50, 51, 52, 53, 55].contains r.claim)
+      target.any (fun r => [16, 43, 20, 24, 35, 40, 41, 49, 50, 51, 52, 53, 55, 62].contains r.claim)
     minSize := fun _ => ⟨864, 580⟩ }
 
 

@@ -13,12 +13,36 @@ structure State where
   future : List Snapshot := []
 deriving BEq, Repr, DecidableEq
 
+/-- One range extension, with authored values only for the new cells. -/
+structure SeriesFill where
+  area : Selection
+  values : List (Pos × String)
+deriving BEq, Repr, DecidableEq
+
+def SeriesFill.source (f : SeriesFill) (original : Selection) (pos : Pos) : Option String :=
+  if f.area.contains pos && !original.contains pos then f.values.lookup pos else none
+
+def Page.fill (p : Page) (f : SeriesFill) : Page :=
+  { p with selection := f.area, cells := .ofFn fun r => .ofFn fun c =>
+      let old := p.get ⟨r,c⟩
+      match f.source p.selection ⟨r,c⟩ with
+      | some text => { old with source := text, legacyLabel := false }
+      | none => old }
+
+theorem fill_get (p : Page) (f : SeriesFill) (pos : Pos) :
+    (p.fill f).get pos =
+      match f.source p.selection pos with
+      | some text => { p.get pos with source := text, legacyLabel := false }
+      | none => p.get pos := by
+  simp only [Page.get, Page.fill, Vector.getElem_ofFn]
+
 inductive Action where
   | select (anchor focus : Pos)
   | edit (text : String)
   | paste (tsv : String)
   | pasteMixed (tsv : String)
   | clear
+  | fill (series : SeriesFill)
   | style (patch : StylePatch)
   | objects (items : List Artifact)
   | resize (col : Fin colCount) (width : Option Nat)
@@ -155,6 +179,7 @@ def State.apply (s : State) (a : Action) : Except Error State :=
   | .paste tsv => s.commit ((p.paste tsv true).map b.replace)
   | .pasteMixed tsv => s.commit ((p.paste tsv false).map b.replace)
   | .clear => s.commit (.ok (b.replace (p.mapSelected fun c => { c with source := "", legacyLabel := false })))
+  | .fill series => s.commit (.ok (b.replace (p.fill series)))
   | .objects items => s.commit (.ok (b.replace { p with objects := items }))
   | .style patch =>
     s.commit (.ok (b.replace (p.mapSelected fun c => { c with style := c.style.apply patch })))

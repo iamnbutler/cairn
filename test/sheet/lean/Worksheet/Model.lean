@@ -132,6 +132,7 @@ structure Model where
   offerNames : Bool := false
   pointing : Option Selection := none
   rangePress : Option (Pos × Point) := none
+  fillTo : Option Pos := none
   files : Files := {}
 deriving BEq, Repr
 

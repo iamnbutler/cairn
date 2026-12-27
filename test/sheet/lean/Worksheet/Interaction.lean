@@ -104,10 +104,24 @@ def localEvent (s : Window) (e : Event) : Event :=
     if Shown.windowPlace s.surfaces == some p && localEv.isLocal then localEv else e
   | _ => e
 
+/-- The center of the corner is only six points from the next row and
+column. Allow a small cross-axis slip over that seam. A diagonal, missing
+hit, or a change of longitudinal target cannot redirect the write. -/
+def alignSeries (s : Model) (d : Drag) : Drag := Id.run do
+  let some ⟨16,k⟩ := d.hit | return d
+  let some p := position k | return d
+  let a := s.page.selection
+  let vertical := a.anchor.col == a.focus.col
+  let (along, across) := if vertical then (d.dy, d.dx) else (d.dx, d.dy)
+  if across.natAbs > 10 || along.natAbs ≤ across.natAbs then return d
+  let q : Pos := if vertical then ⟨p.row, a.anchor.col⟩ else ⟨a.anchor.row, p.col⟩
+  return { d with hit := some (cellRef q) }
+
 /-- A header or a point outside the grid has no cell hit. Clamp it to a real
 visible coordinate without changing the identity of the drag source. -/
 def endpoint (s : Window) : Cairn.Action → Cairn.Action
   | .drag ref d =>
+    if ref.claim == 62 then .drag ref (alignSeries s.app d) else
     if (ref.claim == 16 || ref.claim == 20) && !(d.hit.any (·.claim == 16)) then
       .drag ref { d with hit := some (cellRef (edgeCell s.app s.ui d.point)) }
     else .drag ref d
@@ -271,14 +285,32 @@ def extendPointer (s r : Window) (e : Event) (acts : List Cairn.Action) :
   | [.drag ⟨16,_⟩ d] => return (r, emit d)
   | _ => return (r, acts)
 
+/-- The top hit layer splits off the 12-point corner as a sibling of
+the cell. Route presses in the short strip above that square to the cell.
+Never enlarge the fill hit area into the digits or the next cell. -/
+def cellPoint (s : Window) (p : Point) : Point := Id.run do
+  if s.app.page.selection.anchor == s.app.page.selection.focus then return p
+  let some grip := find s.laid (seriesRef s.app) | return p
+  let r := grip.node.rect
+  let h := (geometry s.app s.ui.size).row
+  let above : Rect := ⟨r.x, r.y + r.h - h, r.w, h - r.h⟩
+  if (above.inter grip.node.clip).contains p then return { p with x := r.x - 1 }
+  return p
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let app := appFor cfg.metrics
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
   else
-  let (r, actions) := formulaRoute cfg s e
+  let routedEvent := match e with
+    | .pointerDown p .primary n mods => Event.pointerDown (cellPoint s p) .primary n mods
+    | .pointerUp p .primary mods => Event.pointerUp (cellPoint s p) .primary mods
+    | _ => e
+  let (r, actions) := formulaRoute cfg s routedEvent
+  let filling := s.ui.pressed == some (seriesRef s.app)
   let r := match e with
-    | .menuSelect _ ref => if ref == inspectorRef then r else cancelPress r
+    | .menuSelect _ ref => if ref == inspectorRef && !filling then r else cancelPress r
+    | .resize .. | .scroll .. | .pointerExit => if filling then cancelPress r else r
     | .key .. => cancelPress r
     | _ => r
   if actions.isEmpty && s.app.highlighted == r.app.highlighted && UI.same r.ui s.ui && !gridMotion s e then (r, [])
@@ -307,6 +339,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
   let t := if rollback then { s.app with notice := .tooLong } else c.app
   let switched := t.slot != s.app.slot
   let r := if switched then cancelPress r else r
+  let t := if r.ui.pressed == some (seriesRef t) then t else { t with fillTo := none }
   let t := if r.ui.pressed.any (·.claim == 43) then t else { t with basis := (0, none), preview := none }
   let t := if !switched then t else
     let retained := fun id =>
