@@ -7,10 +7,9 @@ import Security
 /// is generated here; nothing reads, prints or touches a Keychain item it didn't create.
 ///
 /// - `effects.secret.keychain`: random writes, reads, overwrites and deletes over a few accounts,
-///   against a dictionary model, on the in-memory store and, locally, on the real login keychain
-///   under a throwaway service (`dev.cairn.fuzz-trusted.keychain.<pid>.<random>`; each case
-///   deletes the items it made). The live part is skipped when `CI` is set (no login keychain on
-///   a CI runner, and nothing may prompt there) or `CAIRN_FUZZ_KEYCHAIN=0`; the counter says so.
+///   against a dictionary model on the in-memory store. Only with `CAIRN_FUZZ_KEYCHAIN=1` and
+///   `CI` unset, also check the login keychain under a throwaway service
+///   (`dev.cairn.fuzz-trusted.keychain.<pid>.<random>`; each case deletes the items it made).
 ///   Through the world: `forgetSecret` answers `done`, also twice; an `http` whose Keychain secret
 ///   is missing answers `failed notFound` and reaches no server (a `URLProtocol` stub); one whose
 ///   item is there sends `scheme ++ value`. The live items are not synchronizable and carry the
@@ -42,9 +41,9 @@ final class SecretsSuite: Suite {
     ]
 
     var session: URLSession!
-    /// The live store, or nil when the live check is skipped (and why).
-    var live: KeychainStore?
-    var skipReason = ""
+    /// The hammer can be invoked directly, without running setUp.
+    private static let skipReason = liveKeychainSkipReason(ProcessInfo.processInfo.environment)
+    private var live: KeychainStore?
     /// Whether this process has run the concurrency check (once per worker: it takes seconds).
     var hammered = false
 
@@ -54,12 +53,7 @@ final class SecretsSuite: Suite {
         let c = URLSessionConfiguration.ephemeral
         c.protocolClasses = [StubProtocol.self]
         session = URLSession(configuration: c)
-        let env = ProcessInfo.processInfo.environment
-        if env["CI"] != nil {
-            skipReason = "CI"
-        } else if env["CAIRN_FUZZ_KEYCHAIN"] == "0" {
-            skipReason = "CAIRN_FUZZ_KEYCHAIN=0"
-        } else {
+        if Self.skipReason == nil {
             var g = SystemRandomNumberGenerator()
             live = KeychainStore(service: "dev.cairn.fuzz-trusted.keychain.\(getpid()).\(String(g.next(), radix: 36))")
         }
@@ -98,8 +92,10 @@ final class SecretsSuite: Suite {
         let tag = "c\(String(g.next(), radix: 36))"
         let accounts = (0..<3).map { "\(tag)-\($0)" }
         var stores: [(String, any SecretStore)] = [("memory", MemoryStore())]
-        if let live, g.chance(1, 2) { stores.append(("keychain", live)) } else if live == nil {
-            r.count(c, "liveSkipped:\(skipReason)")
+        if let reason = Self.skipReason {
+            r.count(c, "liveSkipped:\(reason)")
+        } else if let live, g.chance(1, 2) {
+            stores.append(("keychain", live))
         }
         for (label, store) in stores {
             defer { for a in accounts { _ = store.delete(a) } }
@@ -201,6 +197,10 @@ final class SecretsSuite: Suite {
     /// the item to build its header) and `http` capturing a field into an item, both against the
     /// stub. Deletes its items at the end. Exit 0, or 1 with the first unexpected answer on stderr.
     static func hammer(service: String) -> Never {
+        if let reason = skipReason {
+            FileHandle.standardError.write(Data("keychain hammer disabled (\(reason))\n".utf8))
+            exit(2)
+        }
         precondition(service.hasPrefix("dev.cairn.fuzz-trusted.keychain."), "the hammer only touches throwaway services")
         let store = KeychainStore(service: service)
         let accounts = hammerAccounts
@@ -509,7 +509,8 @@ final class SecretsSuite: Suite {
     }
 
     func describe(_ g: inout SplitMix, reproDir: URL, caseIndex: Int) -> String {
-        "Keychain store model check\(live == nil ? " (live skipped: \(skipReason))" : " and the live keychain") and http capture against a stub"
+        let mode = Self.skipReason.map { " (live skipped: \($0))" } ?? " and the live keychain"
+        return "Keychain store model check\(mode) and http capture against a stub"
     }
 }
 

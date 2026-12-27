@@ -60,7 +60,7 @@ check for each (`make fuzz-trusted`). Each has its entry below.
 
 | Claim | Assumption | Fuzz check |
 |---|---|---|
-| ^972 `hostKeychain` | The Keychain keeps what it was given for this app, one Security call at a time | `effects.secret.keychain` (with `keychain.concurrent`, live) |
+| ^972 `hostKeychain` | The Keychain keeps what it was given for this app, one Security call at a time | `effects.secret.keychain` (in memory by default, live checks including `keychain.concurrent` by local opt-in) |
 | ^973 `hostCapture` | Captured reply fields go to the Keychain and never to Lean | `effects.http.capture` |
 | ^974 `hostHttpSecret` | `http` sends a secret header from the Keychain as from the environment, and a request with a secret never follows a redirect | `effects.http` |
 | ^975 `hostEnvSecret` | An environment secret is read from the environment or its file, and never shown (reissues ^971 now that a secret can be a Keychain item) | `effects.secret` |
@@ -957,24 +957,27 @@ a value's leading byte order mark (`String(data:encoding:)` strips one); it now 
 `String(validating:as:)`.
 
 **Evidence.**
-- **Fuzzed** (`effects.secret.keychain`): random writes (generated text: ASCII, edge Unicode,
-  quotes, backslashes, empty values, values of 500–3000 characters), reads, overwrites,
-  deletes and `forgetSecret` over three accounts, against a dictionary model, on the in-memory
-  store and on the **live login keychain** under a throwaway service
-  (`dev.cairn.fuzz-trusted.keychain.<pid>.<random>`), every account checked at the end and
-  each case deleting the items it made and checking they're gone; the live items' attributes
-  (service, account, not synchronizable, no access group). Through the world with a stub
-  server: a Keychain secret's value is sent as `scheme ++ value`, a missing item is `notFound`
-  and reaches no server, `forgetSecret` answers `done` twice; the value is in no reply, event
-  bytes, event dump or debug description. **Concurrency** (`keychain.concurrent`, once per
-  worker): a child process makes 6 × 40 calls at once on one throwaway service (reads, writes,
-  deletes, `forgetSecret`, `http` reading a Keychain secret for its header, `http` capturing into
-  an item) and must finish in 30 s; on a hang the parent kills it and fails the check, and either
-  way deletes its items (a deadlocked process can't, and only the same executable may). Without
-  the queue it hangs every time; with it, about 3 s. The live part is skipped when `CI` is set
-  (a CI runner has no unlocked login keychain, and nothing may prompt there) or with
-  `CAIRN_FUZZ_KEYCHAIN=0`; the counter `liveSkipped:<reason>` says so, as ^968's "not checked
-  live" does. The fuzzer never reads, prints or deletes an item outside its own service.
+- **In memory** (`effects.secret.keychain`). Each case compares random writes, reads,
+  overwrites, deletes and `forgetSecret` over three accounts with a dictionary model. Values
+  include ASCII, edge Unicode, quotes, backslashes, empty strings and 500–3000 character strings.
+  The case checks every account at the end, deletes its items and checks they're gone.
+  Through the world with a stub server, a secret is sent as `scheme ++ value`, a missing item
+  returns `notFound` without reaching the server and `forgetSecret` answers `done` twice.
+  The value is in no reply, event bytes, event dump or debug description.
+- **Live login keychain** (off by default). Only an exact `CAIRN_FUZZ_KEYCHAIN=1` with `CI`
+  unset enables live checks. They can prompt for Keychain access. With `CI` set to any value,
+  or the flag unset, `0` or invalid, each case records `liveSkipped:<reason>` and provides
+  only in-memory and stub evidence. When enabled, the fuzzer also samples the model check
+  on a throwaway service (`dev.cairn.fuzz-trusted.keychain.<pid>.<random>`) and checks item
+  attributes (service, account, not synchronizable, no access group). It never reads, prints
+  or deletes an item outside its own service.
+- **Live concurrency** (`keychain.concurrent`, once per worker). The child checks the same
+  opt-in independently, including when invoked directly. Six threads make 40 calls each
+  on one throwaway service (reads, writes, deletes, `forgetSecret`, `http` reading a secret
+  for its header and `http` capturing into an item). If the child hangs for 30 s, the parent
+  kills it and fails the check. Either way the parent deletes the items (a deadlocked process
+  can't, and only the same executable may). Without the queue it hangs every time. With the
+  queue it takes about 3 s.
 
 ### Captured reply fields go to the Keychain and never to Lean (`assume`, ^973)
 
