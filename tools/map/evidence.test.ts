@@ -72,6 +72,44 @@ test("assumptions read as assumed, and trusted-base fuzzing adds a chip", () => 
 	expect(c!.marks[1]!.state).toBe("gap"); // ran no cases
 });
 
+test("passing memory and stub checks leave a gap when every case skipped the login Keychain", () => {
+	const check = { claims: ["^972"], cases: 4, pass: true, evidence: "held in 4 cases", counters: { "liveSkipped:CAIRN_FUZZ_KEYCHAIN unset": 4 } };
+	const rows = evaluate(inputs([claim(972, "assume")], { trusted: { checks: { "effects.secret.keychain": check } } }));
+	expect(rows[0]!.marks[1]).toEqual({
+		kind: "fuzzed", state: "gap", label: "live Keychain skipped",
+		detail: "The in-memory store and stubbed HTTP checks passed. Every case skipped the live login Keychain.",
+	});
+	expect(rows[0]!.headline).toBe("assumed");
+	expect(gaps(rows).map((g) => g.broken)).toEqual([false]);
+	expect(counts(rows).kinds.find((k) => k.kind === "fuzzed")!.have).toBe(0);
+	expect(check.pass).toBe(true);
+	expect(check.evidence).toBe("held in 4 cases");
+});
+
+test("a Keychain check failure still breaks the claim when live access was skipped", () => {
+	const check = { claims: ["^972"], cases: 4, pass: false, counters: { "liveSkipped:CI": 4 }, failures: [{ case: 2, seed: "0", message: "memory read differed" }] };
+	const [row] = evaluate(inputs([claim(972, "assume")], { trusted: { checks: { "effects.secret.keychain": check } } }));
+	expect(row!.headline).toBe("broken");
+	expect(row!.marks[1]!.state).toBe("fail");
+	expect(row!.marks[1]!.detail).toContain("memory read differed");
+});
+
+test("only a fully skipped Keychain check loses live evidence, across skip reasons", () => {
+	const checks = {
+		"effects.secret.keychain": { claims: ["^972"], cases: 4, pass: true, counters: { "liveSkipped:CI": 2, "liveSkipped:CAIRN_FUZZ_KEYCHAIN=0": 2, "memory.read": 7 } },
+		"effects.http.capture": { claims: ["^973"], cases: 4, pass: true, counters: { "liveSkipped:CI": 4 } },
+	};
+	const claims = [claim(972, "assume"), claim(973, "assume")];
+	const rows = evaluate(inputs(claims, { trusted: { checks } }));
+	expect(rows.map((r) => r.marks[1]!.state)).toEqual(["gap", "pass"]);
+	const live = { claims: ["^972"], cases: 4, pass: true, counters: { "keychain.concurrent": 1, "keychain.read": 3 } };
+	for (const check of [live, { ...live, counters: { ...live.counters, "liveSkipped:CI": 1 } }]) {
+		const [row] = evaluate(inputs(claims, { trusted: { checks: { ...checks, "effects.secret.keychain": check } } }));
+		expect(row!.marks[1]!.state).toBe("pass");
+		expect(row!.marks[1]!.label).toBe("fuzzed 4");
+	}
+});
+
 test("retired claims have no evidence and no gaps; a changed meaning is a finding", () => {
 	const rows = evaluate(inputs([claim(1, "invariant", ["good"], { retired: "gone", statement: "-" }), claim(2, "move", ["good"], { statement: "other" })]));
 	expect(rows[0]!.findings).toEqual([]);

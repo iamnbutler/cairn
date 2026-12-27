@@ -41,6 +41,7 @@ export type TrustedCheck = {
 	claims?: string[];
 	cases?: number;
 	failingCases?: number;
+	counters?: Record<string, number>;
 	pass: boolean | null;
 	evidence?: string;
 	failures?: { case: number; seed: string; message: string }[];
@@ -202,6 +203,8 @@ export function evaluate(inp: Inputs, image: (file: string) => string = (f) => f
 				const f = t.failures?.[0];
 				mark("fuzzed", "fail", "fuzz fails", `The trusted-base check \`${name}\` ${t.evidence ?? "failed"}${f ? `: ${f.message}. Replay with \`host/.build/release/CairnFuzzTrusted --replay ${t.suite ?? name} --case ${f.case} --seed ${f.seed}\`` : ""}.`);
 			} else if (ran.length < checks.length) mark("fuzzed", "gap", "unchecked", `Its check ${names} ran no cases.`);
+			else if (ran.some(skippedLiveKeychain))
+				mark("fuzzed", "gap", "live Keychain skipped", "The in-memory store and stubbed HTTP checks passed. Every case skipped the live login Keychain.");
 			else mark("fuzzed", "pass", `fuzzed ${short(cases)}`, `The trusted-base fuzzer's ${names} held in ${plural(cases, "case")}, against Lean's proved side (seed ${inp.trusted.seed ?? "?"}).`);
 		}
 
@@ -292,6 +295,13 @@ export function counts(rows: Row[]) {
 	const headlines = new Map<Headline, number>();
 	for (const r of rows) headlines.set(r.headline, (headlines.get(r.headline) ?? 0) + 1);
 	return { kinds, headlines, live: live.length, total: rows.length };
+}
+
+/** The store model and HTTP stub can pass without exercising the login Keychain. */
+function skippedLiveKeychain([name, check]: [string, TrustedCheck]) {
+	if (name !== "effects.secret.keychain" || !check.cases) return false;
+	const skipped = Object.entries(check.counters ?? {}).reduce((n, [key, count]) => key.startsWith("liveSkipped:") ? n + count : n, 0);
+	return skipped === check.cases;
 }
 
 /** Each assumption's checks in `trusted.json`, by claim ref. */
