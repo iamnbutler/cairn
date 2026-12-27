@@ -63,6 +63,7 @@ public struct DocumentRecovery: Sendable {
             throw DocumentFailure.io(code)
         }
         defer { closedir(stream) }
+        guard let offset = MemoryLayout<dirent>.offset(of: \.d_name) else { throw DocumentFailure.unsafe }
         var result = [UUID]()
         while true {
             errno = 0
@@ -70,9 +71,13 @@ public struct DocumentRecovery: Sendable {
                 guard errno == 0 else { throw DocumentFailure.io(errno) }
                 return result.sorted { $0.uuidString < $1.uuidString }
             }
+            // Darwin packs variable-length records. A by-value d_name would
+            // copy the full tuple even when the record ends after a short name.
             let count = Int(entry.pointee.d_namlen)
-            let file = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(count), as: UTF8.self) }
-            if let id = UUID(uuidString: String(file.prefix(36))), file == name(id) {
+            guard offset + count <= Int(entry.pointee.d_reclen) else { throw DocumentFailure.unsafe }
+            let bytes = UnsafeRawBufferPointer(start: UnsafeRawPointer(entry) + offset, count: count)
+            if let file = String(validating: bytes, as: UTF8.self),
+               let id = UUID(uuidString: String(file.prefix(36))), file == name(id) {
                 result.append(id)
             }
         }

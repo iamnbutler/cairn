@@ -97,10 +97,12 @@ def exercise(root, child):
         result = subprocess.run([child, "--recovery-check", scenario, home], timeout=45,
                                 env=env, cwd=home, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
-        print(result.stdout.strip(), flush=True)
+        lines = result.stdout.splitlines()
+        print("\n".join(line for line in lines if not line.startswith("OFFER ")), flush=True)
         marker = ("CHECKPOINT " if crash else "recovery PASS ") + scenario
-        require(result.returncode == (73 if crash else 0) and marker in result.stdout.splitlines(),
+        require(result.returncode == (73 if crash else 0) and marker in lines,
                 f"{scenario} failed to reach boundary, exit {result.returncode}")
+        return [line[6:] for line in lines if line.startswith("OFFER ")]
 
     def items(home):
         folder = home / "Recovery"
@@ -110,6 +112,34 @@ def exercise(root, child):
             require(path.stat().st_mode & 0o777 == 0o600, "item mode")
             result[path] = path.read_bytes()
         return result
+
+    # Exercise repeated native startup over packed directory records. Even
+    # unrelated names carry readable packets so a loose filter is observable.
+    home = root / "large"
+    folder = home / "Recovery"
+    folder.mkdir(parents=True)
+    drafts = []
+    for seed in ("minus", "sheet"):
+        source = root / ("seed-" + seed)
+        run(source, seed, True)
+        drafts.append(next(iter(items(source).values())))
+    expected = []
+    for i in range(150):
+        key = str(uuid.uuid4()).upper()
+        expected.append(key)
+        (folder / (key + ".recovery")).write_bytes(drafts[i % 2])
+    for name in ["x", "z" * 240, "記録.recovery", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.recovery",
+                 expected[0] + ".recovery.bak", expected[1] + ".scratch", "!" * 36 + ".recovery"]:
+        (folder / name).write_bytes(drafts[0])
+
+    def contents(folder):
+        return {p.name: (p.stat().st_ino, p.read_bytes()) for p in folder.iterdir()}
+
+    before = contents(folder)
+    for launch in (1, 2):
+        require(run(home, "scan") == sorted(expected), "wrong recovery offers or order")
+        require(contents(folder) == before, "Keep changed the large recovery folder")
+        print(f"scan launch {launch} PASS · 150 ordered drafts, {len(before)} unchanged files")
 
     # Keep the literal /private prefix on both sides of mkdir and restart.
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="cairn-recovery-") as tmp:

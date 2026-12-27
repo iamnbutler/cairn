@@ -54,6 +54,10 @@ import Darwin
 
     func choose(_ summary: String, _ date: Date, _ id: UUID) -> DocumentRecovery.Choice {
         offers.append(summary)
+        if scenario == "scan" {
+            print("OFFER \(id.uuidString)")
+            return .keep
+        }
         if scenario == "replace-during-choice" {
             // Same filename and bytes. Only the pinned inode distinguishes it.
             let file = folder.appendingPathComponent(id.uuidString + ".recovery")
@@ -212,6 +216,11 @@ import Darwin
             return
         }
         try check(issues.isEmpty, "startup issues \(issues)")
+        if scenario == "scan" {
+            try check(!offers.isEmpty && !w.window.isDocumentEdited, "large store startup")
+            try quit()
+            return
+        }
         if scenario == "empty" || scenario == "keep" || scenario == "discard-item" {
             try check(!w.window.isDocumentEdited && offers.count == (scenario == "empty" ? 0 : 1), "unexpected offer")
             try SaveCheck.neutral(w.shown)
