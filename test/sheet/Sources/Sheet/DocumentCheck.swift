@@ -174,6 +174,7 @@ import CairnRender
     }
 
     func exercise() throws {
+        try ranges()
         host.newDocument()
         let a = try installed([])
         try check(a.window.title == "Untitled" && !a.window.isDocumentEdited, "new state")

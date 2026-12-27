@@ -233,4 +233,28 @@ def active := send second #[.insertText "5"]
   loadedLast.ui.focus == some ⟨25,510⟩ && loadedFirst.ui.focus == some ⟨25,512⟩
 #guard (send second #[.key .tab {}, .insertText "9", .key .enter {}, .insertText "8"]).ui.focus == some ⟨25,20⟩
 
+-- Shift belongs to the press. A release after the modifier lifts, a
+-- reversed drag and subsequent key extensions all retain the same anchor.
+def extendTo (s : Screen) (key : Nat) (through : Option Nat := none) : Screen :=
+  let p := (rect s ⟨16,key⟩).center
+  let q := (rect s ⟨16,through.getD key⟩).center
+  send s #[.pointerHover p, .pointerDown p .primary 1 { shift := true }, .pointerMove q, upAt q]
+
+#guard
+  let back := extendTo single 2
+  let forward := extendTo back 26
+  let across := extendTo forward 18 (some 3)
+  let shrink := send across #[.key .down {shift := true}]
+  selection back == [2,10] && selection forward == [10,18,26] &&
+    selection across == [2,3,10,11] && selection shrink == [10,11] &&
+    shrink.app.page.selection.anchor == single.app.page.selection.anchor &&
+    shrink.ui.focus == some (editor shrink.app) && shrink.app.book.past == single.app.book.past &&
+    selection (click shrink ⟨16,26⟩) == [26]
+
+#guard
+  let draft := send single #[.insertText "7"]
+  let extended := extendTo draft 26
+  selection extended == [10,18,26] && (extended.app.page.get ⟨1,1⟩).source == "7" &&
+    extended.ui.focus == some (editor extended.app) && !extended.app.editing
+
 end Sheet.Desktop.Tests.Grid

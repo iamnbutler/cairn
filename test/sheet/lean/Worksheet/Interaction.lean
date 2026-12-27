@@ -234,6 +234,43 @@ def formulaActions (s : Window) (pointer : Bool) (a : Cairn.Action) : List Cairn
     else if (sheet || (grid && pointer)) && m.editing && (diagnostic m).isSome then []
     else [a]
 
+/-- Save the logical anchor at down. AppKit can release Shift before up,
+and a reverse extension changes the write origin as it passes the anchor.
+In an inline editor only the empty space beyond the text can start a grid
+drag. Grabbing the text itself remains a text-selection gesture. -/
+def rangePress (cfg : Runtime.Config) (s r : Window) (e : Event) : Option (Pos × Point) := do
+  let m := s.app
+  let some ref := r.ui.pressed | none
+  let .pointerDown p .primary _ mods := e | return ← m.rangePress
+  guard (!mods.command && !picking m && m.reuse.isNone && m.field.marked.isNone)
+  if ref.claim == 16 && mods.shift then return (m.page.selection.anchor, p)
+  guard (m.inCell && ref == editor m && !mods.shift && !isFormula m)
+  let (ts, v, o) ← (find s.laid ref).bind fieldInfo
+  guard (p.x > o.x + cfg.metrics.width ts.font v.text + 4)
+  return (m.page.selection.origin, p)
+
+/-- Reuse ^16, including its submit/veto behavior. An inline editor temporarily
+replaces its own cell control, so submit it through ^25 before that drag. -/
+def extendPointer (s r : Window) (e : Event) (acts : List Cairn.Action) :
+    Window × List Cairn.Action := Id.run do
+  let some (anchor, start) := s.app.rangePress | return (r, acts)
+  let sample := match e with
+    | .pointerMove p => some (p, false)
+    | .pointerUp p .primary _ => some (p, true)
+    | _ => none
+  let some (p, done) := sample | return (r, acts)
+  let src := cellRef anchor
+  let emit := fun d => (if inlineAt s.app anchor then [Cairn.Action.submit (editor s.app)] else []) ++ [.drag src d]
+  if s.ui.pressed == some (editor s.app) && inlineAt s.app anchor then
+    let some hit := r.ui.hover | return (r, acts)
+    if hit.claim != 16 || s.app.field.anchor != s.app.field.len then return (r, acts)
+    let r := if done then r else { r with ui.pressed := some src, capture := .tracking start true true }
+    return (r, emit ⟨start, p, some hit, true, done⟩)
+  match acts with
+  | [.press ⟨16,k⟩] | [.doublePress ⟨16,k⟩] => return (r, emit ⟨start, p, some ⟨16,k⟩, true, true⟩)
+  | [.drag ⟨16,_⟩ d] => return (r, emit d)
+  | _ => return (r, acts)
+
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let app := appFor cfg.metrics
   if staleRange s e then
@@ -259,6 +296,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
     | _ => false
   let picked := if pointer then routed.findSome? (referencePick s) else none
   let acts := routed.flatMap (formulaActions s pointer)
+  let (r, acts) := extendPointer s r e acts
   let c := act app { app := { r.app with basis }, world := s.world } acts
   -- A replacement range can generate two caret operations before the rejected
   -- insert. Roll back those operations too, including any composition.
@@ -307,7 +345,7 @@ def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List
       if !liveBar t || t.barSerial != s.app.barSerial || s.ui.windowFocused != ui.windowFocused ||
           acts.any (fun a => match a with | .edit _ .copy => false | .edit .. | .blur .. => true | _ => false)
         then none else s.app.pointing
-  let t := { t with pointing }
+  let t := { t with pointing, rangePress := rangePress cfg s r e }
   -- Undo/Redo can restore different selections and widths on any page.
   let restored := t.doc.revision != s.app.doc.revision && (t.notice == .undone || t.notice == .redone)
   let ui := if switched then

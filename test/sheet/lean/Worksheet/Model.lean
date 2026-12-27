@@ -131,6 +131,7 @@ structure Model where
   highlighted : Nat := 0
   offerNames : Bool := false
   pointing : Option Selection := none
+  rangePress : Option (Pos × Point) := none
   files : Files := {}
 deriving BEq, Repr
 
