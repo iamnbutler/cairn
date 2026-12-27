@@ -33,12 +33,15 @@ extension DocumentWindow {
 
     func expectInputs(_ expected: [UInt32: UInt32]) throws {
         // Match grid borders with the actual attributed source spans.
+        let colors = Set(shown.draws.compactMap { draw -> Color? in
+            if case let .textColor(i, _, color) = draw, expected.values.contains(i) { return color }
+            return nil
+        })
         var outlines = [UInt32: Color]()
         for node in shown.ax where node.control?.claim == 16 {
             for draw in shown.draws {
-                if case let .rect(r, _, _, border?) = draw, border.width == 2,
-                   r.x == node.rect.x, r.y == node.rect.y, r.w == node.rect.w - 1, r.h == node.rect.h - 1 {
-                    outlines[node.control!.key] = border.color
+                if case let .rect(r, color?, _, _) = draw, r == node.rect, colors.contains(color) {
+                    outlines[node.control!.key] = color
                 }
             }
         }
@@ -129,7 +132,12 @@ extension DocumentCheck {
         try d.expectCells([61])
         try d.pressCell(2)
         try d.expectCells([2])
-        try d.pressCell(18, .shift)
+        try d.mouse(.leftMouseDown, d.target(10), .shift)
+        try d.mouse(.leftMouseDragged, d.target(18), .shift)
+        try d.drain()
+        try d.expectCells([2,10,18])
+        try d.mouse(.leftMouseUp, d.target(18))
+        try d.drain()
         try d.expectCells([2,10,18])
         try d.pressCell(18)
         d.view.insertText("7", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -146,6 +154,17 @@ extension DocumentCheck {
         try d.shortcut("z")
         try d.drain()
         try check(d.cell(18) == "3", "inline drag duplicated a commit")
+        try d.pressCell(18)
+        try d.input(.insertText("1234"))
+        guard let origin = d.shown.textInput?.textOrigin else { throw SaveCheck.Failure("inline origin") }
+        let first = Point(x: origin.x, y: start.y)
+        d.mouse(.leftMouseDown, first)
+        d.mouse(.leftMouseDragged, start)
+        d.mouse(.leftMouseUp, start)
+        try d.drain()
+        try check(d.view.selectedRange() == NSRange(location: 0, length: 4) && d.text == "1234",
+                  "inline drag lost text selection")
+        try d.input(.key(.escape, Mods()))
         try d.shortcut("w")
         try question(d)(.discard)
         try pump("close ranges") { d.committed }

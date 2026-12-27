@@ -216,21 +216,25 @@ def diagnostic (s : Model) : Option Formula.Diagnostic :=
 /-- Only a single committed formula supplies read-only outlines. Use the
 evaluator's direct reads (no transitive traversal). Source spans only
 group those reads so both ends of a range share one ink. -/
-def inputColors (s : Model) : List (Pos × Color) := Id.run do
+def inputColors (s : Model) : List (Pos × Selection × Color) := Id.run do
   if s.inField || s.editing || s.naming || s.page.selection.anchor != s.page.selection.focus ||
       !isFormula s then return []
   let src := (s.page.get s.page.selection.origin).source
   let .ok expr := Formula.parse src | return []
   let reads := (Formula.dependencies expr).eraseDups
   let names := reads.map fun p => (address p, p)
-  let mut marks : List (Pos × Color) := []
+  let mut marks : List (Pos × Selection × Color) := []
   let mut span := false
   let mut last := s.page.selection.origin
   let mut index := 0
-  for token in Formula.tokens src do
+  let tokens := (Formula.tokens src).toArray
+  for (token, i) in tokens.toList.zipIdx do
     if token.kind == .reference then
       let some p := names.lookup token.text.toUpper | continue
       if !span then index := index + 1
+      if tokens[i+1]?.any (·.text == ":") then
+        last := p
+        continue
       let color := match index % 4 with
         | 1 => blue
         | 2 => rose
@@ -238,12 +242,11 @@ def inputColors (s : Model) : List (Pos × Color) := Id.run do
         | _ => violet
       let area : Selection := ⟨if span then last else p, p⟩
       for q in reads do
-        if area.contains q && (marks.lookup q).isNone then marks := (q, color) :: marks
-      last := p
+        if area.contains q && (marks.lookup q).isNone then marks := (q, area, color) :: marks
     span := token.text == ":"
   return marks
 
-def syntaxColors (s : Model) (inputs : List (Pos × Color) := []) : List TextColor :=
+def syntaxColors (s : Model) (inputs : List (Pos × Selection × Color) := []) : List TextColor :=
   if !isFormula s || s.field.marked.isSome then [] else
   let issue := diagnostic s
   let items := choices s
@@ -253,7 +256,7 @@ def syntaxColors (s : Model) (inputs : List (Pos × Color) := []) : List TextCol
       | .number => amber
       | .reference =>
         let name := t.text.toUpper
-        ((inputs.find? fun (p, _) => address p == name).map Prod.snd).getD blue
+        ((inputs.find? fun (p, _) => address p == name).map (·.2.2)).getD blue
       | .invalid => issueInk
       | _ => ink
     let bad := issue.any (fun d => d.start == t.start && d.stop == t.stop) &&
@@ -341,7 +344,7 @@ def formulaTools (metrics : TextMetrics) (s : Model) (ui : UI) (margin : Nat) (w
   | _, _ => normal
 
 /-- The field names the top-left paste origin even for a reversed selection. -/
-def entry (s : Model) (ui : UI) (margin : Nat) (inputs : List (Pos × Color)) : Node :=
+def entry (s : Model) (ui : UI) (margin : Nat) (inputs : List (Pos × Selection × Color)) : Node :=
   let name := if s.tableName.isSome then "Table" else if s.naming then "Name" else address s.page.selection.origin
   let bar := if s.inCell then mirrorBar s else editor s
   let focus := ui.windowFocused && ui.focus == some bar
@@ -431,7 +434,7 @@ def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
 def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
-    (input : Option Color) : Node :=
+    (input : Option (Selection × Color)) : Node :=
   let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
@@ -468,28 +471,29 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
   let bg := if referenced then (if ui.windowFocused then ⟨227, 240, 255, 255⟩ else band)
     else tablePaper ui s p style
   let mark := if selected then none else input
+  let outlined := selected || mark.isSome
+  let (sel, stroke) := mark.getD (sel, stroke)
   let bg := match mark with
-    | some c => if bg == paper || bg == wash then selectedPaper paper c else bg
+    | some (_, c) => if bg == paper || bg == wash then selectedPaper paper c else bg
     | none => bg
-  let edge : Insets := if !selected then {} else
+  let edge : Insets := if !outlined then {} else
     ⟨if p.row == sel.origin.row then 2 else 0,
      if p.col == max sel.anchor.col sel.focus.col then 2 else 0,
      if p.row == max sel.anchor.row sel.focus.row then 2 else 0,
      if p.col == sel.origin.col then 2 else 0⟩
-  let shade := if selected then stroke else if s.gridlines then rule else paper
+  let shade := if outlined then stroke else if s.gridlines then rule else paper
   let color := match s.value p with | .error _ => issueInk | _ => if header then ⟨18,57,73,255⟩ else ink
   let (inset, run) := cellText metrics value style numeric width color
   -- Keep interior rules inside the outline, without cutting through its corners.
-  let inner : Node := .box { width := .fill, height := .fill, background := some bg,
-                              border := mark.map fun c => ⟨2, c⟩ } none []
-  let face := if selected && s.gridlines then
+  let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
+  let face := if outlined && s.gridlines then
       let right := if p.col == max sel.anchor.col sel.focus.col then 0 else 1
       let bottom := if p.row == max sel.anchor.row sel.focus.row then 0 else 1
       Node.box { width := .fill, height := .fill, background := some divider,
                  padding := ⟨0, right, bottom, 0⟩ } none [inner]
     else inner
   let fill : Node := .box { width := .fill, height := .fill, background := some shade,
-                            padding := if selected then edge else ⟨0, 1, 1, 0⟩ } none [face]
+                            padding := if outlined then edge else ⟨0, 1, 1, 0⟩ } none [face]
   .box { axis := .stack, width := .fixed width, height := .fill, clip := true }
     (some { ref, label := address p, selected, drag := true,
             value })
@@ -524,7 +528,7 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) (enabled : Bool) : 
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
 def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
-    (inputs : List (Pos × Color)) : Node :=
+    (inputs : List (Pos × Selection × Color)) : Node :=
   -- A live drag previews its extent while the original replacement span
   -- remains available until release.
   let drag : Option Selection := do

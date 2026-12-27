@@ -268,9 +268,9 @@ def extendTo (s : Screen) (key : Nat) (through : Option Nat := none) : Screen :=
   let b := click a ⟨16,2⟩
   let inputs := inputColors a.app
   display a.app ⟨0,0⟩ == "9" && inputs.length == 2 &&
-    inputs.lookup ⟨3,1⟩ == some blue && inputs.lookup ⟨7,4⟩ == some rose &&
+    (inputs.lookup ⟨3,1⟩).map Prod.snd == some blue && (inputs.lookup ⟨7,4⟩).map Prod.snd == some rose &&
     (inputColors b.app).length == 4 &&
-    (Formula.rectangle ⟨1,1⟩ ⟨2,2⟩).all (fun p => (inputColors b.app).lookup p == some blue) &&
+    (Formula.rectangle ⟨1,1⟩ ⟨2,2⟩).all (fun p => (inputColors b.app).lookup p == some (⟨⟨2,2⟩,⟨1,1⟩⟩, blue)) &&
     [extendTo a 2, click a ⟨16,26⟩, command a newRef, send a #[.insertText "=B1"]].all
       (fun t => (inputColors t.app).isEmpty)
 
