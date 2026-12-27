@@ -403,22 +403,27 @@ def tablePaper (ui : UI) (s : Model) (p : Pos) (style : Workbook.Style) : Color 
   if !selected then base else if base == paper then gridTint ui else
     selectedPaper base (gridStroke ui)
 
-/-- The square is inset so that the last row and column never clip it.
-The cell and grip have disjoint hit boxes in the stack's top layer. -/
-def seriesHandle (s : Model) (ui : UI) : Node :=
+/-- The corner is an intersection, in viewport coordinates. The rule
+separating pinned rows belongs to neither set of cells. -/
+def seriesCorner (g : Geometry) (s : Model) (ui : UI) (p : Pos) : Point :=
+  let frozen := p.row.val < s.frozenRows
+  let rule := if s.frozenRows == 0 || frozen then 0 else 1
+  ⟨g.left p.col + (g.width p.col : Int) - ui.scrollOf xAxis,
+   (p.row.val + 1) * (g.row : Int) + rule - (if frozen then 0 else ui.scrollOf yAxis)⟩
+
+def seriesHandle (s : Model) (ui : UI) (radius : Nat) : Node :=
   let ref := seriesRef s
   let hot := ui.hover == some ref || ui.pressed == some ref
-  let side := if hot then 11 else 10
-  .box { width := .fixed 12, height := .fill, justify := .finish } none [
-    .box { width := .fill, height := .fixed 12, align := .finish, justify := .finish }
-      (some { ref, drag := true, label := "Drag to extend number series" }) [
-        .box { width := .fixed side, height := .fixed side, radius := 2,
-               background := some (gridStroke ui), border := some ⟨1,paper⟩ } none [] ] ]
+  let side := min (2 * radius) (if hot then 12 else 10)
+  .box { width := .fixed (2 * radius), height := .fixed (2 * radius), align := .center, justify := .center }
+    (some { ref, drag := true, label := "Drag to extend number series" }) [
+      .box { width := .fixed side, height := .fixed side, radius := 2,
+             background := some (gridStroke ui), border := some ⟨1,paper⟩ } none [] ]
 
 /-- Each selected cell contributes just its outward edges to one continuous
 perimeter. Rules and selection sit behind the text without shifting alignment. -/
 def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
-    (input : Option (Selection × Color)) (corner : Bool) (preview : Option Rat) : Node :=
+    (input : Option (Selection × Color)) (preview : Option Rat) : Node :=
   let w := s.page
   let width := g.width p.col
   let stroke := gridStroke ui
@@ -470,7 +475,7 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
   let color := if preview.isSome then blue else match s.value p with
     | .error _ => issueInk
     | _ => if header then ⟨18,57,73,255⟩ else ink
-  let (inset, run) := cellText metrics shown style numeric (if corner then width - 6 else width) color
+  let (inset, run) := cellText metrics shown style numeric width color
   -- Keep interior rules inside the outline, without cutting through its corners.
   let inner : Node := .box { width := .fill, height := .fill, background := some bg } none []
   let face := if outlined && s.gridlines then
@@ -484,12 +489,10 @@ def cell (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI) (p : Pos)
   let body : Control := { ref, label := address p, selected, drag := true, value }
   let text : Node :=
     .box { width := .fill, height := .fill, align, justify := .center, clip := true,
-           padding := ⟨0, if corner then 10 else inset, 0, inset⟩, border := if focus then some ⟨2, ink⟩ else none }
+           padding := ⟨0, inset, 0, inset⟩, border := if focus then some ⟨2, ink⟩ else none }
       none (if shown.isEmpty then [] else [run])
   let stack : Style := { axis := .stack, width := .fixed width, height := .fill, clip := true }
-  if !corner then .box stack (some body) [fill, text] else
-    .box stack none [fill, text, .box { axis := .row, width := .fill, height := .fill } none [
-      .box { width := .fill, height := .fill } (some body) [], seriesHandle s ui ]]
+  .box stack (some body) [fill, text]
 
 def guide (ui : UI) (k width : Nat) (text : String) (selected : Bool) : Node :=
   let ref := headerRef k
@@ -515,10 +518,49 @@ def handle (ui : UI) (c : Fin colCount) (left right : Color) (enabled : Bool) : 
       .box { width := .fixed (if c.val + 1 == colCount then 5 else 10), height := .fixed 1,
              background := some divider } none [] ]
 
+/-- Separate paint from hit testing only while the series is present.
+The grip lives in the sole interactive layer, between two clipped strips
+of full-sized rows. Cell measurement and the scroll extent stay unchanged. -/
+def rowPart (paint : Bool) : Node → Node
+  | .box st ctl children =>
+    if paint then .box st none children else
+      .box { width := st.width, height := st.height } ctl []
+  | n => n
+
+def seriesRows (s : Model) (ui : UI) (g : Geometry) (last : Pos) (rows : List Node) : Node :=
+  let p := seriesCorner g s ui last
+  let h := g.viewport.h
+  let pin := (s.frozenRows * g.row : Nat)
+  let top : Int := if s.frozenRows == 0 then 0 else pin + 1
+  let cut := last.row.val + 1
+  -- Use the empty margin at the far edges. A window can leave as
+  -- little as four points above the status bar. Contract symmetrically.
+  let start := if cut ≤ s.frozenRows then 0 else top
+  let shown := p.x ≥ 4 && p.x ≤ g.viewport.w && p.y ≤ h && p.y ≥ start + 4
+  let y := if shown then p.y else h + 6
+  let x := if shown then p.x + g.index else -6
+  let room := min (min p.x (y - start)) (ui.size.h - 37 - g.viewport.y - y)
+  let radius := if shown then min 6 room.toNat else 6
+  let grip := Node.box { axis := .row, height := .fixed (2 * radius), width := .fill, align := .center,
+                         scroll := some ((radius : Int) - x) }
+    none [seriesHandle s ui radius]
+  let band := fun height offset above =>
+    let items := rows.zipIdx.map fun (row, i) =>
+      if above == (!shown || i < cut) then row else
+        Node.box { width := .fill, height := .fixed g.row } none []
+    let pinned := if s.frozenRows == 0 then [] else
+      items.take s.frozenRows ++ [.box { width := .fill, height := .fixed 1 } none []]
+    let panel := Node.box { width := .fixed (g.index + g.viewport.w.toNat), height := .fixed h.toNat } none
+      (pinned ++ [.box { width := .fill, height := .fill, scroll := some (ui.scrollOf yAxis) }
+        none (items.drop s.frozenRows)])
+    Node.box { height := .fixed height, width := .fill, scroll := some offset } none [panel]
+  .box { width := .fill, height := .fill, scroll := some 0 } none
+    [band (y - radius).toNat 0 true, grip, band (h - y - radius).toNat (y + radius) false]
+
 /-- One horizontal offset for headings and all rows, including the frozen strip.
 Only the headings own it. Row numbers live inside the vertical viewport. -/
 def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
-    (inputs : List (Pos × Selection × Color)) : Node :=
+    (inputs : List (Pos × Selection × Color)) (withHandle : Bool) : Node :=
   -- A live drag previews its extent while the original replacement span
   -- remains available until release.
   let drag : Option Selection := do
@@ -532,35 +574,44 @@ def grid (metrics : TextMetrics) (g : Geometry) (s : Model) (ui : UI)
   let preview := if ui.pressed == some (seriesRef s) then s.fillTo.bind fun p =>
     series.bind fun a => (a.extend p).map fun f => (a, f)
     else none
+  let series := if withHandle then series else none
   let body := fun (p : Pos) =>
     let planned := preview.filter fun (_, f) => f.area.contains p && !sel.contains p
     let mark := (planned.map fun (_, f) => (f.area, blue)).orElse fun _ => inputs.lookup p
-    cell metrics g s ui p mark (series.any (·.last == p)) (planned.map fun (a, _) => a.amount p)
+    cell metrics g s ui p mark (planned.map fun (a, _) => a.amount p)
   let cols := List.finRange colCount
   let selected := fun (c : Fin colCount) => sel.contains ⟨sel.origin.row, c⟩
   let bg := fun c => if selected c then gridTint ui else wash
   let headings := cols.flatMap fun c =>
     let next := if h : c.val + 1 < colCount then bg ⟨c.val + 1, h⟩ else paper
     [guide ui c.val (g.width c - 10) (letter c) (selected c), handle ui c (bg c) next s.reuse.isNone]
-  let head := Node.box { axis := .row, width := .fill, height := .fixed 24 } none [
+  let width := g.index + g.viewport.w.toNat
+  let head := Node.box { axis := .row, width := .fixed width, height := .fixed 24 } none [
     .box { width := .fixed g.index, height := .fill, background := some wash } none [],
     .box (ui.scrolling xAxis { axis := .row, width := .fill, height := .fill }) none
       (.box { width := .fixed 5, height := .fill, background := some (bg 0) } none
         [.box { width := .fill, height := .fill } none [], line divider] :: headings) ]
-  let rows := (List.finRange rowCount).map fun r =>
+  let allRows := (List.finRange rowCount).map fun r =>
     let number := guide ui (colCount + r.val) g.index (toString (r.val + 1)) (sel.contains ⟨r, sel.origin.col⟩)
+    (number, cols.map fun c => body ⟨r,c⟩)
+  let makeRows := fun (part : Node → Node) => allRows.map fun (number, cells) =>
     Node.box { axis := .row, width := .fill, height := .fixed g.row } none [
-      number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
-        none (cols.map fun c => body ⟨r,c⟩) ]
+      part number, .box { axis := .row, width := .fill, height := .fill, scroll := some (ui.scrollOf xAxis) }
+        none (cells.map part) ]
+  let rows := makeRows (if series.isSome then rowPart true else id)
   let pinned := if s.frozenRows == 0 then [] else
     -- The trailing grip owns five points beyond the last data column.
     -- End the frozen divider at the visible cells, including after a pan.
     let visible := min g.viewport.w.toNat (g.columns.toList.sum - (ui.scrollOf xAxis).toNat)
     rows.take s.frozenRows ++ [
       .box { width := .fixed (g.index + visible), height := .fixed 1, background := some muted } none [] ]
-  .box { width := .fill, height := .fixed (24 + g.viewport.h.toNat) } none
-    (head :: pinned ++ [.box (ui.scrolling yAxis { width := .fill, height := .fill })
-      none (rows.drop s.frozenRows)])
+  let paper := Node.box { width := .fixed width, height := .fixed g.viewport.h.toNat } none
+    (pinned ++ [.box (ui.scrolling yAxis { width := .fill, height := .fill }) none (rows.drop s.frozenRows)])
+  let body := match series with
+    | none => paper
+    | some a => .box { axis := .stack, width := .fill, height := .fill } none
+      [paper, seriesRows s ui g a.last (makeRows (rowPart false))]
+  .box { width := .fill, height := .fill } none [head, body]
 
 def textWidth (metrics : TextMetrics) (str : String) (size weight : Nat) : Nat :=
   (metrics.width { size, weight, tabular := true } str).toNat
@@ -1015,7 +1066,7 @@ def tabs (m : TextMetrics) (s : Model) (ui : UI) : Node :=
       (some { ref, label := name, checked := some active })
       [label title 13 weight (if active then paper else muted)])
 
-def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
+def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) (withHandle := true) : Node :=
   let g := geometry s ui.size
   let side := g.side
   let margin := g.margin
@@ -1023,8 +1074,8 @@ def view (s : Model) (ui : UI) (metrics : TextMetrics := .mono) : Node :=
   let inputs := inputColors s
   let sheet : Node := .box { width := .fill, height := .fill, clip := true } none [
     entry s ui margin inputs, formulaTools metrics s ui margin (if s.inspector then ui.size.w - side - 1 else ui.size.w),
-    .box { width := .fill, height := .fill, padding := ⟨0, margin, 4, margin⟩ } none
-      [grid metrics g s ui inputs] ]
+    .box { width := .fill, height := .fill, padding := ⟨0, margin - 6, 0, margin⟩ } none
+      [grid metrics g s ui inputs withHandle] ]
   .box { width := .fill, height := .fill, background := some paper, clip := true } none [
     tabs metrics s ui, line,
     .box { axis := .row, width := .fill, height := .fill } none

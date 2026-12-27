@@ -104,24 +104,30 @@ def localEvent (s : Window) (e : Event) : Event :=
     if Shown.windowPlace s.surfaces == some p && localEv.isLocal then localEv else e
   | _ => e
 
-/-- The center of the corner is only six points from the next row and
-column. Allow a small cross-axis slip over that seam. A diagonal, missing
-hit, or a change of longitudinal target cannot redirect the write. -/
-def alignSeries (s : Model) (d : Drag) : Drag := Id.run do
-  let some ⟨16,k⟩ := d.hit | return d
-  let some p := position k | return d
-  let a := s.page.selection
+/-- A drag starts on a seam. Follow the source axis through modest
+perpendicular drift, including over the last row/column. Never extend
+past an off-grid endpoint or turn a short diagonal into a write. -/
+def alignSeries (s : Window) (d : Drag) : Drag := Id.run do
+  if d.hit == some (seriesRef s.app) then return d
+  let a := s.app.page.selection
   let vertical := a.anchor.col == a.focus.col
   let (along, across) := if vertical then (d.dy, d.dx) else (d.dx, d.dy)
-  if across.natAbs > 10 || along.natAbs ≤ across.natAbs then return d
+  if across.natAbs > 14 || along.natAbs ≤ across.natAbs then return d
+  let p := edgeCell s.app s.ui d.point
   let q : Pos := if vertical then ⟨p.row, a.anchor.col⟩ else ⟨a.anchor.row, p.col⟩
+  let some t := find s.laid (cellRef q) | return d
+  let g := geometry s.app s.ui.size
+  let offset := if s.app.frozenRows == 0 || q.row.val < s.app.frozenRows then 0 else s.app.frozenRows * g.row + 1
+  let r := t.node.rect.inter { g.viewport with y := g.viewport.y + offset, h := g.viewport.h - offset }
+  let point := if vertical then { d.point with x := r.center.x } else { d.point with y := r.center.y }
+  if !r.contains point then return d
   return { d with hit := some (cellRef q) }
 
 /-- A header or a point outside the grid has no cell hit. Clamp it to a real
 visible coordinate without changing the identity of the drag source. -/
 def endpoint (s : Window) : Cairn.Action → Cairn.Action
   | .drag ref d =>
-    if ref.claim == 62 then .drag ref (alignSeries s.app d) else
+    if ref.claim == 62 then .drag ref (alignSeries s d) else
     if (ref.claim == 16 || ref.claim == 20) && !(d.hit.any (·.claim == 16)) then
       .drag ref { d with hit := some (cellRef (edgeCell s.app s.ui d.point)) }
     else .drag ref d
@@ -285,28 +291,31 @@ def extendPointer (s r : Window) (e : Event) (acts : List Cairn.Action) :
   | [.drag ⟨16,_⟩ d] => return (r, emit d)
   | _ => return (r, acts)
 
-/-- The top hit layer splits off the 12-point corner as a sibling of
-the cell. Route presses in the short strip above that square to the cell.
-Never enlarge the fill hit area into the digits or the next cell. -/
-def cellPoint (s : Window) (p : Point) : Point := Id.run do
-  if s.app.page.selection.anchor == s.app.page.selection.focus then return p
-  let some grip := find s.laid (seriesRef s.app) | return p
-  let r := grip.node.rect
-  let h := (geometry s.app s.ui.size).row
-  let above : Rect := ⟨r.x, r.y + r.h - h, r.w, h - r.h⟩
-  if (above.inter grip.node.clip).contains p then return { p with x := r.x - 1 }
-  return p
+/-- The underlying grid is also the semantic layout. Its cell controls,
+text children and clips are independent of the grip's hit area. -/
+def underlay (cfg : Runtime.Config) (s : Window) : Laid :=
+  cfg.layout cfg.metrics s.ui.size (view s.app s.ui cfg.metrics false)
+
+/-- In the unused part of the grip's strip, hit the ordinary grid at
+the original coordinates. This includes partially visible cells. -/
+def pointerLayer (cfg : Runtime.Config) (s : Window) (e : Event) : Laid := Id.run do
+  let p ← match e with
+    | .pointerDown p .primary .. | .pointerUp p .primary .. | .pointerMove p | .pointerHover p => pure p
+    | _ => return s.laid
+  if s.app.page.selection.anchor == s.app.page.selection.focus ||
+      s.ui.pressed == some (seriesRef s.app) then return s.laid
+  let some grip := find s.laid (seriesRef s.app) | return s.laid
+  let h := grip.visible
+  if h.contains p || p.y < h.y || p.y ≥ h.y + h.h then return s.laid
+  return underlay cfg s
 
 def interaction (cfg : Runtime.Config) (s : Window) (e : Event) : Window × List Effect :=
   let app := appFor cfg.metrics
   if staleRange s e then
     finishDelivery app cfg s { app := { s.app with notice := .staleRange }, world := s.world }
   else
-  let routedEvent := match e with
-    | .pointerDown p .primary n mods => Event.pointerDown (cellPoint s p) .primary n mods
-    | .pointerUp p .primary mods => Event.pointerUp (cellPoint s p) .primary mods
-    | _ => e
-  let (r, actions) := formulaRoute cfg s routedEvent
+  let (r, actions) := formulaRoute cfg { s with laid := pointerLayer cfg s e } e
+  let r := { r with laid := s.laid }
   let filling := s.ui.pressed == some (seriesRef s.app)
   let r := match e with
     | .menuSelect _ ref => if ref == inspectorRef && !filling then r else cancelPress r

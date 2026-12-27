@@ -50,19 +50,29 @@ def checkpoint (s : Tracked) (generation : UInt64) : ByteArray :=
     | .ok b => b
     | .error _ => ⟨#[1]⟩
 
-@[export cairn_app_frame]
-def appFrame (s : Tracked) : ByteArray := Runtime.documentFrameBytes Client.profile s.session
+/-- Expose the normal cell tree, including the same text parents and
+visible rectangles. The grip itself has an independent accessible frame. -/
+def gridAX (state : Window) (ax : Array AxNode) : Array AxNode := Id.run do
+  let some grip := ax.find? (·.control == some (seriesRef state.app)) | return ax
+  let cells := Frame.axOf state.ui.focus none #[] (underlay cfg state)
+  return if grip.rect.nonempty then cells.push { grip with parent := none } else cells
 
-def darkOutput (s : Document.Session Model) : ByteArray :=
+def output (s : Document.Session Model) (dark : Bool) : ByteArray :=
   if s.valid && s.id != 0 then
     let o := Runtime.documentOutput Client.profile s
     let surfaces := o.frame.surfaces.map fun surface =>
-      { surface with canvas.draws := surface.canvas.draws.map darkDraw }
+      let c := surface.canvas
+      { surface with canvas := { c with
+        ax := if surface.kind == .window then gridAX s.state c.ax else c.ax
+        draws := if dark then c.draws.map darkDraw else c.draws } }
     Document.encodeOutput { o with frame.surfaces := surfaces }
   else .empty
 
+@[export cairn_app_frame]
+def appFrame (s : Tracked) : ByteArray := output s.session false
+
 @[export worksheet_dark_frame]
-def darkFrame (s : Tracked) : ByteArray := darkOutput s.session
+def darkFrame (s : Tracked) : ByteArray := output s.session true
 
 /-- Encode the optional template at packaging time with the same v4
 writer as Save. The template has no file lease or special cell behavior. -/

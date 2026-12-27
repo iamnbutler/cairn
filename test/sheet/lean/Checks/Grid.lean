@@ -279,6 +279,35 @@ def dragFill (s : Screen) (target : Nat) : Screen :=
   let finish := (rect s ⟨16,target⟩).center
   send s #[primary start, .pointerMove finish, upAt finish]
 
+def gripAt (s : Screen) (key : Nat) : Bool :=
+  let r := rect s ⟨16,key⟩
+  let ref := seriesRef s.app
+  let corner : Point := ⟨r.x + r.w, r.y + r.h⟩
+  let h := rect s ref
+  h.center == corner && h.w == 12 && h.h == 12 &&
+    hitRef s.laid corner == some ref && Layout.checkPressable s.ui.size s.laid &&
+    Layout.controlRectsNonempty s.laid
+
+#guard
+  let data := send (click launch ⟨16,2⟩) #[.resize ⟨940,680⟩, .paste "1\t4\n2\t5\n3\t6\n4\t7\n5\t8"]
+  let first := click data ⟨16,3⟩
+  let s := extendTo first 19
+  let r := rect first ⟨16,19⟩
+  let p : Point := ⟨r.x + r.w, r.y + r.h⟩
+  let hover := send s #[.pointerMove p]
+  let above := { p with y := p.y - 5 }
+  let below := { p with y := p.y + 5 }
+  let jitter := send s #[primary above, .pointerMove below, upAt below]
+  let neighbor := { p with x := p.x + 6 }
+  let behind := pointerLayer {} s (primary neighbor)
+  let drag := send hover #[primary p, .pointerMove ⟨p.x, p.y + 42⟩]
+  r.w == 83 && (rect s ⟨16,19⟩) == r && hover.ui.hover == some (seriesRef s.app) &&
+    jitter.app.book == s.app.book && hitRef behind neighbor == some ⟨16,28⟩ &&
+    Layout.checkPressable s.ui.size behind && Layout.controlRectsNonempty behind &&
+    drag.app.fillTo == some ⟨4,2⟩ &&
+    [s, hover, drag, send s #[.windowFocus false], extendTo (click data ⟨16,19⟩) 3].all
+      (fun t => gripAt t 19)
+
 def seedNumbers := send (click launch ⟨16,2⟩) #[.paste "1\n2\n3"]
 #guard
   let s := seedNumbers
@@ -327,7 +356,7 @@ def seedNumbers := send (click launch ⟨16,2⟩) #[.paste "1\n2\n3"]
   let r := rect s ⟨16,42⟩
   let drift : Point := ⟨h.x + 8, r.center.y⟩
   let done := send s #[primary h, .pointerMove drift, upAt drift]
-  let above : Point := ⟨h.x, h.y - 12⟩
+  let above : Point := ⟨h.x - 1, h.y - 12⟩
   hitRef s.laid drift == some ⟨16,43⟩ &&
     done.app.page.copyTSV == "1\n2\n3\n4\n5\n6\n" && (done.app.page.get ⟨5,2⟩).source.isEmpty &&
     selection (send s #[primary above, upAt above]) == [18] &&
@@ -337,5 +366,54 @@ def seedNumbers := send (click launch ⟨16,2⟩) #[.paste "1\n2\n3"]
 #guard ["1", "1\n2\n4", "1\n\n3", "a\nb", "1\n=2", "1\t2\n3\t4", "1\t2\t3\t4\t5\t6\t7\t8"].all fun text =>
   let s := send launch #[.paste text]
   (series? s.app).isNone && (find s.laid (seriesRef s.app)).isNone
+
+-- A long straight drag may wobble across either seam. The last
+-- preview must still match, and a genuine diagonal must cancel.
+#guard
+  let vertical := seedNumbers
+  let horizontal := send launch #[.paste "1\t2\t3"]
+  let drift := fun (s : Screen) (v : Bool) (dx : Int) =>
+    let h := (rect s (seriesRef s.app)).center
+    let t := (rect s ⟨16,if v then 42 else 6⟩).center
+    let p : Point := if v then ⟨h.x + dx,t.y⟩ else ⟨t.x,h.y + dx⟩
+    let diagonal := if v then { p with x := h.x + 36 } else { p with y := h.y + 36 }
+    let preview := send s #[primary h, .pointerMove p]
+    let commit := send preview #[upAt p]
+    let lost := send preview #[.pointerMove diagonal, upAt p]
+    let mismatch := send preview #[upAt diagonal]
+    let neighbor : Pos := if v then ⟨5,2⟩ else ⟨1,5⟩
+    (commit.app.page.get neighbor).source.isEmpty &&
+      commit.app.page.copyTSV == (if v then "1\n2\n3\n4\n5\n6\n" else "1\t2\t3\t4\t5\t6\n") &&
+      lost.app.book == s.app.book && mismatch.app.book == s.app.book
+  [-14,0,14].all fun n => drift vertical true n && drift horizontal false n
+
+def pannedGrid :=
+  let h := (rect launch (grip 0)).center
+  let q := { h with x := h.x + 100 }
+  send launch #[primary h, .pointerMove q, upAt q, .menuSelect 9 ⟨21,0⟩, .menuSelect 9 freezeRef]
+
+#guard
+  let scroll := Event.scroll ⟨300,250⟩ 5000 5000
+  let top := send (click pannedGrid ⟨16,2⟩) #[.paste "1\t2\t3", scroll]
+  let below := send (click pannedGrid ⟨16,2⟩) #[.paste "1\n2\n3", scroll]
+  let last := send (click (send pannedGrid #[scroll]) ⟨16,112⟩) #[.paste "1\n2\n3", scroll]
+  let h := (rect last (seriesRef last.app)).center
+  let p := Point.mk h.x (rect last ⟨16,96⟩).center.y
+  top.ui.scrollOf xAxis > 0 && top.ui.scrollOf yAxis > 0 && top.app.frozenRows == 1 &&
+    gripAt top 4 && gripAt last 128 &&
+    (find below.laid (seriesRef below.app)).any (fun t => !decide t.visible.nonempty) &&
+    Layout.checkPressable below.ui.size below.laid &&
+    (send last #[primary h, .pointerMove p, upAt p]).app.page.copyTSV == "-1\n0\n1\n2\n3\n"
+
+-- In the tightest margin there are only four points to the status bar.
+-- Both halves of the grip must still be visible and centered on H16.
+#guard
+  let s := send pannedGrid #[.resize ⟨864,596⟩, .scroll ⟨300,250⟩ 5000 5000]
+  let t := send (click s ⟨16,112⟩) #[.paste "1\n2\n3", .scroll ⟨300,250⟩ 5000 5000]
+  let h := rect t (seriesRef t.app)
+  let r := rect t ⟨16,128⟩
+  h.center == ⟨r.x + r.w,r.y + r.h⟩ && h.w == 8 && h.h == 8 &&
+    hitRef t.laid h.center == some (seriesRef t.app) && Layout.checkPressable t.ui.size t.laid &&
+    (find t.laid (seriesRef t.app)).any fun grip => grip.visible == h
 
 end Sheet.Desktop.Tests.Grid

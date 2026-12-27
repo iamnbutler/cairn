@@ -77,8 +77,9 @@ never the Save destination. File → New always opens a blank workbook.
   Space toggles Gridlines while keeping focus there. Tab returns to the grid.
   With the inspector hidden Tab wraps.
 - Select two or more evenly spaced numbers in one row or column to show
-  the square in the lower-right corner. Drag along the same axis past
-  either end. The grid previews the new values in blue. For example,
+  a square centered on the lower-right grid intersection. The square
+  overlays the grid without moving the numbers. Drag along the same axis
+  past either end. The grid previews the new values in blue. For example,
   select B1:B3 containing 1, 2, 3 and drag to B6 to fill 4, 5, 6.
   Release over the previewed destination to replace those cells, keeping
   their formats. Escape cancels. One Undo restores the old cells and
