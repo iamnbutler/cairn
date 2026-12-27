@@ -4,7 +4,7 @@ import CairnFrame
 import CairnRender
 import Darwin
 
-/// Entered only by recovery.py. The parent owns the private home, document
+/// Entered by recovery.py or the relocated app check. The parent owns the private home, document
 /// directory and executable. A crash scenario never returns on success.
 @MainActor final class RecoveryCheck {
     let choices = Choices()
@@ -40,14 +40,33 @@ import Darwin
                   path == "/private/tmp/" + root.lastPathComponent else { return 65 }
             parent = URL(fileURLWithPath: path, isDirectory: true)
         }
+        return RecoveryCheck(args[2], root, parent).runOffscreen(app, size)
+    }
+
+    /// Only --app-check in the copied bundle. Keep the debug child guard independent.
+    static func packaged(_ app: LeanApp, _ size: Size, _ scenario: String) -> Int32 {
+        guard Bundle.main.bundleIdentifier == "com.iamnbutler.worksheet",
+              ["bundle-seed", "restore-idle", "restore-edit", "restore-latest", "empty", "keep",
+               "discard-item", "unavailable"].contains(scenario),
+              let root = try? DocumentCheck.privateHome(),
+              root.lastPathComponent.hasPrefix("worksheet-restart-") else { return 64 }
+        return RecoveryCheck(scenario, root, root).runOffscreen(app, size)
+    }
+
+    func config() -> DocumentRecovery {
+        WorksheetRecovery.config(folder, choose: choose, report: { [self] in issues.append($0) })
+    }
+
+    private func runOffscreen(_ app: LeanApp, _ size: Size) -> Int32 {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        guard NSApp.activationPolicy() == .prohibited else { return 66 }
+        guard NSApp.activationPolicy() == .prohibited && !NSApp.isActive else { return 66 }
         do {
-            try RecoveryCheck(args[2], root, parent).exercise(app, size)
-            print("recovery PASS \(args[2])")
+            try exercise(app, size)
+            try check(!NSApp.isActive, "activated")
+            print("recovery PASS \(scenario)")
             return 0
         } catch {
-            print("recovery FAIL \(args[2]) · \(error)")
+            print("recovery FAIL \(scenario) · \(error)")
             return 1
         }
     }
@@ -99,8 +118,10 @@ import Darwin
                     view.bounds.fill(using: .destinationOver)
                     NSGraphicsContext.restoreGraphicsState()
                     let name = confirming ? "confirm" : "offer"
+                    let out = ToolbarCheck.captureDirectory
+                    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
                     try image.representation(using: .png, properties: [:])!.write(to:
-                        sheetPackage.appendingPathComponent("build/toolbar-check/recovery-\(name).png"))
+                        out.appendingPathComponent("recovery-\(name).png"))
                 }
             } catch { issues.append(.invalid) }
             return .keep
@@ -152,7 +173,7 @@ import Darwin
     }
 
     func crash(_ count: Int = 1) throws -> Never {
-        try check(try files().count == count && issues.isEmpty && choices.failures.isEmpty &&
+        try check(try !NSApp.isActive && files().count == count && issues.isEmpty && choices.failures.isEmpty &&
             host.documents.values.allSatisfy { !$0.faulted && !$0.window.isVisible && $0.window.subtitle.isEmpty },
             "checkpoint boundary")
         FileHandle.standardOutput.write(Data("CHECKPOINT \(scenario)\n".utf8))
@@ -181,7 +202,7 @@ import Darwin
 
     func exercise(_ app: LeanApp, _ size: Size) throws {
         if scenario == "storage" { return try storage() }
-        let recovery = WorksheetRecovery.config(folder, choose: choose, report: { [self] in issues.append($0) })
+        let recovery = config()
         host = DocumentCoordinator(offscreen: worksheet(app, size, recovery: recovery), presentation: choices)
         NSApp.delegate = host
         host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -210,7 +231,16 @@ import Darwin
             if scenario == "unavailable" {
                 try w.input(.insertText("92"))
                 try check(w.window.subtitle == "Recovery unavailable" && w.text == "92", "hidden failure")
-                try w.snap("recovery-unavailable")
+                if CommandLine.arguments.dropFirst() == ["--app-check"] {
+                    w.window.becomeMain()
+                    try w.pair("recovery-warning")
+                    try w.resize(864, 580)
+                    try w.pair("recovery-warning-minimum")
+                    try check(issues == [.unavailable] && w.window.subtitle == "Recovery unavailable" &&
+                              w.text == "92", "warning or draft lost")
+                } else {
+                    try w.snap("recovery-unavailable")
+                }
                 try quit([w])
             } else { try quit() }
             return
@@ -246,6 +276,16 @@ import Darwin
         }
         try check(offers.isEmpty && !w.window.isDocumentEdited, "initial state")
         switch scenario {
+        case "bundle-seed":
+            try SaveCheck.neutral(w.shown)
+            try w.input(.paste("7"))
+            try save(w, original)
+            try check(try files().isEmpty, "clean save")
+            try w.input(.insertText("=2+4"))
+            try check(w.text == "=2+4" && w.window.isDocumentEdited, "no live formula")
+            w.window.becomeMain()
+            try w.pair("recovery-before")
+            try crash()
         case "lost", "late", "minus", "repeat":
             try w.input(.paste("7"))
             try save(w, original)
@@ -390,6 +430,31 @@ import Darwin
 
     func restore(_ w: DocumentWindow) throws {
         switch scenario {
+        case "restore-idle", "restore-edit", "restore-latest":
+            let expected = scenario == "restore-latest" ? "=2+42" : "=2+4"
+            try check(w.text == expected && w.shown.textInput?.selection.start == UInt32(expected.count) &&
+                      w.shown.textInput?.selection.end == UInt32(expected.count), "restored formula or caret")
+            w.window.becomeMain()
+            if scenario == "restore-idle" {
+                try w.pair("recovery-restored")
+                try crash()
+            }
+            if scenario == "restore-edit" {
+                w.window.appearance = NSAppearance(named: .darkAqua)
+                try w.drain()
+                try w.input(.insertText("2"))
+                try check(w.text == "=2+42" && w.window.representedURL == nil, "first edit after restore")
+                try w.pair("recovery-first-edit")
+                try crash()
+            }
+            try w.pair("recovery-latest")
+            try w.input(enter)
+            try check(w.cell(1) == "44", "lost first edit")
+            try save(w, home.appendingPathComponent("Recovered.sheet"))
+            try check(try files().isEmpty, "Save As did not clear restored checkpoint")
+            try w.pair("recovery-saved")
+            try quit()
+            return
         case "restore-bravo", "restore-save", "restore-discard":
             try check(w.text == "bravo" && w.shown.textInput?.selection.start == 5, "bravo")
             if scenario == "restore-bravo" { try crash() }

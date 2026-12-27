@@ -25,10 +25,17 @@ verifies the metadata, signature, icon and runtime paths, then copies it out
 of the tree. It runs the bundle executable directly with `--app-check` in a
 private temporary home. This mode prohibits activation, keeps windows offscreen
 and uses private pasteboards. It inspects configured Open and Save panels and
-injects the choices. It does not test Finder, register a handler or present a
-dialog. Full-window images in `test/sheet/build/app-check/` combine AppKit's
+injects the choices. It also restarts the same executable over a private
+checkpoint. It checks Keep, an unchanged Restore, a first edit in dark
+mode, another restart and Save As, then Discard and an unavailable store. The
+parent reads the checkpoint and both workbooks independently. No live
+dialog, Finder operation or file handler registration is involved.
+
+Full-window images in `test/sheet/build/app-check/` combine AppKit's
 offscreen window cache and the matching Metal content at 1× and 2×. They include
 synthetic main and inactive window states. Each window follows its own appearance.
+See `recovery-before`, `recovery-restored`, `recovery-first-edit`,
+`recovery-latest`, `recovery-saved` and `recovery-warning-minimum` there.
 The regular debug CLI and check targets still use the source fixtures.
 For the bundled executable's historical fixture replays, run from `test/sheet`.
 The GUI and `app-check` require no checkout at runtime.

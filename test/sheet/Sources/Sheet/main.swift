@@ -31,6 +31,9 @@ if CommandLine.arguments.dropFirst() == ["--app-check"] {
     let env = ProcessInfo.processInfo.environment
     guard env["WORKSHEET_OFFSCREEN"] == "1", env["WORKSHEET_CAPTURES"]?.hasPrefix("/") == true
     else { exit(64) }
+    if let scenario = env["WORKSHEET_RESTART"] {
+        exit(RecoveryCheck.packaged(app, size, scenario))
+    }
     exit(DocumentCheck.run(app, size, packaged: true))
 }
 if let code = MapCapture.main(CommandLine.arguments, size: size, core: { ReplayCore(app) }) {

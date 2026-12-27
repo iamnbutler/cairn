@@ -22,7 +22,7 @@ app: lean
 	python3 package.py build
 
 app-check: app
-	python3 package.py check
+	python3 -B package.py check
 
 run: build
 	.build/debug/Sheet

@@ -86,20 +86,39 @@ import CairnRender
         NSApp.delegate = host
     }
 
+    static func privateHome() throws -> URL {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["HOME"], path == env["CFFIXED_USER_HOME"], path == env["TMPDIR"],
+              path == FileManager.default.currentDirectoryPath else { throw SaveCheck.Failure("private home") }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        // Foundation can shorten /private/var back to /var when resolving URLs.
+        // Keep the getcwd spelling checked above and let the store enforce O_NOFOLLOW_ANY.
+        let attrs = try FileManager.default.attributesOfItem(atPath: path)
+        guard attrs[.posixPermissions] as? Int == 0o700 else { throw SaveCheck.Failure("home mode") }
+        return root
+    }
+
     static func run(_ app: LeanApp, _ size: Size, packaged: Bool = false) -> Int32 {
         NSApplication.shared.setActivationPolicy(.prohibited)
         do {
             try SaveCheck.require(NSApp.activationPolicy() == .prohibited, "activation")
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            // The system temporary directory can start with the /var symlink.
+            // Use the harness's literal private parent for the no-follow store.
+            let parent = ProcessInfo.processInfo.environment["WORKSHEET_OFFSCREEN"] == "1"
+                ? try privateHome() : FileManager.default.temporaryDirectory
+            let dir = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                      attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: dir) }
-            let config = worksheet(app, size)
             if packaged {
-                try DocumentCheck(config, dir).review(config)
+                let store = RecoveryCheck("empty", dir, dir)
+                let config = worksheet(app, size, recovery: store.config())
+                try DocumentCheck(config, dir).review(config, store)
+                try SaveCheck.require(try store.issues.isEmpty && store.offers.isEmpty && store.files().isEmpty,
+                                      "unexpected recovery item or warning after review")
                 print("worksheet app PASS")
             } else {
-                try DocumentCheck(config, dir).exercise()
+                try DocumentCheck(worksheet(app, size), dir).exercise()
             }
             print("worksheet documents PASS")
             return 0

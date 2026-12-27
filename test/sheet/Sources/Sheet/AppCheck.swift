@@ -96,7 +96,7 @@ extension DocumentCheck {
         print("Edit > Select All and ⌘A · 128 cells, inline and bar text, draft Undo and Escape")
     }
 
-    func review(_ config: CairnDocumentApp.Config) throws {
+    func review(_ config: CairnDocumentApp.Config, _ store: RecoveryCheck) throws {
         guard let info = Bundle.main.infoDictionary, Bundle.main.bundleIdentifier == "com.iamnbutler.worksheet",
               let types = info["UTExportedTypeDeclarations"] as? [[String: Any]],
               types.first?["UTTypeIdentifier"] as? String == worksheetType,
@@ -123,6 +123,7 @@ extension DocumentCheck {
                   "startup must be blank")
         try check(try item("Quit Worksheet", in: "Worksheet").keyEquivalent == "q" &&
                   item("Close").keyEquivalent == "w" && item("Open…").keyEquivalent == "o", "native commands")
+        try check(try store.files().isEmpty, "blank created recovery data")
         try a.pair("launch")
         try a.click(16,19)
         try a.pair("blank")
@@ -147,6 +148,9 @@ extension DocumentCheck {
         try a.input(.insertText(long))
         try check(a.text == long, "long draft")
         try a.pair("formula")
+        let slots = try store.files()
+        try check(slots.count == 1, "missing formula checkpoint")
+        let draft = try Data(contentsOf: slots[0])
         try choose("New from Sample")
         let sample = try installed([a])
         try focus(sample)
@@ -156,9 +160,12 @@ extension DocumentCheck {
         try check(a.text == long && sample.cell(11) == "9.50" &&
                   sample.cell(44) == "2.75" && sample.window.representedURL == nil &&
                   sample.window.isDocumentEdited && choices.recentURLs.isEmpty, "shared or bound sample")
+        try check(try store.files() == slots && Data(contentsOf: slots[0]) == draft,
+                  "template changed the original recovery slot")
         try sample.pair("sample")
         try sample.input(.paste("11"))
-        try check(sample.cell(44) == "4.25", "sample formula did not follow edit")
+        try check(try sample.cell(44) == "4.25" && store.files().count == 2,
+                  "sample edit or independent checkpoint missing")
         try sample.shortcut("z")
         try sample.drain()
         try check(sample.cell(44) == "2.75", "sample undo")
@@ -180,6 +187,8 @@ extension DocumentCheck {
         try check(sample.cell(44) == "2.75" && !sample.window.isDocumentEdited, "sample first save")
         try sample.shortcut("w")
         try pump("close sample") { sample.committed }
+        try check(try store.files() == slots && Data(contentsOf: slots[0]) == draft,
+                  "sample save changed draft recovery")
         try focus(a)
         try a.input(.key(.escape, Mods()))
         try a.shortcut("o")
